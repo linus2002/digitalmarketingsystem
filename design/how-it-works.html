@@ -1,0 +1,823 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>How the Digital Marketing Hub Works</title>
+<meta name="description" content="How the GetMeds Digital Marketing Hub turns a short brief into checked, approved and scheduled posts on six social platforms, and learns from the results.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Poppins:wght@400;500;600;700&display=swap" rel="stylesheet">
+<style>
+:root {
+  --blue: #1f5fd6; --blue-dark: #153f91; --blue-light: #6c9cf0; --blue-soft: #edf3fe; --blue-soft-2: #d9e6fd;
+  --ink: #141414; --ink-2: #4a4a4a; --muted: #6b6b6b; --rule: #e2e2e2;
+  --canvas: #ffffff; --bench: #f7f8fa; --card: #ffffff;
+  --good: #157a43; --good-bg: #e4f5ea; --warn: #8f6400; --warn-bg: #fff4d4; --bad: #b8261f; --bad-bg: #fde9e7;
+  --human: #7a3fc4; --human-bg: #f1e9fc;
+  --shadow: none;
+  --x-brand: #000000; --tt-brand: #000000;
+  --r-card: 22px; --r-panel: 28px; --r-btn: 10px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --blue: #5b8ef0; --blue-dark: #9dbcf7; --blue-light: #6c9cf0; --blue-soft: #16233d; --blue-soft-2: #1d2f52;
+    --ink: #f1f2f4; --ink-2: #c9ccd2; --muted: #9a9ea6; --rule: #2a2e36;
+    --canvas: #0f1115; --bench: #14171d; --card: #181b22;
+    --good: #5fd08f; --good-bg: #12281c; --warn: #f2c14e; --warn-bg: #2b2310; --bad: #ff8a80; --bad-bg: #2e1513;
+    --human: #c39bf5; --human-bg: #261a38;
+    --shadow: none;
+    --x-brand: #ffffff; --tt-brand: #ffffff;
+  }
+}
+:root[data-theme="dark"] {
+  --blue: #5b8ef0; --blue-dark: #9dbcf7; --blue-light: #6c9cf0; --blue-soft: #16233d; --blue-soft-2: #1d2f52;
+  --ink: #f1f2f4; --ink-2: #c9ccd2; --muted: #9a9ea6; --rule: #2a2e36;
+  --canvas: #0f1115; --bench: #14171d; --card: #181b22;
+  --good: #5fd08f; --good-bg: #12281c; --warn: #f2c14e; --warn-bg: #2b2310; --bad: #ff8a80; --bad-bg: #2e1513;
+  --human: #c39bf5; --human-bg: #261a38;
+  --shadow: none;
+  --x-brand: #ffffff; --tt-brand: #ffffff;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+body {
+  margin: 0; background: var(--bench); color: var(--ink);
+  font: 14px/1.55 Poppins, system-ui, sans-serif; -webkit-font-smoothing: antialiased;
+}
+h1, h2, h3 { font-weight: 600; letter-spacing: -0.02em; margin: 0; }
+p { margin: 0; }
+.wrap { max-width: 1120px; margin: 0 auto; padding: 0 16px; }
+section { padding: 64px 0; }
+.eyebrow { font-size: 13px; font-weight: 600; letter-spacing: 0; color: var(--blue); margin-bottom: 8px; }
+.lede { color: var(--ink-2); font-size: 15px; max-width: 640px; }
+.sec-head { margin-bottom: 32px; }
+.sec-head h2 { font-size: clamp(22px, 3vw, 30px); margin-bottom: 8px; }
+svg.i { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+
+/* ------------------------------------------------ top bar */
+.top { position: sticky; top: 0; z-index: 10; background: color-mix(in srgb, var(--canvas) 85%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--rule); }
+.top .wrap { display: flex; align-items: center; justify-content: space-between; height: 56px; gap: 12px; }
+.brand { display: flex; align-items: center; gap: 10px; font-weight: 600; }
+.brand-mark { width: 32px; height: 32px; object-fit: contain; flex: none; }
+.hub-logo { width: 40%; height: auto; display: block; margin: 0 auto; }
+.top nav { display: flex; gap: 4px; }
+.top nav a { color: var(--ink-2); text-decoration: none; font-size: 13px; padding: 6px 10px; border-radius: 8px; }
+.top nav a:hover { background: var(--blue-soft); color: var(--blue-dark); }
+.theme-btn { border: 1px solid var(--rule); background: var(--card); color: var(--ink); height: 32px; padding: 0 10px; border-radius: 8px; font: inherit; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.theme-btn svg { width: 16px; height: 16px; }
+@media (max-width: 760px) { .top nav { display: none; } }
+
+/* ------------------------------------------------ hero */
+.hero { padding: 56px 0 40px; background: radial-gradient(1200px 400px at 70% 0%, var(--blue-soft), transparent 70%), var(--canvas); border-bottom: 1px solid var(--rule); overflow: hidden; }
+.hero .wrap { display: grid; grid-template-columns: 1.1fr 1fr; gap: 40px; align-items: center; }
+.hero h1 { font-size: clamp(30px, 5vw, 46px); line-height: 1.1; margin-bottom: 16px; }
+.hero h1 em { font-style: normal; color: var(--blue); }
+.hero .lede { margin-bottom: 24px; }
+.chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.chip { display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 500; padding: 6px 12px; border-radius: 999px; background: var(--card); border: 1px solid var(--rule); color: var(--ink-2); }
+.chip svg { width: 15px; height: 15px; color: var(--blue); }
+@media (max-width: 860px) { .hero .wrap { grid-template-columns: 1fr; } }
+
+/* orbit of platforms around the hub */
+.orbit { position: relative; width: min(380px, 100%); aspect-ratio: 1; margin: 0 auto; }
+.orbit .ring { position: absolute; inset: 8%; border-radius: 50%; border: 1.5px dashed var(--blue-soft-2); }
+.orbit .ring.r2 { inset: 26%; border-style: solid; border-color: var(--rule); }
+.hub { position: absolute; inset: 32%; border-radius: 50%; background: var(--card); border: 3px solid var(--blue); color: var(--ink); display: grid; place-items: center; text-align: center; box-shadow: 0 0 0 10px color-mix(in srgb, var(--blue) 14%, transparent); animation: hubPulse 3s ease-in-out infinite; }
+.hub svg { width: 34%; height: auto; }
+.hub small { display: block; font-size: 10.5px; font-weight: 600; line-height: 1.25; margin-top: 4px; padding: 0 10px; }
+@keyframes hubPulse { 50% { box-shadow: 0 0 0 22px color-mix(in srgb, var(--blue) 0%, transparent); } }
+.spin { position: absolute; inset: 0; animation: spin 40s linear infinite; }
+.sat { position: absolute; width: 17%; aspect-ratio: 1; left: 41.5%; top: 41.5%; transform: rotate(var(--a)) translate(0, -205%) rotate(calc(-1 * var(--a))); }
+.sat > div { width: 100%; height: 100%; border-radius: 50%; background: var(--card); box-shadow: var(--shadow); border: 1px solid var(--rule); display: grid; place-items: center; animation: spin 40s linear infinite reverse; }
+.sat svg { width: 52%; height: 52%; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.spark { position: absolute; width: 8px; height: 8px; border-radius: 50%; background: var(--blue-light); left: calc(50% - 4px); top: calc(50% - 4px); animation: spark 3.2s ease-out infinite; opacity: 0; }
+@keyframes spark { 0% { transform: rotate(var(--a)) translateY(0); opacity: 0; } 15% { opacity: 1; } 100% { transform: rotate(var(--a)) translateY(-150px); opacity: 0; } }
+
+/* ------------------------------------------------ flowchart */
+.flow-panel { background: var(--canvas); border: 1px solid var(--rule); border-radius: var(--r-panel); padding: 28px; box-shadow: var(--shadow); }
+.lane { display: grid; grid-template-columns: 130px 1fr; gap: 16px; align-items: center; }
+.lane + .turn + .lane { margin-top: 0; }
+.lane-label { font-size: 12px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: .06em; display: flex; align-items: center; gap: 8px; }
+.lane-label b { width: 26px; height: 26px; border-radius: 50%; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue-dark); font-size: 12px; }
+.row { display: flex; align-items: stretch; }
+.node { flex: 1 1 0; min-width: 0; background: var(--card); border: 1.5px solid var(--rule); border-radius: 16px; padding: 12px; text-align: center; position: relative; transition: border-color .35s, box-shadow .35s, transform .35s; }
+.node .ic { width: 40px; height: 40px; margin: 0 auto 8px; border-radius: 12px; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue); transition: background .35s, color .35s; }
+.node h3 { font-size: 13px; margin-bottom: 2px; }
+.node p { font-size: 11.5px; color: var(--muted); line-height: 1.4; }
+.node.human .ic { background: var(--human-bg); color: var(--human); }
+.node.safe .ic { background: var(--good-bg); color: var(--good); }
+.node.active { border-color: var(--blue); box-shadow: 0 0 0 4px color-mix(in srgb, var(--blue) 18%, transparent); transform: translateY(-3px); }
+.node.active .ic { background: var(--blue); color: #fff; }
+.node.human.active { border-color: var(--human); box-shadow: 0 0 0 4px color-mix(in srgb, var(--human) 20%, transparent); }
+.node.human.active .ic { background: var(--human); }
+.node.safe.active { border-color: var(--good); box-shadow: 0 0 0 4px color-mix(in srgb, var(--good) 20%, transparent); }
+.node.safe.active .ic { background: var(--good); }
+.node .tag { position: absolute; top: -9px; left: 50%; transform: translateX(-50%); font-size: 10px; font-weight: 600; padding: 1px 8px; border-radius: 999px; white-space: nowrap; }
+.tag.human { background: var(--human-bg); color: var(--human); }
+.tag.ai { background: var(--blue-soft); color: var(--blue-dark); }
+.node.platforms { flex: 1.6 1 0; }
+.plat-row { display: flex; justify-content: center; flex-wrap: wrap; gap: 6px; margin: 2px 0 6px; }
+.plat-row span { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; background: var(--bench); border: 1px solid var(--rule); transition: transform .3s; }
+.plat-row svg { width: 17px; height: 17px; }
+.node.platforms.active .plat-row span { animation: pop .6s ease both; }
+.node.platforms.active .plat-row span:nth-child(2) { animation-delay: .08s; } .node.platforms.active .plat-row span:nth-child(3) { animation-delay: .16s; }
+.node.platforms.active .plat-row span:nth-child(4) { animation-delay: .24s; } .node.platforms.active .plat-row span:nth-child(5) { animation-delay: .32s; }
+.node.platforms.active .plat-row span:nth-child(6) { animation-delay: .4s; }
+@keyframes pop { 40% { transform: translateY(-6px) scale(1.12); } }
+
+.arrow { flex: 0 0 34px; position: relative; align-self: center; height: 12px; }
+.arrow::before { content: ""; position: absolute; left: 2px; right: 8px; top: 5px; height: 2px; background: repeating-linear-gradient(90deg, var(--blue-light) 0 6px, transparent 6px 11px); background-size: 22px 2px; animation: dash 0.9s linear infinite; }
+.arrow::after { content: ""; position: absolute; right: 2px; top: 1px; border: 5px solid transparent; border-left: 7px solid var(--blue-light); border-right: 0; }
+@keyframes dash { to { background-position: 22px 0; } }
+/* Between rows: an elbow from the end of one row back to the start of the next, with a dot travelling along it. */
+.turn { display: grid; grid-template-columns: 130px 1fr; gap: 16px; height: 40px; }
+.turn > div { position: relative; }
+.elbow { position: absolute; inset: 0 var(--to-right, 12%) 0 var(--to-left, 12%); }
+.elbow::before { content: ""; position: absolute; left: 0; right: 0; top: 0; height: 50%; border-right: 2px dashed var(--blue-light); border-bottom: 2px dashed var(--blue-light); border-bottom-right-radius: 10px; }
+.elbow::after { content: ""; position: absolute; left: 0; top: calc(50% - 1px); bottom: 6px; border-left: 2px dashed var(--blue-light); }
+.elbow i { position: absolute; left: -4px; bottom: 0; border: 5px solid transparent; border-top: 7px solid var(--blue-light); border-bottom: 0; }
+.elbow b { position: absolute; width: 8px; height: 8px; margin: -3px 0 0 -3px; border-radius: 50%; background: var(--blue); animation: travel 2.4s linear infinite; }
+@keyframes travel { 0% { left: 100%; top: 0; opacity: 0; } 8% { opacity: 1; } 22% { left: 100%; top: 50%; } 82% { left: 0; top: 50%; } 96% { left: 0; top: 100%; opacity: 1; } 100% { left: 0; top: 100%; opacity: 0; } }
+.turn > div::before, .turn > div::after { content: none; }
+@keyframes dashV { to { background-position: 0 22px; } }
+.loop-note { margin-top: 22px; display: flex; align-items: center; gap: 10px; font-size: 13px; color: var(--ink-2); background: var(--blue-soft); border-radius: 14px; padding: 10px 14px; }
+.loop-note svg { color: var(--blue); animation: spin 6s linear infinite; }
+.legend { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 16px; font-size: 12px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 6px; }
+.legend i { width: 12px; height: 12px; border-radius: 4px; display: inline-block; }
+
+@media (max-width: 900px) {
+  .flow-panel { padding: 20px 16px; }
+  .lane, .turn { grid-template-columns: 1fr; }
+  .lane-label { margin-bottom: 4px; }
+  .row { flex-direction: column; }
+  .arrow { flex-basis: 30px; width: 12px; height: 30px; align-self: center; }
+  .arrow::before { left: 5px; right: auto; top: 2px; bottom: 8px; width: 2px; height: auto; background: repeating-linear-gradient(180deg, var(--blue-light) 0 6px, transparent 6px 11px); background-size: 2px 22px; animation-name: dashV; }
+  .arrow::after { right: auto; left: 1px; top: auto; bottom: 1px; border: 5px solid transparent; border-top: 7px solid var(--blue-light); border-bottom: 0; }
+  .turn { height: 30px; }
+  .turn > div:first-child, .elbow { display: none; }
+  .turn > div:last-child::before { content: ""; position: absolute; left: calc(50% - 1px); top: 0; bottom: 6px; width: 2px; background: repeating-linear-gradient(180deg, var(--blue-light) 0 6px, transparent 6px 11px); background-size: 2px 22px; animation: dashV .9s linear infinite; }
+  .turn > div:last-child::after { content: ""; position: absolute; left: calc(50% - 5px); bottom: 0; border: 5px solid transparent; border-top: 7px solid var(--blue-light); border-bottom: 0; }
+  .node { text-align: left; display: grid; grid-template-columns: 40px 1fr; column-gap: 12px; align-items: center; }
+  .node .ic { margin: 0; grid-row: span 2; }
+  .node .tag { left: auto; right: 12px; transform: none; }
+  .node.platforms .plat-row { justify-content: flex-start; grid-column: 2; }
+}
+
+/* ------------------------------------------------ live demo */
+.demo { display: grid; grid-template-columns: 280px 1fr; gap: 24px; align-items: start; }
+.steps { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.steps li { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--rule); background: var(--canvas); color: var(--muted); font-weight: 500; transition: all .35s; }
+.steps li .dot { width: 30px; height: 30px; border-radius: 10px; display: grid; place-items: center; background: var(--bench); color: var(--muted); transition: all .35s; }
+.steps li .dot svg { width: 17px; height: 17px; }
+.steps li.on { color: var(--ink); border-color: var(--blue); background: var(--blue-soft); }
+.steps li.on .dot { background: var(--blue); color: #fff; }
+.steps li.done { color: var(--ink-2); }
+.steps li.done .dot { background: var(--good-bg); color: var(--good); }
+.phone { background: var(--canvas); border: 1px solid var(--rule); border-radius: var(--r-panel); box-shadow: var(--shadow); padding: 20px; min-height: 420px; position: relative; overflow: hidden; }
+.phone-head { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; }
+.avatar { width: 38px; height: 38px; border-radius: 50%; background: var(--blue); color: #fff; display: grid; place-items: center; font-weight: 700; font-size: 13px; }
+.phone-head b { display: block; font-size: 13px; }
+.phone-head small { color: var(--muted); font-size: 12px; }
+.status { margin-left: auto; font-size: 11px; font-weight: 600; padding: 4px 10px; border-radius: 999px; background: var(--bench); color: var(--muted); transition: all .3s; white-space: nowrap; }
+.status.s-ai { background: var(--blue-soft); color: var(--blue-dark); }
+.status.s-good { background: var(--good-bg); color: var(--good); }
+.status.s-human { background: var(--human-bg); color: var(--human); }
+.brief { font-size: 13px; color: var(--ink-2); background: var(--bench); border: 1px dashed var(--rule); border-radius: 14px; padding: 12px; margin-bottom: 12px; }
+.brief b { color: var(--ink); font-weight: 600; }
+.caption { font-size: 14px; min-height: 66px; white-space: pre-wrap; }
+.caption .cursor { display: inline-block; width: 2px; height: 1em; background: var(--blue); vertical-align: -2px; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+.caption .fix { background: var(--good-bg); color: var(--good); border-radius: 4px; padding: 0 3px; }
+.tags { color: var(--blue); font-size: 13px; margin-top: 6px; min-height: 20px; }
+.disc { font-size: 12px; color: var(--muted); margin-top: 6px; min-height: 18px; }
+.checks { display: grid; gap: 6px; margin-top: 14px; }
+.check { display: flex; align-items: center; gap: 8px; font-size: 12.5px; padding: 6px 10px; border-radius: 10px; background: var(--good-bg); color: var(--good); opacity: 0; transform: translateX(-8px); transition: all .35s; }
+.check.show { opacity: 1; transform: none; }
+.check svg { width: 16px; height: 16px; }
+.when { margin-top: 14px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; opacity: 0; transition: opacity .4s; }
+.when.show { opacity: 1; }
+.when .slot { display: inline-flex; align-items: center; gap: 6px; font-size: 12.5px; font-weight: 600; padding: 6px 12px; border-radius: 999px; background: var(--blue-soft); color: var(--blue-dark); }
+.when .slot svg { width: 15px; height: 15px; }
+.when .plats { display: flex; gap: 6px; }
+.when .plats span { width: 28px; height: 28px; border-radius: 8px; display: grid; place-items: center; background: var(--bench); border: 1px solid var(--rule); opacity: .25; transition: all .3s; }
+.when .plats span.lit { opacity: 1; transform: translateY(-2px); }
+.when .plats svg { width: 16px; height: 16px; }
+/* Results: three solid colour tiles joined with no gaps (rounded only on the outside), each with an icon circle,
+   a big white number and a small bar chart. */
+.stats-bar { margin-top: 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; border-radius: 18px; overflow: hidden; opacity: 0; transition: opacity .4s; }
+.stats-bar.show { opacity: 1; }
+.stat { display: grid; grid-template-columns: auto 1fr; grid-template-rows: auto auto; column-gap: 10px; row-gap: 10px; align-items: center; padding: 14px; color: #fff; min-width: 0; }
+.stat.s-blue { background: #1f5fd6; }
+.stat.s-purple { background: #7c5cff; }
+.stat.s-green { background: #22b07d; }
+.stat-ic { width: 38px; height: 38px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.2); border: 1px solid rgba(255,255,255,.35); }
+.stat-ic svg { width: 18px; height: 18px; color: #fff; }
+.stat-txt { font-size: 12px; color: rgba(255,255,255,.88); line-height: 1.3; min-width: 0; }
+.stat-txt b { display: block; font-size: 24px; font-weight: 600; color: #fff; letter-spacing: -0.02em; line-height: 1.1; }
+.spark-bars { grid-column: 1 / -1; display: flex; align-items: flex-end; gap: 3px; height: 26px; }
+.spark-bars i { flex: 1; min-width: 3px; border-radius: 3px; background: rgba(255,255,255,.35); height: var(--h); transform-origin: bottom; transform: scaleY(0); transition: transform .6s cubic-bezier(.2,.8,.2,1); transition-delay: var(--d); }
+.spark-bars i.hi { background: #fff; }
+.stats-bar.show .spark-bars i { transform: scaleY(1); }
+@media (max-width: 560px) { .stats-bar { grid-template-columns: 1fr; } }
+.replay-row { display: flex; justify-content: flex-end; margin-top: 14px; }
+.replay { border: 1px solid var(--rule); background: var(--card); color: var(--ink); height: 32px; padding: 0 12px; border-radius: 8px; font: inherit; font-size: 12px; cursor: pointer; display: flex; align-items: center; gap: 6px; }
+.replay svg { width: 15px; height: 15px; }
+@media (max-width: 860px) { .demo { grid-template-columns: 1fr; } .steps { grid-template-columns: repeat(2, 1fr); } }
+
+/* ------------------------------------------------ bots grid */
+.grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; }
+@media (max-width: 900px) { .grid { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 600px) { .grid { grid-template-columns: 1fr; } }
+.card { background: var(--canvas); border: 1px solid var(--rule); border-radius: var(--r-card); padding: 20px; box-shadow: var(--shadow); transition: transform .25s, border-color .25s; }
+.card:hover { transform: translateY(-4px); border-color: var(--blue-soft-2); }
+.card .ic { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; background: var(--blue-soft); color: var(--blue); margin-bottom: 14px; }
+.card:hover .ic svg { animation: wiggle .6s ease; }
+@keyframes wiggle { 30% { transform: rotate(-10deg) scale(1.1); } 60% { transform: rotate(8deg); } }
+.card h3 { font-size: 16px; margin-bottom: 6px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.card p { color: var(--ink-2); font-size: 13.5px; }
+.card ul { margin: 10px 0 0; padding: 0; list-style: none; display: grid; gap: 4px; }
+.card li { font-size: 12.5px; color: var(--muted); padding-left: 16px; position: relative; }
+.card li::before { content: ""; position: absolute; left: 2px; top: 8px; width: 6px; height: 6px; border-radius: 50%; background: var(--blue-light); }
+.pill { font-size: 10.5px; font-weight: 600; padding: 2px 8px; border-radius: 999px; background: var(--blue-soft); color: var(--blue-dark); }
+.pill.h { background: var(--human-bg); color: var(--human); }
+
+/* "Six bots" section: plain white background (the page's dark theme still applies in dark mode) */
+#bots, #flow { background: var(--canvas); }
+#bots .card .ic.safe-ic { background: var(--good-bg); color: var(--good); }
+
+/* "Six platforms" section: the Trending Now photo (person on the right), content kept on the left.
+   The photo is light pink, so this section keeps dark text and white cards in both themes. */
+#platforms {
+  --ink: #141414; --ink-2: #3b3b3b; --muted: #5e5e5e; --rule: rgba(20,20,20,.08); --canvas: #ffffff; --bench: #f7f8fa;
+  --x-brand: #000000; --tt-brand: #000000; --shadow: none;
+  color: var(--ink); min-height: 520px; display: flex; align-items: center;
+  background: linear-gradient(90deg, rgba(255,255,255,.55) 0%, rgba(255,255,255,.15) 45%, rgba(255,255,255,0) 62%),
+              url("../client/images/trendingnow.jpg") right center / cover no-repeat, #f8a0a0;
+}
+#platforms .wrap { width: 100%; }
+#platforms .eyebrow { color: #b8261f; }
+#platforms .sec-head, #platforms .plat-grid { max-width: 60%; }
+#platforms .plat-grid { grid-template-columns: repeat(3, 1fr); }
+#platforms .plat { background: rgba(255,255,255,.92); backdrop-filter: blur(6px); border-color: rgba(255,255,255,.7); }
+#platforms .plat .logo { background: #fff; border: 1px solid rgba(20,20,20,.08); }
+@media (max-width: 900px) {
+  #platforms { background: linear-gradient(180deg, rgba(255,255,255,.65), rgba(255,255,255,.35)), url("../client/images/trendingnow.jpg") 80% center / cover no-repeat, #f8a0a0; }
+  #platforms .sec-head, #platforms .plat-grid { max-width: none; }
+}
+@media (max-width: 480px) { #platforms .plat-grid { grid-template-columns: repeat(2, 1fr); } }
+
+/* ------------------------------------------------ guardrails */
+.guard-wrap { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+@media (max-width: 760px) { .guard-wrap { grid-template-columns: 1fr; } }
+.guard { border-radius: var(--r-card); padding: 20px; border: 1px solid var(--rule); background: var(--canvas); }
+.guard h3 { font-size: 15px; display: flex; align-items: center; gap: 10px; margin-bottom: 12px; }
+/* The Checker Bot's face, as in the app's notifications: sad for a problem, alert (wide eyes) for a warning. */
+.guard h3 .bot-badge { width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; flex: none; background: #1f5fd6; box-shadow: 0 0 0 4px color-mix(in srgb, #1f5fd6 16%, transparent); }
+.guard h3 .bot-badge svg { width: 42px; height: 35px; overflow: visible; }
+.guard.block .bot-badge { color: #d93a32; }
+.guard.warn .bot-badge { color: #f2b01e; }
+.guard h3 small { display: block; font-size: 11.5px; font-weight: 500; color: var(--muted); letter-spacing: 0; }
+.guard.block .bot-badge svg { animation: droop 3.2s ease-in-out infinite; }
+.guard.warn .bot-badge svg { animation: perk 2.6s ease-in-out infinite; }
+@keyframes droop { 50% { transform: translateY(2px) rotate(-4deg); } }
+@keyframes perk { 0%, 70%, 100% { transform: none; } 78% { transform: translateY(-3px) rotate(3deg); } 86% { transform: translateY(0) rotate(-2deg); } }
+.bot-eye { transform-box: fill-box; transform-origin: center; animation: botBlink 4s infinite; }
+@keyframes botBlink { 0%, 92%, 100% { transform: scaleY(1); } 95% { transform: scaleY(.1); } }
+
+/* Each rule pill gets its own colour, cycling through eight hues; works in both themes. */
+.rules { display: flex; flex-wrap: wrap; gap: 6px; }
+.rules span { --c: #1f5fd6; font-size: 12px; font-weight: 500; padding: 5px 11px; border-radius: 999px; background: var(--c); color: #fff; transition: transform .2s, filter .2s; }
+.rules span:hover { transform: translateY(-2px); filter: brightness(.92); }
+.rules span:nth-child(8n+1) { --c: #1f5fd6; }
+.rules span:nth-child(8n+2) { --c: #7c5cff; }
+.rules span:nth-child(8n+3) { --c: #0e9f9a; }
+.rules span:nth-child(8n+4) { --c: #d6457d; }
+.rules span:nth-child(8n+5) { --c: #e07a1f; }
+.rules span:nth-child(8n+6) { --c: #1e9e57; }
+.rules span:nth-child(8n+7) { --c: #d93a32; }
+.rules span:nth-child(8n+8) { --c: #3b4cc0; }
+.guard .foot { margin-top: 12px; font-size: 12.5px; color: var(--muted); }
+
+/* The three "automatically" cards: blue. */
+.auto { margin-top: 16px; display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+@media (max-width: 760px) { .auto { grid-template-columns: 1fr; } }
+.auto div { display: flex; gap: 12px; align-items: flex-start; background: var(--canvas); border: 1px solid var(--rule); border-radius: 16px; padding: 14px 16px; font-size: 13px; transition: transform .25s; }
+.auto div:hover { transform: translateY(-3px); }
+.auto div > svg { flex: none; width: 36px; height: 36px; padding: 8px; border-radius: 50%; color: #fff; background: #f2b01e; }
+.auto div:nth-child(2) > svg { background: #d93a32; }
+.auto div:nth-child(3) > svg { background: #1e9e57; }
+.auto div span { color: var(--ink-2); }
+.auto b { color: var(--ink); font-weight: 600; display: block; }
+
+/* ------------------------------------------------ platforms */
+.plat-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: 12px; }
+@media (max-width: 900px) { .plat-grid { grid-template-columns: repeat(3, 1fr); } }
+@media (max-width: 480px) { .plat-grid { grid-template-columns: repeat(2, 1fr); } }
+.plat { background: var(--canvas); border: 1px solid var(--rule); border-radius: 20px; padding: 18px 12px; text-align: center; transition: transform .25s, box-shadow .25s; }
+.plat:hover { transform: translateY(-5px) rotate(-1deg); box-shadow: var(--shadow); }
+.plat .logo { width: 52px; height: 52px; margin: 0 auto 10px; border-radius: 16px; display: grid; place-items: center; background: var(--bench); }
+.plat .logo svg { width: 28px; height: 28px; }
+.plat b { display: block; font-size: 13.5px; }
+.plat small { color: var(--muted); font-size: 11.5px; line-height: 1.35; display: block; margin-top: 2px; }
+
+/* ------------------------------------------------ after publishing */
+.learn { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; }
+@media (max-width: 900px) { .learn { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 520px) { .learn { grid-template-columns: 1fr; } }
+.heat { display: grid; grid-template-columns: repeat(7, 1fr); gap: 3px; margin-top: 12px; }
+.heat i { aspect-ratio: 1; border-radius: 4px; background: var(--blue); opacity: var(--o, .15); animation: heatIn .6s ease both; animation-delay: var(--d, 0s); }
+@keyframes heatIn { from { opacity: 0; transform: scale(.6); } }
+.bars { display: flex; align-items: flex-end; gap: 6px; height: 56px; margin-top: 12px; }
+.bars i { flex: 1; background: var(--blue-light); border-radius: 5px 5px 2px 2px; height: var(--h); transform-origin: bottom; animation: grow 1.2s cubic-bezier(.2,.8,.2,1) both; animation-delay: var(--d, 0s); }
+.bars i:last-child { background: var(--blue); }
+@keyframes grow { from { transform: scaleY(0); } }
+.msgs { display: grid; gap: 6px; margin-top: 12px; }
+.msgs span { font-size: 11.5px; padding: 6px 10px; border-radius: 12px 12px 12px 4px; background: var(--bench); color: var(--ink-2); width: fit-content; max-width: 100%; animation: slideIn .5s ease both; animation-delay: var(--d, 0s); }
+.msgs span.me { margin-left: auto; border-radius: 12px 12px 4px 12px; background: var(--blue-soft); color: var(--blue-dark); }
+@keyframes slideIn { from { opacity: 0; transform: translateY(6px); } }
+.link-demo { margin-top: 12px; font-size: 12px; font-family: ui-monospace, Consolas, monospace; background: var(--bench); border-radius: 10px; padding: 8px 10px; color: var(--ink-2); overflow-wrap: anywhere; }
+.link-demo b { color: var(--blue); }
+.link-demo .clicks { display: flex; align-items: center; gap: 6px; margin-top: 6px; font-family: Poppins, sans-serif; color: var(--good); font-weight: 600; }
+
+/* ------------------------------------------------ footer */
+footer { border-top: 1px solid var(--rule); background: var(--canvas); padding: 28px 0; color: var(--muted); font-size: 12.5px; }
+footer .wrap { display: flex; flex-wrap: wrap; gap: 16px; justify-content: space-between; align-items: center; }
+footer .chips .chip { background: var(--bench); }
+
+/* ------------------------------------------------ reveal on scroll */
+.reveal { opacity: 0; transform: translateY(18px); transition: opacity .7s ease, transform .7s ease; }
+.reveal.in { opacity: 1; transform: none; }
+.reveal.d1 { transition-delay: .08s; } .reveal.d2 { transition-delay: .16s; } .reveal.d3 { transition-delay: .24s; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+  .reveal { opacity: 1; transform: none; }
+}
+</style>
+</head>
+<body>
+
+<!-- Icon sprite: line icons for the system, brand marks for the platforms -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <defs>
+    <symbol id="i-pen" viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></symbol>
+    <symbol id="i-note" viewBox="0 0 24 24"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"/><path d="M14 3v6h6"/><path d="M8 13h8M8 17h5"/></symbol>
+    <symbol id="i-sparkles" viewBox="0 0 24 24"><path d="M12 3l1.8 4.7L18.5 9.5l-4.7 1.8L12 16l-1.8-4.7L5.5 9.5l4.7-1.8Z"/><path d="M19 15l.8 2.2 2.2.8-2.2.8L19 21l-.8-2.2-2.2-.8 2.2-.8Z"/></symbol>
+    <symbol id="i-calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="3"/><path d="M3 10h18M8 3v4M16 3v4"/><path d="M8 14h2M12 14h2M8 17h2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l8 3v6c0 5-3.4 8.3-8 9-4.6-.7-8-4-8-9V6Z"/><path d="m8.5 12 2.5 2.5 4.5-5"/></symbol>
+    <symbol id="i-user-check" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-3.9 3.1-7 7-7 1.5 0 2.9.5 4 1.2"/><path d="m15 18 2 2 4-4"/></symbol>
+    <symbol id="i-send" viewBox="0 0 24 24"><path d="M22 2 11 13"/><path d="M22 2 15 22l-4-9-9-4Z"/></symbol>
+    <symbol id="i-feather" viewBox="0 0 24 24"><path d="M20.2 12.2A6 6 0 0 0 11.8 3.8L5 10.6V19h8.4Z"/><path d="M16 8 2 22M17.5 15H9"/></symbol>
+    <symbol id="i-inbox" viewBox="0 0 24 24"><path d="M22 12h-6l-2 3h-4l-2-3H2"/><path d="M5.5 5h13L22 12v6a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2v-6Z"/></symbol>
+    <symbol id="i-chart" viewBox="0 0 24 24"><path d="M3 3v18h18"/><path d="m7 15 4-4 3 3 5-6"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-link" viewBox="0 0 24 24"><path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-loop" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 1-15.4 6.4L3 16"/><path d="M3 12a9 9 0 0 1 15.4-6.4L21 8"/><path d="M21 3v5h-5M3 21v-5h5"/></symbol>
+    <symbol id="i-cpu" viewBox="0 0 24 24"><rect x="5" y="5" width="14" height="14" rx="3"/><rect x="9" y="9" width="6" height="6" rx="1"/><path d="M9 2v3M15 2v3M9 19v3M15 19v3M2 9h3M2 15h3M19 9h3M19 15h3"/></symbol>
+    <symbol id="i-pill" viewBox="0 0 24 24"><path d="m10.5 20.5 10-10a5 5 0 0 0-7-7l-10 10a5 5 0 0 0 7 7Z"/><path d="m8.5 8.5 7 7"/></symbol>
+    <symbol id="i-stop" viewBox="0 0 24 24"><path d="M7.9 2h8.2L22 7.9v8.2L16.1 22H7.9L2 16.1V7.9Z"/><path d="M15 9l-6 6M9 9l6 6"/></symbol>
+    <symbol id="i-alert" viewBox="0 0 24 24"><path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0Z"/><path d="M12 9v4M12 17h.01"/></symbol>
+    <symbol id="i-wand" viewBox="0 0 24 24"><path d="m15 4 5 5L9 20l-5-5Z"/><path d="M14 9 9 4M19 2v3M17.5 3.5h3"/></symbol>
+    <symbol id="i-bell" viewBox="0 0 24 24"><path d="M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9"/><path d="M10.3 21a1.9 1.9 0 0 0 3.4 0"/></symbol>
+    <symbol id="i-moon" viewBox="0 0 24 24"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></symbol>
+    <symbol id="i-replay" viewBox="0 0 24 24"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></symbol>
+    <symbol id="i-users" viewBox="0 0 24 24"><circle cx="9" cy="8" r="4"/><path d="M2 21c0-3.9 3.1-7 7-7s7 3.1 7 7"/><path d="M16 4a4 4 0 0 1 0 8M22 21c0-3-1.8-5.6-4.5-6.6"/></symbol>
+
+    <!-- The Checker Bot's head, drawn like the app's bot art (BotArt.tsx): white helmet, dark visor, blue eyes.
+         The ear lights use currentColor, so the badge colour tints them. -->
+    <g id="bot-head">
+      <rect x="5" y="38" width="16" height="26" rx="8" fill="#dfe4ec" stroke="#1d2433" stroke-width="3.5"/><circle cx="13" cy="51" r="3" fill="currentColor"/>
+      <rect x="99" y="38" width="16" height="26" rx="8" fill="#dfe4ec" stroke="#1d2433" stroke-width="3.5"/><circle cx="107" cy="51" r="3" fill="currentColor"/>
+      <rect x="15" y="9" width="90" height="82" rx="41" fill="#fff" stroke="#1d2433" stroke-width="4"/>
+      <path d="M30 22 Q60 6 90 22" fill="none" stroke="#eef1f6" stroke-width="5" stroke-linecap="round"/>
+      <rect x="25" y="25" width="70" height="50" rx="24" fill="#1b2233"/>
+      <path d="M33 33 Q40 28 50 28" fill="none" stroke="#fff" stroke-opacity=".18" stroke-width="3" stroke-linecap="round"/>
+    </g>
+    <symbol id="bot-sad" viewBox="0 0 120 100">
+      <use href="#bot-head"/>
+      <g stroke="#45b8f5" stroke-width="4.5" stroke-linecap="round" fill="none">
+        <path d="M38 52 Q45 58 54 56"/><path d="M66 56 Q75 58 82 52"/>
+        <path d="M39 43 L52 46M81 43 L68 46" stroke-width="3"/>
+      </g>
+    </symbol>
+    <symbol id="bot-alert" viewBox="0 0 120 100">
+      <use href="#bot-head"/>
+      <g fill="#45b8f5"><ellipse class="bot-eye" cx="46" cy="50" rx="9" ry="12.5"/><ellipse class="bot-eye" cx="74" cy="50" rx="9" ry="12.5"/></g>
+    </symbol>
+
+    <!-- platforms (brand colours) -->
+    <symbol id="p-facebook" viewBox="0 0 24 24"><path fill="#1877F2" d="M24 12.07C24 5.4 18.63 0 12 0S0 5.4 0 12.07C0 18.1 4.39 23.1 10.13 24v-8.44H7.08v-3.49h3.04V9.41c0-3.02 1.8-4.7 4.54-4.7 1.31 0 2.68.24 2.68.24v2.97h-1.5c-1.5 0-1.96.93-1.96 1.89v2.26h3.32l-.53 3.5h-2.8V24C19.62 23.1 24 18.1 24 12.07Z"/></symbol>
+    <symbol id="p-instagram" viewBox="0 0 24 24">
+      <defs><linearGradient id="igg" x1="0" y1="1" x2="1" y2="0"><stop offset="0" stop-color="#FEDA75"/><stop offset=".35" stop-color="#FA7E1E"/><stop offset=".6" stop-color="#D62976"/><stop offset=".85" stop-color="#962FBF"/><stop offset="1" stop-color="#4F5BD5"/></linearGradient></defs>
+      <rect x="2" y="2" width="20" height="20" rx="6" fill="none" stroke="url(#igg)" stroke-width="2.2"/><circle cx="12" cy="12" r="4.4" fill="none" stroke="url(#igg)" stroke-width="2.2"/><circle cx="17.4" cy="6.6" r="1.3" fill="#D62976"/>
+    </symbol>
+    <symbol id="p-x" viewBox="0 0 24 24"><path fill="var(--x-brand)" d="M18.9 1.15h3.68l-8.04 9.19L24 22.85h-7.4l-5.8-7.58-6.63 7.58H.49l8.6-9.83L0 1.15h7.59l5.24 6.93 6.07-6.93Zm-1.29 19.5h2.04L6.48 3.24H4.3l13.31 17.41Z"/></symbol>
+    <symbol id="p-youtube" viewBox="0 0 24 24"><rect x="0.5" y="4" width="23" height="16" rx="5" fill="#FF0000"/><path fill="#fff" d="M9.75 8.5v7l6-3.5Z"/></symbol>
+    <symbol id="p-tiktok" viewBox="0 0 24 24">
+      <path fill="#25F4EE" transform="translate(-0.8 -0.6)" d="M12.53.02C13.84 0 15.14.01 16.44 0c.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07Z"/>
+      <path fill="#FE2C55" transform="translate(0.8 0.6)" d="M12.53.02C13.84 0 15.14.01 16.44 0c.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.920-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.44-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.440-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07Z"/>
+      <path fill="var(--tt-brand)" d="M12.53.02C13.84 0 15.14.01 16.44 0c.08 1.53.63 3.09 1.75 4.17 1.12 1.11 2.7 1.62 4.24 1.79v4.03c-1.44-.05-2.89-.35-4.2-.97-.57-.26-1.1-.59-1.62-.93-.01 2.92.01 5.84-.02 8.75-.08 1.4-.54 2.79-1.35 3.94-1.31 1.92-3.58 3.17-5.91 3.21-1.43.08-2.86-.31-4.08-1.03-2.02-1.19-3.440-3.37-3.65-5.71-.02-.5-.03-1-.01-1.49.18-1.9 1.12-3.72 2.58-4.96 1.66-1.44 3.98-2.13 6.15-1.72.02 1.48-.04 2.96-.04 4.44-.99-.32-2.15-.23-3.02.37-.63.41-1.11 1.04-1.36 1.75-.21.51-.15 1.07-.14 1.61.24 1.64 1.82 3.02 3.5 2.87 1.12-.01 2.19-.66 2.77-1.61.19-.33.4-.67.41-1.06.1-1.79.06-3.57.07-5.36.01-4.03-.01-8.05.02-12.07Z"/>
+    </symbol>
+    <symbol id="p-linkedin" viewBox="0 0 24 24"><path fill="#0A66C2" d="M20.45 20.45h-3.56v-5.57c0-1.33-.02-3.04-1.85-3.04-1.86 0-2.14 1.45-2.14 2.94v5.67H9.35V9h3.41v1.56h.05c.48-.9 1.64-1.85 3.37-1.85 3.6 0 4.27 2.37 4.27 5.46v6.28ZM5.34 7.43a2.06 2.06 0 1 1 0-4.13 2.06 2.06 0 0 1 0 4.13ZM7.12 20.45H3.56V9h3.56v11.45ZM22.22 0H1.77C.79 0 0 .77 0 1.73v20.54C0 23.23.79 24 1.77 24h20.45c.98 0 1.78-.77 1.78-1.73V1.73C24 .77 23.2 0 22.22 0Z"/></symbol>
+  </defs>
+</svg>
+
+<header class="top">
+  <div class="wrap">
+    <div class="brand"><img class="brand-mark" src="../client/images/digitalmarketing.png" alt="">Digital Marketing Hub</div>
+    <nav aria-label="Sections">
+      <a href="#flow">Flowchart</a><a href="#demo">One post, start to finish</a><a href="#bots">The bots</a><a href="#safety">Safety checks</a><a href="#platforms">Platforms</a><a href="#learn">After posting</a>
+    </nav>
+    <button class="theme-btn" id="themeBtn" type="button"><svg class="i"><use href="#i-moon"/></svg><span>Theme</span></button>
+  </div>
+</header>
+
+<!-- ================================================== HERO -->
+<div class="hero">
+  <div class="wrap">
+    <div class="reveal">
+      <div class="eyebrow">GetMeds Digital Marketing Hub · How it works</div>
+      <h1>From a short brief to <em>safe, scheduled posts</em> on six platforms.</h1>
+      <p class="lede">You say what a post is about. A team of AI bots writes the caption, polishes it, picks a good time, and checks every word against the brand and pharmacy rules. A person on the team approves it, then the Posting Bot publishes it, and the hub learns from how it did.</p>
+      <div class="chips">
+        <span class="chip"><svg class="i"><use href="#i-cpu"/></svg>AI runs on your own computer</span>
+        <span class="chip"><svg class="i"><use href="#i-user-check"/></svg>People approve every post</span>
+        <span class="chip"><svg class="i"><use href="#i-clock"/></svg>Philippine time</span>
+        <span class="chip"><svg class="i"><use href="#i-shield"/></svg>Pharmacy compliance built in</span>
+      </div>
+    </div>
+    <div class="orbit reveal d2" aria-label="The hub connects to Facebook, Instagram, X, YouTube, TikTok and LinkedIn">
+      <div class="ring"></div><div class="ring r2"></div>
+      <span class="spark" style="--a:0deg"></span><span class="spark" style="--a:60deg;animation-delay:.5s"></span><span class="spark" style="--a:120deg;animation-delay:1s"></span>
+      <span class="spark" style="--a:180deg;animation-delay:1.6s"></span><span class="spark" style="--a:240deg;animation-delay:2.1s"></span><span class="spark" style="--a:300deg;animation-delay:2.6s"></span>
+      <div class="spin">
+        <div class="sat" style="--a:0deg"><div><svg><use href="#p-facebook"/></svg></div></div>
+        <div class="sat" style="--a:60deg"><div><svg><use href="#p-instagram"/></svg></div></div>
+        <div class="sat" style="--a:120deg"><div><svg><use href="#p-x"/></svg></div></div>
+        <div class="sat" style="--a:180deg"><div><svg><use href="#p-youtube"/></svg></div></div>
+        <div class="sat" style="--a:240deg"><div><svg><use href="#p-tiktok"/></svg></div></div>
+        <div class="sat" style="--a:300deg"><div><svg><use href="#p-linkedin"/></svg></div></div>
+      </div>
+      <div class="hub"><div><img class="hub-logo" src="../client/images/digitalmarketing.png" alt=""><small>Digital Marketing Hub</small></div></div>
+    </div>
+  </div>
+</div>
+
+<!-- ================================================== FLOWCHART -->
+<section id="flow">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">The flowchart</div>
+      <h2>How a batch of posts moves through the system</h2>
+      <p class="lede">Each box lights up in turn as a post moves through it. Blue boxes are AI bots, purple boxes are people on your team, and green is the safety check.</p>
+    </div>
+
+    <div class="flow-panel reveal" id="flowPanel">
+      <div class="lane">
+        <div class="lane-label"><b>1</b>Create</div>
+        <div class="row">
+          <div class="node human"><span class="tag human">You</span><div class="ic"><svg class="i"><use href="#i-note"/></svg></div><h3>Brief</h3><p>Say what each post is about; add a photo or video</p></div>
+          <div class="arrow"></div>
+          <div class="node"><span class="tag ai">AI</span><div class="ic"><svg class="i"><use href="#i-pen"/></svg></div><h3>Caption Bot</h3><p>Writes the caption, search phrases and hashtags</p></div>
+          <div class="arrow"></div>
+          <div class="node"><span class="tag ai">AI</span><div class="ic"><svg class="i"><use href="#i-sparkles"/></svg></div><h3>Editor Bot</h3><p>Polishes it to your standards: hook, call to action, length</p></div>
+          <div class="arrow"></div>
+          <div class="node"><span class="tag ai">AI</span><div class="ic"><svg class="i"><use href="#i-calendar"/></svg></div><h3>Scheduler Bot</h3><p>Picks dates and times with no clashes</p></div>
+        </div>
+      </div>
+      <div class="turn"><div></div><div><span class="elbow" style="--to-left:12%;--to-right:12%"><i></i><b></b></span></div></div>
+      <div class="lane">
+        <div class="lane-label"><b>2</b>Check &amp; approve</div>
+        <div class="row">
+          <div class="node safe"><span class="tag ai">AI</span><div class="ic"><svg class="i"><use href="#i-shield"/></svg></div><h3>Checker Bot</h3><p>Checks brand rules, medicine rules, times and links</p></div>
+          <div class="arrow"></div>
+          <div class="node human"><span class="tag human">Your team</span><div class="ic"><svg class="i"><use href="#i-user-check"/></svg></div><h3>Review</h3><p>Someone other than the author approves; pharmacy team signs off when needed</p></div>
+          <div class="arrow"></div>
+          <div class="node"><span class="tag ai">AI</span><div class="ic"><svg class="i"><use href="#i-send"/></svg></div><h3>Posting Bot</h3><p>Publishes at the chosen time, with tracked links</p></div>
+          <div class="arrow"></div>
+          <div class="node platforms"><div class="ic"><svg class="i"><use href="#i-users"/></svg></div><h3>Six platforms</h3>
+            <div class="plat-row"><span><svg><use href="#p-facebook"/></svg></span><span><svg><use href="#p-instagram"/></svg></span><span><svg><use href="#p-x"/></svg></span><span><svg><use href="#p-youtube"/></svg></span><span><svg><use href="#p-tiktok"/></svg></span><span><svg><use href="#p-linkedin"/></svg></span></div>
+          </div>
+        </div>
+      </div>
+      <div class="turn"><div></div><div><span class="elbow" style="--to-left:12%;--to-right:17%"><i></i><b></b></span></div></div>
+      <div class="lane">
+        <div class="lane-label"><b>3</b>Learn</div>
+        <div class="row">
+          <div class="node human"><span class="tag human">Your team</span><div class="ic"><svg class="i"><use href="#i-inbox"/></svg></div><h3>Inbox</h3><p>Comments and Instagram DMs in one place; inquiries become leads</p></div>
+          <div class="arrow"></div>
+          <div class="node"><div class="ic"><svg class="i"><use href="#i-chart"/></svg></div><h3>Analytics</h3><p>Reach, engagement, link clicks and inquiries per post</p></div>
+          <div class="arrow"></div>
+          <div class="node"><div class="ic"><svg class="i"><use href="#i-clock"/></svg></div><h3>Best time to post</h3><p>Scores your past posts by day and hour</p></div>
+          <div class="arrow"></div>
+          <div class="node"><span class="tag ai">AI</span><div class="ic"><svg class="i"><use href="#i-feather"/></svg></div><h3>Style Bot</h3><p>Learns your team's writing style from real captions</p></div>
+        </div>
+      </div>
+      <div class="loop-note"><svg class="i"><use href="#i-loop"/></svg><span>What the hub learns goes back to the start: the Scheduler Bot uses the best times, and the Caption Bot writes in your team's style.</span></div>
+      <div class="legend">
+        <span><i style="background:var(--blue)"></i>AI bot</span>
+        <span><i style="background:var(--human)"></i>A person on your team</span>
+        <span><i style="background:var(--good)"></i>Safety check</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================== LIVE DEMO -->
+<section id="demo" style="background:var(--canvas);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Watch it work</div>
+      <h2>One post, start to finish</h2>
+      <p class="lede">An example of a single post going through the bots. The wording is a demo, not a real published post.</p>
+    </div>
+    <div class="demo reveal">
+      <ol class="steps" id="steps">
+        <li data-k="brief"><span class="dot"><svg class="i"><use href="#i-note"/></svg></span>Brief</li>
+        <li data-k="caption"><span class="dot"><svg class="i"><use href="#i-pen"/></svg></span>Caption Bot writes</li>
+        <li data-k="edit"><span class="dot"><svg class="i"><use href="#i-sparkles"/></svg></span>Editor Bot polishes</li>
+        <li data-k="check"><span class="dot"><svg class="i"><use href="#i-shield"/></svg></span>Checker Bot checks</li>
+        <li data-k="schedule"><span class="dot"><svg class="i"><use href="#i-calendar"/></svg></span>Scheduler Bot books it</li>
+        <li data-k="approve"><span class="dot"><svg class="i"><use href="#i-user-check"/></svg></span>Team approves</li>
+        <li data-k="post"><span class="dot"><svg class="i"><use href="#i-send"/></svg></span>Posting Bot publishes</li>
+        <li data-k="learn"><span class="dot"><svg class="i"><use href="#i-chart"/></svg></span>Results come in</li>
+      </ol>
+      <div class="phone" aria-live="polite">
+        <div class="phone-head">
+          <div class="avatar">GM</div>
+          <div><b>GetMeds</b><small id="when-sub">Draft</small></div>
+          <span class="status" id="status">Waiting for a brief</span>
+        </div>
+        <div class="brief"><b>Brief:</b> <span id="briefText"></span></div>
+        <div class="caption" id="caption"></div>
+        <div class="tags" id="tags"></div>
+        <div class="disc" id="disc"></div>
+        <div class="checks" id="checks">
+          <div class="check"><svg class="i"><use href="#i-check"/></svg>Brand name, banned words and medical claims</div>
+          <div class="check"><svg class="i"><use href="#i-check"/></svg>Stays on the brief: no made-up days, steps or conditions</div>
+          <div class="check"><svg class="i"><use href="#i-check"/></svg>Disclaimer added · fits every chosen platform</div>
+        </div>
+        <div class="when" id="when">
+          <span class="slot"><svg class="i"><use href="#i-calendar"/></svg>Sat, 9:00 AM (PH time)</span>
+          <span class="plats" id="plats"><span><svg><use href="#p-facebook"/></svg></span><span><svg><use href="#p-instagram"/></svg></span><span><svg><use href="#p-x"/></svg></span><span><svg><use href="#p-linkedin"/></svg></span></span>
+        </div>
+        <div class="stats-bar" id="statsBar">
+          <div class="stat s-blue"><span class="stat-ic"><svg class="i"><use href="#i-users"/></svg></span><span class="stat-txt"><b id="st1">0</b>People reached</span><span class="spark-bars" aria-hidden="true"></span></div>
+          <div class="stat s-purple"><span class="stat-ic"><svg class="i"><use href="#i-link"/></svg></span><span class="stat-txt"><b id="st2">0</b>Link clicks</span><span class="spark-bars" aria-hidden="true"></span></div>
+          <div class="stat s-green"><span class="stat-ic"><svg class="i"><use href="#i-inbox"/></svg></span><span class="stat-txt"><b id="st3">0</b>Inquiries</span><span class="spark-bars" aria-hidden="true"></span></div>
+        </div>
+        <div class="replay-row"><button class="replay" id="replay" type="button"><svg class="i"><use href="#i-replay"/></svg>Replay</button></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================== BOTS -->
+<section id="bots">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">The team</div>
+      <h2>Six bots, one job each</h2>
+      <p class="lede">The bots work on a batch, which can hold up to 200 posts. You can watch them in the Bots office, stop a run at any time, or run just one step.</p>
+    </div>
+    <div class="grid">
+      <article class="card reveal"><div class="ic"><svg class="i"><use href="#i-pen"/></svg></div><h3>Caption Bot <span class="pill">Writes</span></h3>
+        <p>Turns your notes or a video transcript into a caption in English, Filipino or Taglish.</p>
+        <ul><li>Works in the search phrases people type</li><li>Adds hashtags about the post's topic</li><li>Rewrites once if a caption is off-topic or too short</li></ul></article>
+      <article class="card reveal d1"><div class="ic"><svg class="i"><use href="#i-sparkles"/></svg></div><h3>Editor Bot <span class="pill">Polishes</span></h3>
+        <p>Checks each caption against the content creator's standards and suggests a revision.</p>
+        <ul><li>Length, hook, call to action, emojis</li><li>Words to include or avoid, tone, language</li><li>Never adds claims, doses or new facts</li></ul></article>
+      <article class="card reveal d2"><div class="ic"><svg class="i"><use href="#i-calendar"/></svg></div><h3>Scheduler Bot <span class="pill">Times</span></h3>
+        <p>Spreads posts over the days and posting window you choose, in Philippine time or your audience's time zone.</p>
+        <ul><li>Never clashes with posts already booked</li><li>Keeps a minimum gap between posts</li><li>Suggests the best times from past results</li></ul></article>
+      <article class="card reveal"><div class="ic safe-ic"><svg class="i"><use href="#i-shield"/></svg></div><h3>Checker Bot <span class="pill">Guards</span></h3>
+        <p>Checks every post before hand-off and keeps track of how it does afterwards.</p>
+        <ul><li>Blocks problems; warns about the rest</li><li>Checks times, media links and platform rules</li><li>Catches misspelled brand names and made-up events</li></ul></article>
+      <article class="card reveal d1"><div class="ic"><svg class="i"><use href="#i-send"/></svg></div><h3>Posting Bot <span class="pill">Publishes</span></h3>
+        <p>Turns a checked batch into real posts for review, or, for an administrator, into scheduled posts.</p>
+        <ul><li>Adds the brand and topic disclaimers</li><li>Publishes on time, retries if a post fails</li><li>Turns links into tracked short links</li></ul></article>
+      <article class="card reveal d2"><div class="ic"><svg class="i"><use href="#i-feather"/></svg></div><h3>Style Bot <span class="pill">Learns</span></h3>
+        <p>Reads up to 30 of your team's past captions and writes a short profile of how you write.</p>
+        <ul><li>Copies tone, emojis and layout</li><li>Never copies topics or facts from the examples</li><li>Retrain any time in Team rules</li></ul></article>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================== SAFETY -->
+<section id="safety" style="background:var(--canvas);border-top:1px solid var(--rule);border-bottom:1px solid var(--rule)">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Safety checks</div>
+      <h2>Built for a pharmaceutical brand</h2>
+      <p class="lede">Every word that gets published is checked: the title, the caption, the hashtags and the disclaimers. Blocking problems stop approval, scheduling and publishing until they're fixed or signed off by the pharmaceutical team.</p>
+    </div>
+    <div class="guard-wrap">
+      <div class="guard block reveal">
+        <h3><span class="bot-badge" title="Checker Bot"><svg viewBox="0 0 120 100" aria-hidden="true"><use href="#bot-sad"/></svg></span><span>Blocks the post<small>Checker Bot stops the hand-off</small></span></h3>
+        <div class="rules">
+          <span>Banned brand phrases ("cure", "miracle"…)</span><span>Claims that it treats or prevents a disease</span><span>Effectiveness claims</span>
+          <span>Promises of safety</span><span>Restricted medicines</span><span>Missing topic disclaimer</span><span>Misspelled brand name</span>
+          <span>Made-up days or events</span><span>Times that clash or have passed</span>
+        </div>
+        <p class="foot">Fix it, or ask the pharmaceutical team to sign off the exact wording.</p>
+      </div>
+      <div class="guard warn reveal d1">
+        <h3><span class="bot-badge" title="Checker Bot"><svg viewBox="0 0 120 100" aria-hidden="true"><use href="#bot-alert"/></svg></span><span>Warns the reviewer<small>Checker Bot flags it for a person</small></span></h3>
+        <div class="rules">
+          <span>Pressure wording ("don't miss out")</span><span>Comparisons ("better price")</span><span>Dosing mentions</span>
+          <span>Statistics without a source</span><span>Testimonials</span><span>Prescription medicine names</span>
+          <span>Conditions not in the brief</span><span>Off-brand emojis</span><span>Caption shorter than the rules</span><span>Platforms the post can't go to</span>
+        </div>
+        <p class="foot">The post can go to review; the reviewer sees each warning and its fix.</p>
+      </div>
+    </div>
+    <div class="auto">
+      <div class="reveal"><svg class="i"><use href="#i-wand"/></svg><span><b>Fixed automatically</b>The brand name is spelled right and off-topic hashtags are dropped.</span></div>
+      <div class="reveal d1"><svg class="i"><use href="#i-wand"/></svg><span><b>Added automatically</b>The brand disclaimer and topic disclaimers, such as "No approved therapeutic claims." for vitamins.</span></div>
+      <div class="reveal d2"><svg class="i"><use href="#i-wand"/></svg><span><b>Removed automatically</b>Alcohol, tobacco and weapon emojis, and hashtags left inside sentences.</span></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================== PLATFORMS -->
+<section id="platforms">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">Where posts go</div>
+      <h2>One batch, six platforms</h2>
+      <p class="lede">Pick the platforms for each batch, or use your defaults. If a post doesn't fit a platform's rules, say a video that's too long or a caption over the limit, it skips that platform and the Checker Bot tells you why.</p>
+    </div>
+    <div class="plat-grid">
+      <div class="plat reveal"><div class="logo"><svg><use href="#p-facebook"/></svg></div><b>Facebook</b><small>Page posts, photos, videos; comments inbox</small></div>
+      <div class="plat reveal d1"><div class="logo"><svg><use href="#p-instagram"/></svg></div><b>Instagram</b><small>Photos and videos; DMs and comments inbox</small></div>
+      <div class="plat reveal d2"><div class="logo"><svg><use href="#p-x"/></svg></div><b>X</b><small>Short posts within the character limit</small></div>
+      <div class="plat reveal"><div class="logo"><svg><use href="#p-youtube"/></svg></div><b>YouTube</b><small>Video uploads</small></div>
+      <div class="plat reveal d1"><div class="logo"><svg><use href="#p-tiktok"/></svg></div><b>TikTok</b><small>Video posts</small></div>
+      <div class="plat reveal d2"><div class="logo"><svg><use href="#p-linkedin"/></svg></div><b>LinkedIn</b><small>Company page posts for professionals</small></div>
+    </div>
+  </div>
+</section>
+
+<!-- ================================================== AFTER POSTING -->
+<section id="learn" style="background:var(--canvas);border-top:1px solid var(--rule)">
+  <div class="wrap">
+    <div class="sec-head reveal">
+      <div class="eyebrow">After posting</div>
+      <h2>Every post teaches the next one</h2>
+      <p class="lede">The hub follows each post after it's published, gathers the replies in one place, and feeds what works back into the bots.</p>
+    </div>
+    <div class="learn">
+      <div class="card reveal"><div class="ic"><svg class="i"><use href="#i-inbox"/></svg></div><h3>Inbox &amp; leads</h3>
+        <p>Comments and Instagram DMs land in one inbox. Health inquiries are sorted, and real ones become leads for the team.</p>
+        <div class="msgs"><span style="--d:.2s">Do you deliver to Cebu?</span><span class="me" style="--d:.9s">Yes! Message us your address 💙</span><span style="--d:1.6s">Is this available?</span></div></div>
+      <div class="card reveal d1"><div class="ic"><svg class="i"><use href="#i-link"/></svg></div><h3>Tracked links</h3>
+        <p>Links become short links with UTM tags, so you see clicks and website inquiries per post, platform and campaign. Robots don't count.</p>
+        <div class="link-demo">getmeds.ph/sunscreen<br>→ <b>/r/k3f9a</b><div class="clicks"><svg class="i" style="width:15px;height:15px"><use href="#i-chart"/></svg><span id="clickCount">0</span> clicks</div></div></div>
+      <div class="card reveal d2"><div class="ic"><svg class="i"><use href="#i-clock"/></svg></div><h3>Best time to post</h3>
+        <p>Scores your Page's posts by day and time slot, in Philippine time. Suggestions show in the post editor and on Analytics.</p>
+        <div class="heat" id="heat" aria-hidden="true"></div></div>
+      <div class="card reveal d3"><div class="ic"><svg class="i"><use href="#i-bell"/></svg></div><h3>Reports &amp; digest</h3>
+        <p>Analytics and Reports show reach and engagement; a weekly digest sums up what went out and what worked.</p>
+        <div class="bars" aria-hidden="true"><i style="--h:35%;--d:.1s"></i><i style="--h:55%;--d:.2s"></i><i style="--h:42%;--d:.3s"></i><i style="--h:70%;--d:.4s"></i><i style="--h:62%;--d:.5s"></i><i style="--h:88%;--d:.6s"></i></div></div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <div>Digital Marketing Hub · React, Express, PostgreSQL and a local AI model (Ollama). Nothing is published without approval from someone on the team.</div>
+    <div class="chips"><span class="chip"><svg class="i"><use href="#i-cpu"/></svg>Local AI</span><span class="chip"><svg class="i"><use href="#i-user-check"/></svg>Human approval</span></div>
+  </div>
+</footer>
+
+<script>
+(function () {
+  const reduce = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+
+  // Theme: follows the device until the button is used; the choice is remembered in this browser.
+  const root = document.documentElement;
+  try { const t = localStorage.getItem("hiw-theme"); if (t) root.dataset.theme = t; } catch (e) {}
+  document.getElementById("themeBtn").addEventListener("click", () => {
+    const dark = root.dataset.theme ? root.dataset.theme === "dark" : matchMedia("(prefers-color-scheme: dark)").matches;
+    root.dataset.theme = dark ? "light" : "dark";
+    try { localStorage.setItem("hiw-theme", root.dataset.theme); } catch (e) {}
+  });
+
+  // Reveal sections as they scroll into view.
+  const io = "IntersectionObserver" in window ? new IntersectionObserver((es) => es.forEach((e) => { if (e.isIntersecting) { e.target.classList.add("in"); io.unobserve(e.target); } }), { threshold: 0.12 }) : null;
+  document.querySelectorAll(".reveal").forEach((el) => (io && !reduce ? io.observe(el) : el.classList.add("in")));
+
+  // Flowchart: light up each box in order, like a post travelling through.
+  const nodes = [...document.querySelectorAll("#flowPanel .node")];
+  let ni = 0;
+  if (!reduce) setInterval(() => { nodes.forEach((n) => n.classList.remove("active")); nodes[ni % nodes.length].classList.add("active"); ni++; }, 1100);
+  else nodes.forEach((n) => n.classList.add("active"));
+
+  // Best-time heatmap: 7 days x 4 slots, a made-up pattern for illustration.
+  const heat = document.getElementById("heat");
+  const pattern = [.2,.35,.5,.3,.25,.6,.45, .55,.8,.7,.6,.65,.9,.75, .3,.4,.45,.35,.5,.7,.6, .7,.85,.6,.8,.95,.55,.4];
+  pattern.forEach((o, i) => { const c = document.createElement("i"); c.style.setProperty("--o", o); c.style.setProperty("--d", (i * 0.03) + "s"); heat.appendChild(c); });
+
+  // Small bar charts in the result tiles (illustration only), a few bars highlighted in white.
+  const sparks = [
+    [30, 40, 35, 55, 45, 60, 50, 85, 55, 65, 70, 95, 60, 75],
+    [20, 35, 25, 45, 70, 40, 50, 35, 80, 55, 45, 90, 50, 60],
+    [25, 30, 50, 35, 40, 75, 45, 30, 55, 85, 40, 50, 65, 45],
+  ];
+  document.querySelectorAll(".spark-bars").forEach((el, k) => {
+    const hs = sparks[k % sparks.length];
+    const top = [...hs].sort((a, b) => b - a).slice(0, 3);
+    hs.forEach((h, i) => {
+      const b = document.createElement("i");
+      b.style.setProperty("--h", h + "%");
+      b.style.setProperty("--d", i * 0.04 + "s");
+      if (top.includes(h)) b.className = "hi";
+      el.appendChild(b);
+    });
+  });
+
+  // Count up a number.
+  const count = (el, to, ms) => { if (reduce) { el.textContent = to.toLocaleString("en"); return; } const t0 = performance.now(); const step = (t) => { const p = Math.min(1, (t - t0) / ms); el.textContent = Math.round(to * (1 - Math.pow(1 - p, 3))).toLocaleString("en"); if (p < 1) requestAnimationFrame(step); }; requestAnimationFrame(step); };
+  const clickEl = document.getElementById("clickCount");
+  if (io) { const ob = new IntersectionObserver((es) => { if (es[0].isIntersecting) { count(clickEl, 248, 1800); ob.disconnect(); } }); ob.observe(clickEl); } else clickEl.textContent = "248";
+
+  // ---------------------------------------------- the one-post demo
+  const $ = (id) => document.getElementById(id);
+  const steps = [...document.querySelectorAll("#steps li")];
+  const brief = "Use sunscreen daily, even when cloudy; sunscreens available at GetMeds.";
+  const draft = "Stay sun-safe every day, even when it's cloudy! 🌞 UV rays still reach your skin. Pick a sunscreen that suits you from the range at GetMeds and make it part of your morning routine.";
+  const extra = " Not sure which one? Ask our pharmacists. 💬";
+  let timers = [];
+  const later = (ms, fn) => timers.push(setTimeout(fn, ms));
+  const setStep = (k) => { let past = true; steps.forEach((li) => { const on = li.dataset.k === k; if (on) past = false; li.classList.toggle("on", on); li.classList.toggle("done", past && !on); }); };
+  const setStatus = (text, cls) => { const s = $("status"); s.textContent = text; s.className = "status " + (cls || ""); };
+  const type = (el, text, ms, done) => {
+    if (reduce) { el.textContent = text; done && done(); return; }
+    let i = 0; el.innerHTML = '<span class="cursor"></span>';
+    const tick = () => { i++; el.innerHTML = ""; el.append(text.slice(0, i)); const c = document.createElement("span"); c.className = "cursor"; el.append(c); if (i < text.length) later(ms, tick); else { later(400, () => { c.remove(); done && done(); }); } };
+    later(ms, tick);
+  };
+
+  function run() {
+    timers.forEach(clearTimeout); timers = [];
+    $("briefText").textContent = ""; $("caption").textContent = ""; $("tags").textContent = ""; $("disc").textContent = "";
+    $("when-sub").textContent = "Draft";
+    document.querySelectorAll("#checks .check").forEach((c) => c.classList.remove("show"));
+    $("when").classList.remove("show"); $("statsBar").classList.remove("show");
+    document.querySelectorAll("#plats span").forEach((p) => p.classList.remove("lit"));
+    ["st1", "st2", "st3"].forEach((id) => ($(id).textContent = "0"));
+
+    setStep("brief"); setStatus("You write a brief", "s-human");
+    type($("briefText"), brief, 22, () => {
+      setStep("caption"); setStatus("Caption Bot is writing…", "s-ai");
+      type($("caption"), draft, 16, () => {
+        $("tags").textContent = "#GetMeds #SunProtection #SkinCare";
+        later(700, () => {
+          setStep("edit"); setStatus("Editor Bot: adding a call to action", "s-ai");
+          later(700, () => {
+            const fix = document.createElement("span"); fix.className = "fix"; $("caption").append(fix);
+            type(fix, extra, 28, () => {
+              setStep("check"); setStatus("Checker Bot is checking…", "s-ai");
+              $("disc").textContent = "For information only, not medical advice. Please talk to your doctor.";
+              const cs = [...document.querySelectorAll("#checks .check")];
+              cs.forEach((c, i) => later(450 + i * 550, () => c.classList.add("show")));
+              later(450 + cs.length * 550 + 300, () => {
+                setStep("schedule"); setStatus("Scheduler Bot picked a time", "s-ai");
+                $("when").classList.add("show"); $("when-sub").textContent = "Scheduled · Sat, 9:00 AM";
+                later(1300, () => {
+                  setStep("approve"); setStatus("Waiting for approval", "s-human");
+                  later(1500, () => {
+                    setStatus("Approved ✓", "s-good");
+                    later(900, () => {
+                      setStep("post"); setStatus("Publishing…", "s-ai");
+                      document.querySelectorAll("#plats span").forEach((p, i) => later(i * 280, () => p.classList.add("lit")));
+                      later(1500, () => {
+                        setStep("learn"); setStatus("Published", "s-good"); $("when-sub").textContent = "Published · Sat, 9:00 AM";
+                        $("statsBar").classList.add("show");
+                        count($("st1"), 3420, 1600); count($("st2"), 126, 1600); count($("st3"), 9, 1600);
+                        later(5000, () => { steps.forEach((li) => { li.classList.remove("on"); li.classList.add("done"); }); });
+                        later(7000, run);
+                      });
+                    });
+                  });
+                });
+              });
+            });
+          });
+        });
+      });
+    });
+  }
+  $("replay").addEventListener("click", run);
+  // Start the demo when it scrolls into view.
+  const demo = $("demo");
+  if (io) { const ob = new IntersectionObserver((es) => { if (es[0].isIntersecting) { run(); ob.disconnect(); } }, { threshold: 0.3 }); ob.observe(demo); } else run();
+})();
+</script>
+</body>
+</html>

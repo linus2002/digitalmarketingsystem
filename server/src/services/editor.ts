@@ -3,6 +3,7 @@ import { HttpError } from "../lib/http.js";
 import { getBrand, getSetting, setSetting, type BrandSettings } from "../lib/settings.js";
 import { chatJson } from "./ai.js";
 import { brandBrief, SAFETY } from "./brandPrompt.js";
+import { removeOffBrandEmojis, stripInlineHashtags } from "./guardrails.js";
 
 // The Editor Bot: checks a caption against the content creator's own standards (length, hook, call to action,
 // emojis, words to include/avoid, language, tone, custom rules) and revises it to meet them. It keeps the meaning,
@@ -165,7 +166,7 @@ export async function revise(text: string, opts: { feedback?: string | null; tri
       `Revise it so it meets the content creator's standards:\n${standardsBrief(s)}\n\n` +
       (problems.length ? `It currently fails these:\n${problems.join("\n")}\n\n` : "") +
       (opts.feedback?.trim() && i === 0 ? `The creator's feedback (follow it): ${opts.feedback.trim().slice(0, 600)}\n\n` : "") +
-      "Keep the same message and facts. Don't add medical claims, doses, statistics or promises. Don't add hashtags. Don't add a disclaimer. " +
+      "Keep the same message and facts. Don't add medical claims, doses, statistics or promises, and don't bring in new topics, conditions, events, dates or steps. Don't add hashtags. Don't add a disclaimer. " +
       "Change only what's needed.\nReturn {\"caption\":\"...\"}";
     const out = await chatJsonRetry<{ caption?: unknown }>({
       system: `${SAFETY}\n\n${brandBrief(brand)}`,
@@ -176,10 +177,7 @@ export async function revise(text: string, opts: { feedback?: string | null; tri
       timeoutMs: Math.max(env.OLLAMA_TIMEOUT_MS, 120_000),
       signal: opts.signal,
     });
-    const next = String(out.caption ?? "")
-      .replace(/(?:^|\s)#[\p{L}\d_]+/gu, "")
-      .replace(/[ \t]+\n/g, "\n")
-      .trim();
+    const next = removeOffBrandEmojis(stripInlineHashtags(String(out.caption ?? "")));
     if (!next) throw new HttpError(502, "The Editor Bot didn't return a revision. Please try again.");
     current = next;
     results = evaluate(current, s);

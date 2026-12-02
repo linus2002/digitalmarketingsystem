@@ -21,7 +21,10 @@ export const facebook: Connector = {
     const m = input.media;
     // Uploaded files are sent as files; links are downloaded by Facebook itself.
     const file = m && (m.uploaded || !m.publicUrl) ? { kind: m.kind, data: await m.read(), mime: m.mime, name: m.name } : null;
+    // A cover that can't be made is not worth failing the post over: Facebook then picks its own.
+    const thumb = file?.kind === "video" && m?.cover ? await m.cover.jpeg().catch(() => null) : null;
     const r = await publishToPage({
+      thumb,
       message: input.text,
       link: input.link,
       imageUrl: !file && m?.kind === "image" ? m.publicUrl : null,
@@ -31,6 +34,13 @@ export const facebook: Connector = {
     return { id: r.id, url: `https://www.facebook.com/${r.id}`, raw: r.raw };
   },
 };
+
+/** The Reel's cover: our picked image when Instagram can download it, else the same frame of the video. */
+function reelCover(m: NonNullable<Parameters<Connector["publish"]>[1]["media"]>): Record<string, string | number> {
+  if (!m.cover) return {};
+  if (m.cover.publicJpegUrl) return { cover_url: m.cover.publicJpegUrl };
+  return m.cover.timeMs != null ? { thumb_offset: m.cover.timeMs } : {};
+}
 
 // Instagram professional account linked to the same Facebook Page. Uses the Page token unless another is given.
 // Instagram downloads the image/video from a public https address (it can't take an upload from us).
@@ -90,7 +100,7 @@ export const instagram: Connector = {
     const container = await graph<{ id: string }>(`${igId}/media`, {
       method: "POST",
       token,
-      body: m.kind === "video" ? { media_type: "REELS", video_url: fileUrl, caption: input.text, share_to_feed: true } : { image_url: fileUrl, caption: input.text },
+      body: m.kind === "video" ? { media_type: "REELS", video_url: fileUrl, caption: input.text, share_to_feed: true, ...reelCover(m) } : { image_url: fileUrl, caption: input.text },
       timeoutMs: 60_000,
     });
     // Instagram processes the file before it can be published (videos can take minutes).

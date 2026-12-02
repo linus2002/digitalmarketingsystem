@@ -8,6 +8,7 @@ import { runRetention } from "./retention.js";
 import { warmUp } from "./ai.js";
 import { syncComments } from "./comments.js";
 import { maybeWeeklyDigest } from "./digest.js";
+import { maybeMorningBrief } from "./brief.js";
 import { isRefreshing, isSummarising, refreshTrends } from "./trends.js";
 import { one, q } from "../lib/db.js";
 
@@ -80,6 +81,8 @@ export function startJobs() {
   timers.push(setInterval(safe("retention", maybeRunRetention), 60 * 60_000));
   timers.push(setInterval(safe("weekly digest", maybeWeeklyDigest), 15 * 60_000));
   later(safe("weekly digest", maybeWeeklyDigest), 60_000);
+  timers.push(setInterval(safe("morning brief", maybeMorningBrief), 5 * 60_000));
+  later(safe("morning brief", maybeMorningBrief), 75_000);
   later(safe("publisher", publishDuePosts), 3000);
   later(safe("retention", maybeRunRetention), 20_000);
   timers.push(setInterval(safe("comments", maybeSyncComments), 10 * 60_000));

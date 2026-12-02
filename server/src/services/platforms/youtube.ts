@@ -1,3 +1,4 @@
+import { log } from "../../lib/logger.js";
 import { freshToken, http, PlatformError, type Connector, type Creds, type Ctx } from "./core.js";
 
 // YouTube Data API v3. Sign-in with Google (OAuth) gives a refresh token, so the connection keeps working.
@@ -117,6 +118,25 @@ export const youtube: Connector = {
       who: "YouTube",
       errorOf,
     });
-    return { id: r.data.id, url: `https://www.youtube.com/watch?v=${r.data.id}`, raw: r.data };
+    // The video is posted at this point: a cover that fails (e.g. the channel isn't verified for custom
+    // thumbnails) is noted, never thrown, so the post isn't sent again.
+    let cover: string | undefined;
+    if (m.cover) {
+      try {
+        await http(`https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=${encodeURIComponent(r.data.id)}`, {
+          method: "POST",
+          headers: { Authorization: `Bearer ${t}`, "Content-Type": "image/jpeg" },
+          raw: await m.cover.jpeg(),
+          timeoutMs: 120_000,
+          who: "YouTube",
+          errorOf,
+        });
+        cover = "set";
+      } catch (err) {
+        cover = `not set: ${(err as Error).message}`;
+        log.warn("YouTube cover wasn't set", { videoId: r.data.id, error: (err as Error).message });
+      }
+    }
+    return { id: r.data.id, url: `https://www.youtube.com/watch?v=${r.data.id}`, raw: cover ? { ...r.data, cover } : r.data };
   },
 };

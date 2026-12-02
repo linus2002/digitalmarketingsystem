@@ -38,6 +38,19 @@ export interface PublishMedia {
   read(): Promise<Buffer>;
   /** Uploaded images only: makes (once) the Instagram-ready JPG copy and returns its file name. */
   instagramReady?(): Promise<string>;
+  /** Uploaded videos only: the TikTok-format MP4 (vertical, 30 fps), or null when it can't be made. */
+  tiktokReady?(): Promise<Buffer | null>;
+  /** Uploaded videos with a cover (Thumbnail Bot). */
+  cover?: VideoCoverInput | null;
+}
+
+export interface VideoCoverInput {
+  /** Where in the video the frame was taken; null for an uploaded image (TikTok can then only use its own pick). */
+  timeMs: number | null;
+  /** The cover as a JPG of at most 2 MB. */
+  jpeg(): Promise<Buffer>;
+  /** Public address of the cover when it's a JPG and PUBLIC_BASE_URL is set (Instagram downloads it). */
+  publicJpegUrl: string | null;
 }
 
 export interface PublishInput {

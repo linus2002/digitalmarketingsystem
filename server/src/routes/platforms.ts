@@ -191,7 +191,10 @@ publicMediaRouter.get("/:name", async (req, res) => {
   const row = await one(
     `SELECT CASE WHEN m.ig_storage_name=$1 THEN 'image/jpeg' ELSE m.mime END AS mime FROM media m
      WHERE (m.storage_name=$1 OR m.ig_storage_name=$1)
-       AND EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id AND p.status IN ('scheduled','publishing','published'))`,
+       AND (EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id AND p.status IN ('scheduled','publishing','published'))
+         -- the cover of such a post's video (Thumbnail Bot)
+         OR EXISTS (SELECT 1 FROM media v JOIN posts p ON p.media_id = v.id
+                     WHERE v.cover_media_id = m.id AND p.status IN ('scheduled','publishing','published')))`,
     [name],
   );
   if (!row) return void res.status(404).end();

@@ -12,16 +12,75 @@
 .posts-loading { opacity: .55; transition: opacity .15s; }
 
 /* ---- Calendar ---- */
-.pcal-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 14px; }
-.pcal-legend { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
-.pcal-legend .tag svg { width: 12px; height: 12px; }
+/* Platform cards: brand-coloured and flat, with a round raised icon on the left. */
+.pcal-pfs { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 8px; margin-bottom: 16px; }
+.pcal-pf {
+  --pf-bg: var(--canvas); --pf-ink: #fff; --pf-sub: rgba(255,255,255,.78);
+  position: relative; display: flex; align-items: center; gap: 8px; min-width: 0; padding: 6px 10px 6px 7px; border: 0; border-radius: 10px;
+  background: var(--pf-bg); color: var(--pf-ink); font: inherit; text-align: left; cursor: pointer; overflow: hidden;
+  transition: transform .15s, opacity .15s;
+}
+/* soft light sweep across the top, so the flat colour reads as a surface */
+.pcal-pf::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(255,255,255,.18), rgba(255,255,255,0) 55%); pointer-events: none; }
+.pcal-pf:hover { transform: translateY(-1px); }
+.pcal-pf:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
+.pcal-pf[aria-pressed=true] { outline: 2.5px solid var(--ink); outline-offset: 2px; }
+/* One platform chosen: the others step back. */
+.pcal-pfs:has(.pcal-pf:not(.pf-all)[aria-pressed=true]) .pcal-pf:not([aria-pressed=true]) { opacity: .5; }
+.pcal-pfs:has(.pcal-pf:not(.pf-all)[aria-pressed=true]) .pcal-pf:not([aria-pressed=true]):hover { opacity: .85; }
+
+.pcal-pf-ico {
+  flex: none; position: relative; z-index: 1; display: grid; place-items: center; width: 28px; height: 28px; border-radius: 50%;
+  background: linear-gradient(150deg, #ffffff 0%, #f1f3f7 60%, #dfe3ea 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,.9), inset 0 -1px 0 rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.18);
+  transition: transform .2s;
+}
+.pcal-pf-ico svg { filter: drop-shadow(0 1px .5px rgba(0,0,0,.15)); }
+.pcal-pf:hover .pcal-pf-ico { transform: scale(1.06); }
+.pcal-pf-txt { position: relative; z-index: 1; display: grid; min-width: 0; line-height: 1.2; }
+.pcal-pf-txt b { font-size: 12.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pcal-pf-txt small { font-size: 10.5px; color: var(--pf-sub); }
+
+.pcal-pf.pf-all { --pf-ink: var(--ink); --pf-sub: var(--ink-3); background: var(--canvas); box-shadow: inset 0 0 0 1px var(--rule); }
+.pcal-pf.pf-all .pcal-pf-ico { color: var(--primary); }
+.pcal-pf.pf-facebook { --pf-bg: #1877f2; }
+.pcal-pf.pf-instagram { --pf-bg: linear-gradient(120deg, #f9a43a 0%, #f2533b 30%, #d62976 60%, #8a3ab9 85%, #5b51d8 100%); }
+.pcal-pf.pf-twitter { --pf-bg: #0f0f0f; }
+.pcal-pf.pf-youtube { --pf-bg: #ff0000; }
+.pcal-pf.pf-tiktok { --pf-bg: linear-gradient(120deg, #010101 0%, #010101 70%, #2a0d16 100%); box-shadow: inset 3px 0 0 #25f4ee, inset -3px 0 0 #fe2c55; }
+.pcal-pf.pf-linkedin { --pf-bg: #0a66c2; }
+:root[data-theme="dark"] .pcal-pf.pf-twitter, :root[data-theme="dark"] .pcal-pf.pf-tiktok { box-shadow: inset 0 0 0 1px #3a3d44; }
+:root[data-theme="dark"] .pcal-pf[aria-pressed=true] { outline-color: #fff; }
+@media (max-width: 1000px) { .pcal-pfs { grid-template-columns: repeat(4, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .pcal-pfs { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+
+/* Toolbar: view switch, month/week and Today on the left; the colour key on the right. */
+.pcal-toolbar { display: flex; justify-content: space-between; align-items: center; gap: 12px 20px; flex-wrap: wrap; margin-bottom: 14px; }
+.pcal-nav { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
+.pcal-range { display: flex; align-items: center; gap: 2px; }
+.pcal-range b { min-width: 124px; text-align: center; font-size: 14px; font-weight: 600; }
+.pcal-range .btn-icon { width: 28px; height: 28px; }
+.pcal-range .btn-icon svg { width: 14px; height: 14px; }
+.pcal-nav .seg { padding: 3px; }
+.pcal-nav .seg button { padding: 4px 12px; font-size: 12.5px; }
+.pcal-key { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 0; padding: 0; font-size: 12.5px; color: var(--ink-3); }
+.pcal-key li { display: inline-flex; align-items: center; gap: 6px; }
+.pcal-key i { width: 12px; height: 12px; border-radius: 4px; background: var(--tint); box-shadow: inset 0 0 0 1.5px var(--tint-ink); }
+.pcal-key .k-in_review { --tint: #eef0f3; --tint-ink: #9aa0a6; }
+.pcal-key .k-scheduled { --tint: var(--info-bg); --tint-ink: var(--info); }
+.pcal-key .k-published { --tint: var(--good-bg); --tint-ink: var(--good); }
+.pcal-key .k-failed { --tint: var(--bad-bg); --tint-ink: var(--bad); }
+.pcal-key .k-bot i { background: var(--canvas); box-shadow: none; border: 1.5px dashed var(--outline); }
+:root[data-theme="dark"] .pcal-key .k-in_review { --tint: #2a2c31; --tint-ink: #80868b; }
 
 /* Status tints shared by chips and week cards */
 .pcal-chip, .pcal-card, .pcal-row { --tint: var(--soft); --tint-ink: var(--ink-2); --tint-edge: transparent; }
 :is(.pcal-chip, .pcal-card, .pcal-row):is(.s-scheduled, .s-publishing, .s-approved) { --tint: var(--info-bg); --tint-ink: var(--info); }
 :is(.pcal-chip, .pcal-card, .pcal-row).s-published { --tint: var(--good-bg); --tint-ink: var(--good); }
 :is(.pcal-chip, .pcal-card, .pcal-row):is(.s-failed, .s-changes_requested) { --tint: var(--bad-bg); --tint-ink: var(--bad); }
-:is(.pcal-chip, .pcal-card, .pcal-row).s-in_review { --tint: var(--warn-bg); --tint-ink: var(--warn); }
+/* In review: a neutral light gray, like Google Drive's grid tiles (not yellow). */
+:is(.pcal-chip, .pcal-card, .pcal-row).s-in_review { --tint: #eef0f3; --tint-ink: #5f6368; }
+:root[data-theme="dark"] :is(.pcal-chip, .pcal-card, .pcal-row).s-in_review { --tint: #2a2c31; --tint-ink: #bdc1c6; }
 :is(.pcal-chip, .pcal-card, .pcal-row).s-bot { --tint: var(--canvas); --tint-ink: var(--ink-2); --tint-edge: var(--outline); }
 
 /* Month */

@@ -220,15 +220,38 @@ function step(agents: Record<BotName, Agent>, views: Record<BotName, BotView>, d
   }
 }
 
-function initialAgents(): Record<BotName, Agent> {
+/** First visit: bots with work are at their desks; the rest are already busy somewhere in the office, not sitting idle. */
+function initialAgents(views: Record<BotName, BotView>): Record<BotName, Agent> {
   const now = performance.now();
-  return Object.fromEntries(
+  const agents = Object.fromEntries(
     BOT_ORDER.map((b, i) => [
       b,
-      { pos: seatOf(b), path: [], phase: "seated", spot: null, until: now + 3500 + i * 1500, walk: 0, facing: "back", turn: PODS[b].axis === "y" ? 1 : -1 } as Agent,
+      { pos: seatOf(b), path: [], phase: "seated", spot: null, until: now + 1500 + i * 1200, walk: 0, facing: "back", turn: PODS[b].axis === "y" ? 1 : -1 } as Agent,
     ]),
   ) as Record<BotName, Agent>;
+  for (const b of BOT_ORDER) {
+    const state = views[b]?.state;
+    if (state === "working" || state === "attention" || Math.random() < 0.2) continue; // a few stay at the desk, then get up
+    const spot = freeSpot(agents, b, state === "off" ? (s) => !!s.sit : () => true);
+    if (!spot) continue;
+    Object.assign(agents[b], { pos: spot.pos, spot, phase: "at", until: now + rand(3000, 14000), facing: spot.facing, turn: spot.turn });
+  }
+  return agents;
 }
+
+/** Runs the office forward from `from` to `to` (ms) in small steps, so it looks as if it never stopped. */
+const MAX_CATCH_UP = 3 * 60_000;
+function catchUp(agents: Record<BotName, Agent>, views: Record<BotName, BotView>, from: number, to: number) {
+  let now = Math.max(from, to - MAX_CATCH_UP);
+  while (now < to) {
+    const dt = Math.min(0.1, (to - now) / 1000);
+    now += dt * 1000;
+    step(agents, views, dt, now);
+  }
+}
+
+// The office keeps going while you're on other pages: its state outlives the component and catches up on return.
+let officeMemory: { agents: Record<BotName, Agent>; at: number } | null = null;
 
 // ---------------------------------------------------------------- small pieces
 
@@ -720,9 +743,20 @@ const ANIMATED_FURNITURE = new Set(["bar", "tv", "arcade0", "arcade1", "ball"]);
 const DESK_TICK = 66;
 
 export function BotOffice({ views, selected, onSelect, motion }: { views: Record<BotName, BotView>; selected: BotName; onSelect: (b: BotName) => void; motion: boolean }) {
-  const agents = useRef<Record<BotName, Agent>>(initialAgents());
+  const agents = useRef<Record<BotName, Agent>>(null as unknown as Record<BotName, Agent>);
+  if (!agents.current) {
+    if (officeMemory) {
+      if (motion) catchUp(officeMemory.agents, views, officeMemory.at, performance.now());
+      agents.current = officeMemory.agents;
+    } else agents.current = initialAgents(views);
+    officeMemory = { agents: agents.current, at: performance.now() };
+  }
   const viewsRef = useRef(views);
   viewsRef.current = views;
+  // Remember where everyone is when leaving the page.
+  useEffect(() => () => {
+    officeMemory = { agents: agents.current, at: performance.now() };
+  }, []);
   const [t, setT] = useState(() => performance.now());
   const close = useRef(desksBox());
   // Camera: starts close on the desks, holds, then pulls back to the whole office.
@@ -745,15 +779,17 @@ export function BotOffice({ views, selected, onSelect, motion }: { views: Record
     let raf = 0;
     let last = performance.now();
     let drawn = 0;
-    // Paused while the office is scrolled out of view or the tab is in the background: nothing to see, no CPU spent.
+    // Not drawn while the office is scrolled out of view or the tab is in the background (no CPU spent on pictures),
+    // but the bots keep living: the time missed is caught up, so they're never found frozen where you left them.
     let visible = true;
     const io = typeof IntersectionObserver !== "undefined" && wrapRef.current ? new IntersectionObserver(([e]) => (visible = e.isIntersecting)) : null;
     if (io && wrapRef.current) io.observe(wrapRef.current);
     const loop = (now: number) => {
-      const dt = Math.min(0.1, (now - last) / 1000);
+      const elapsed = now - last;
       last = now;
+      if (elapsed > 100) catchUp(agents.current, viewsRef.current, now - elapsed, now);
+      else step(agents.current, viewsRef.current, elapsed / 1000, now);
       if (visible && document.visibilityState === "visible") {
-        step(agents.current, viewsRef.current, dt, now);
         // Up to 60 frames a second (not more on fast screens): each frame is cheap because still things are reused.
         if (now - drawn > 15) {
           drawn = now;

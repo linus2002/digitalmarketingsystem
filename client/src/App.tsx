@@ -15,6 +15,7 @@ import { CampaignsPage, CampaignDetailPage } from "./pages/Campaigns";
 import { AnalyticsPage } from "./pages/Analytics";
 import { ReportsPage } from "./pages/Reports";
 import { DigestPage } from "./pages/Digest";
+import { BriefPage } from "./pages/Brief";
 import { PublishLogPage, AuditLogPage } from "./pages/Logs";
 import { LeadsPage } from "./pages/Leads";
 import { LeadDetailPage } from "./pages/LeadDetail";
@@ -147,6 +148,8 @@ export function App() {
         <Route path="campaigns/:id" element={<Guard perm="posts.view"><CampaignDetailPage /></Guard>} />
         <Route path="analytics" element={<Guard perm="analytics.view"><AnalyticsPage /></Guard>} />
         <Route path="reports" element={<Guard perm="reports.view"><ReportsPage /></Guard>} />
+        <Route path="brief" element={<Guard perm="reports.view"><BriefPage /></Guard>} />
+        <Route path="brief/:id" element={<Guard perm="reports.view"><BriefPage /></Guard>} />
         <Route path="reports/digest" element={<Guard perm="reports.view"><DigestPage /></Guard>} />
         <Route path="reports/digest/:id" element={<Guard perm="reports.view"><DigestPage /></Guard>} />
         <Route path="logs/publishing" element={<Guard perm="logs.view"><PublishLogPage /></Guard>} />

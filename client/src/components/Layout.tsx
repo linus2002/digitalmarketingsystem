@@ -5,6 +5,7 @@ import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
 import { api, serverOffline } from "../lib/api";
 import { readCollapsed, saveCollapsed } from "../lib/theme";
+import logoMark from "../../images/logo-mark.png";
 
 interface Item {
   to: string;
@@ -282,7 +283,12 @@ export function Layout() {
   }, [open, narrow, closeDrawer]);
 
   const groups: { title?: string; items: Item[] }[] = [
-    { items: [{ to: "/", label: "Home", icon: "home", end: true }] },
+    {
+      items: [
+        { to: "/", label: "Home", icon: "home", end: true },
+        { to: "/brief", label: "Morning brief", icon: "note", perm: "reports.view" },
+      ],
+    },
     {
       title: "Plan",
       items: [
@@ -343,7 +349,7 @@ export function Layout() {
       {open && <div className="scrim" aria-hidden="true" onClick={() => closeDrawer(true)} />}
       <aside className="side" id="side-nav" ref={sideRef} aria-hidden={drawerHidden || undefined} aria-label="Menu" onScroll={hideTip}>
         <div className="brand">
-          <span className="mark">{BRAND.short}</span>
+          <img className="mark mark-logo" src={logoMark} alt="" />
           <div className="grow">
             <b>{BRAND.name}</b>
             <span>{BRAND.org}</span>
@@ -445,7 +451,7 @@ export function Layout() {
                   <Icon name="menu" />
                 </button>
                 <span className="appbar-brand">
-                  <span className="mark">{BRAND.short}</span>
+                  <img className="mark mark-logo" src={logoMark} alt="" />
                   {BRAND.name}
                 </span>
               </>

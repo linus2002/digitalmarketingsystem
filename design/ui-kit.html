@@ -230,15 +230,15 @@ hr.split { border: 0; border-top: 1px dashed var(--rule); margin: 22px 0; }
 h2.section { font-size: 19px; font-weight: 600; margin: 0; }
 
 /* ---- Buttons ---- */
-.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 40px; padding: 0 18px; border-radius: var(--r-btn); border: 1.5px solid transparent; font-weight: 500; font-size: 14px; cursor: pointer; transition: background .15s, border-color .15s, color .15s; white-space: nowrap; text-decoration: none; }
-.btn svg { width: 17px; height: 17px; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; height: 32px; padding: 0 13px; border-radius: 8px; border: 1.5px solid transparent; font-weight: 500; font-size: 13px; cursor: pointer; transition: background .15s, border-color .15s, color .15s; white-space: nowrap; text-decoration: none; }
+.btn svg { width: 15px; height: 15px; }
 .btn-primary { background: var(--primary); color: #fff; }
 .btn-primary:hover { background: var(--primary-hover); }
 .btn-secondary { background: var(--canvas); border-color: var(--primary); color: var(--primary); }
 .btn-secondary:hover { background: var(--mint); }
 .btn-soft { background: var(--mint); color: var(--deep); }
 .btn-soft:hover { background: var(--mint-2); }
-.btn-quiet { background: transparent; color: var(--ink-2); padding: 0 14px; }
+.btn-quiet { background: transparent; color: var(--ink-2); padding: 0 13px; }
 .btn-quiet:hover { background: var(--soft); color: var(--ink); }
 .btn-danger { background: var(--bad); color: #fff; }
 .btn-danger:hover { background: #941c13; }
@@ -703,7 +703,7 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
          <button class="btn btn-soft">Add note</button>         soft blue, low emphasis
          <button class="btn btn-quiet">Cancel</button>          text only (Cancel, Back)
          <button class="btn btn-danger">Delete</button>         destructive, inside a confirm dialog
-         Add "btn-sm" for the small size. Icon first: <button class="btn btn-primary"><svg><use href="#i-send"/></svg>Send</button>
+         One size only (32px tall); "btn-sm" is kept as a no-op alias. Icon first: <button class="btn btn-primary"><svg><use href="#i-send"/></svg>Send</button>
          Loading: replace the icon with <span class="spin"></span> and set disabled + aria-busy="true".
          Icon-only: <span class="tip"><button class="btn btn-icon" aria-label="Edit">…</button><span class="bubble">Edit</span></span>
          Inline text action: <button class="linkish">Show details</button>

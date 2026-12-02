@@ -4,17 +4,21 @@
 
 
 export type BotName = "caption" | "style" | "scheduler" | "checker" | "posting" | "editor";
+/** Every bot, including ones that work outside the office (the Thumbnail Bot works in each video's upload box). */
+export type AnyBot = BotName | "thumbnail";
 export type Mood = "neutral" | "happy" | "focus" | "alert" | "wink" | "sad" | "sleep" | "determined";
 
 export const BOT_ORDER: BotName[] = ["caption", "style", "editor", "scheduler", "checker", "posting"];
 
-export const BOTS: Record<BotName, { name: string; role: string; line: string; color: string; mood: Mood }> = {
+export const BOTS: Record<AnyBot, { name: string; role: string; line: string; color: string; mood: Mood }> = {
   caption: { name: "Caption Bot", role: "Writes every caption with search keywords", line: "Give me your notes or the video's transcript. I'll write the caption.", color: "#1f5fd6", mood: "neutral" },
   style: { name: "Style Bot", role: "Learns how your team writes", line: "Show me captions you've written. I'll teach the Caption Bot your style.", color: "#7c5cff", mood: "happy" },
   scheduler: { name: "Scheduler Bot", role: "Picks the dates and times", line: "Tell me the days. I'll find times that don't clash.", color: "#1e9e57", mood: "wink" },
   checker: { name: "Checker Bot", role: "Checks everything, before and after", line: "I check every post before anything goes out, and follow up after.", color: "#f2b01e", mood: "determined" },
   editor: { name: "Editor Bot", role: "Revises posts to meet your standards", line: "Tell me your standards. I'll revise every post until it meets them.", color: "#0e9f9a", mood: "determined" },
   posting: { name: "Posting Bot", role: "Hands posts to approval and the Page", line: "Hand them to me. I'll line them up for review and publishing.", color: "#d93a32", mood: "happy" },
+  // Works in the upload box of each video (not at a desk in the office yet).
+  thumbnail: { name: "Thumbnail Bot", role: "Picks a cover for every video", line: "Upload a video. I'll find its best frame for the cover.", color: "#e0457b", mood: "happy" },
 };
 
 const INK = "#1d2433";

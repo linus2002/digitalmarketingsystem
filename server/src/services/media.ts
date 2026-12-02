@@ -137,16 +137,80 @@ export async function instagramImage(mediaId: number): Promise<string> {
   return other.ig_storage_name;
 }
 
-/** Uploads nobody used (no post or bot item points at them) are removed after a day. */
+// ---------------------------------------------------------------- video covers (Thumbnail Bot)
+
+/** The largest cover we send: YouTube takes up to 2 MB; the others are fine with this too. */
+const COVER_MAX_EDGE = 1920;
+const COVER_MAX_BYTES = 2 * 1024 * 1024;
+
+export interface VideoCover {
+  coverId: number | null;
+  /** Where in the video the frame was taken; null for an uploaded image. */
+  timeMs: number | null;
+  byBot: boolean;
+}
+
+export async function videoCover(videoId: number): Promise<VideoCover> {
+  const row = await getMedia(videoId);
+  if (row.kind !== "video") throw new HttpError(400, "Only videos have a cover.");
+  return { coverId: row.cover_media_id ?? null, timeMs: row.cover_time_ms ?? null, byBot: !!row.cover_by_bot };
+}
+
+/**
+ * Sets (or with coverId null, removes) a video's cover. The cover goes with the video into every post that uses
+ * it, so it can't change once one of those posts is being published or has been published.
+ */
+export async function setVideoCover(videoId: number, cover: VideoCover): Promise<VideoCover> {
+  const video = await getMedia(videoId);
+  if (video.kind !== "video") throw new HttpError(400, "Only videos have a cover.");
+  if (cover.coverId != null) {
+    const img = await getMedia(cover.coverId);
+    if (img.kind !== "image" || img.mime === "image/gif") throw new HttpError(400, "A cover must be a JPG or PNG image.");
+  }
+  const locked = await one(
+    "SELECT 1 FROM posts WHERE media_id=$1 AND status IN ('publishing','published') LIMIT 1",
+    [videoId],
+  );
+  if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its cover can't change.");
+  const timeMs = cover.coverId != null && cover.timeMs != null ? Math.max(0, Math.round(cover.timeMs)) : null;
+  await q("UPDATE media SET cover_media_id=$2, cover_time_ms=$3, cover_by_bot=$4 WHERE id=$1", [
+    videoId,
+    cover.coverId,
+    timeMs,
+    cover.coverId != null && cover.byBot,
+  ]);
+  return { coverId: cover.coverId, timeMs, byBot: cover.coverId != null && cover.byBot };
+}
+
+/** The cover as a JPG the platforms accept (at most 1920 px on the long side and 2 MB), made at publish time. */
+export async function coverJpeg(coverId: number): Promise<Buffer> {
+  const { data } = await readMedia(coverId);
+  for (const quality of [88, 78, 65]) {
+    const out = await sharp(data, { animated: false })
+      .rotate()
+      .resize(COVER_MAX_EDGE, COVER_MAX_EDGE, { fit: "inside", withoutEnlargement: true })
+      .flatten({ background: { r: 255, g: 255, b: 255 } })
+      .jpeg({ quality, mozjpeg: true })
+      .toBuffer();
+    if (out.length <= COVER_MAX_BYTES || quality === 65) return out;
+  }
+  throw new HttpError(422, "The cover couldn't be made small enough.");
+}
+
+/** Uploads nobody used (no post, bot item or video cover points at them) are removed after a day. */
 export async function pruneOrphans(): Promise<void> {
   try {
     const rows = await q(
       `DELETE FROM media m WHERE m.created_at < now() - interval '1 day'
          AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id)
          AND NOT EXISTS (SELECT 1 FROM bot_items i WHERE i.media_id = m.id)
+         AND NOT EXISTS (SELECT 1 FROM media v WHERE v.cover_media_id = m.id)
        RETURNING storage_name, ig_storage_name`,
     );
-    const files = rows.flatMap((r) => [r.storage_name, r.ig_storage_name]).filter(Boolean);
+    // ...plus each video's TikTok copy (<name>.tiktok.mp4, see videoConvert.ts).
+    const files = rows
+      .flatMap((r) => [r.storage_name, r.ig_storage_name, r.storage_name ? `${path.parse(String(r.storage_name)).name}.tiktok.mp4` : null])
+      .filter(Boolean);
     await Promise.all(files.map((f) => fs.rm(path.join(UPLOAD_DIR, path.basename(String(f))), { force: true })));
   } catch (err) {
     log.warn("Couldn't clean up unused uploads", { error: errMsg(err) });

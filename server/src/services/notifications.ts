@@ -12,6 +12,7 @@ export const BOT_NAMES = {
   checker: "Checker Bot",
   posting: "Posting Bot",
   editor: "Editor Bot",
+  thumbnail: "Thumbnail Bot",
 } as const;
 export type NotifyBot = keyof typeof BOT_NAMES;
 

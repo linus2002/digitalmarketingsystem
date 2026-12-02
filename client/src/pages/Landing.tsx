@@ -3,6 +3,7 @@ import { useDocTitle } from "../components/ui";
 import { Icon, type IconName } from "../components/Icons";
 import { BRAND } from "../components/Layout";
 import { BOT_ORDER, BOTS, BotFace } from "../components/BotArt";
+import logoMark from "../../images/logo-mark.png";
 
 const FEATURES: { icon: IconName; title: string; text: string }[] = [
   { icon: "trend", title: "Trending topics", text: "See what people are searching for and talking about, so every post starts from a topic that matters this week." },
@@ -36,7 +37,7 @@ export function LandingPage() {
       <header className="lp-top">
         <div className="lp-wrap lp-top-in">
           <a href="#top" className="lp-brand">
-            <span className="mark">{BRAND.short}</span>
+            <img className="mark mark-logo" src={logoMark} alt="" />
             <span>
               <b>{BRAND.name}</b>
               <small>{BRAND.org}</small>

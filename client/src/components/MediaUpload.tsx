@@ -1,6 +1,7 @@
 import { useRef, useState, type DragEvent } from "react";
 import { Icon } from "./Icons";
 import { Button } from "./ui";
+import { VideoCover } from "./VideoCover";
 import "../styles/media.css";
 
 // Upload an image or video from this computer. The file is stored by our server and sent to the platforms
@@ -77,6 +78,8 @@ export function MediaUpload({ value, onChange, disabled, label = "Image or video
   const [pct, setPct] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [over, setOver] = useState(false);
+  // A video uploaded just now gets the Thumbnail Bot's cover straight away.
+  const [freshId, setFreshId] = useState<number | null>(null);
 
   async function take(file: File | undefined) {
     if (!file || disabled) return;
@@ -88,7 +91,9 @@ export function MediaUpload({ value, onChange, disabled, label = "Image or video
     setError(null);
     setPct(0);
     try {
-      onChange(await uploadMedia(file, setPct));
+      const up = await uploadMedia(file, setPct);
+      setFreshId(up.kind === "video" ? up.id : null);
+      onChange(up);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -130,6 +135,7 @@ export function MediaUpload({ value, onChange, disabled, label = "Image or video
             )}
           </div>
           {pct !== null && <div className="bar"><i style={{ width: `${pct}%` }} /></div>}
+          {value.kind === "video" && <VideoCover videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
         </div>
         {error && <span className="media-err">{error}</span>}
         {picker}

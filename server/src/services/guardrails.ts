@@ -101,9 +101,9 @@ const CLAIM_TREAT =
   /\b(treats?|heals?|prevents?|eliminates?|reverses?|kills?|stops?|fights?) (cancer|tumou?rs?|diabetes|hypertension|infections?|the virus|covid|diseases?|illness(es)?)\b/i;
 const CLAIM_SAFE = /\b(100% safe|completely safe|totally safe|perfectly safe|safe for everyone|harmless|without (any )?side effects|no side effects)(?![\p{L}\p{N}])/iu;
 const DOSING = /\b(dose|dosage|\d+ ?mg|take \d)\b/i;
-const PRESSURE = /\b(buy now|order now|limited time|act fast|don'?t wait|while supplies last|last chance|hurry)\b/i;
+const PRESSURE = /\b(buy now|order now|limited time|act fast|don'?t wait|don'?t miss out|while supplies last|last chance|hurry)\b/i;
 const STAT = /\b\d{1,3}(\.\d+)?% (success|effective|effectiveness|survival|response|cure|recovery)\b/i;
-const COMPARE = /\b(better than|more effective than|stronger than|safer than|cheaper than|number one|the best)\b|#1(?!\d)/i;
+const COMPARE = /\b(better than|better prices?|more effective than|stronger than|safer than|cheaper than|number one|the best)\b|#1(?!\d)/i;
 const TESTIMONIAL = /\b(i was cured|it cured|worked for me|my (mother|mom|father|dad|wife|husband|son|daughter|friend|patient) (got better|recovered|was cured|is cured|is cancer[- ]free))\b/i;
 const BEFORE_AFTER = /\bbefore (and|&|\/) after\b/i;
 const FDA = /\bfda[- ]approved\b/i;
@@ -224,3 +224,119 @@ export function redactContactData(text: string, replacer: { email?: (v: string) 
     .replace(EMAIL_IN_TEXT, (m) => (replacer.email ? replacer.email(m) : "[email removed]"))
     .replace(PHONE_IN_TEXT, (m) => (digitCount(m) >= 7 ? (replacer.phone ? replacer.phone(m) : "[phone removed]") : m));
 }
+
+// ---------------------------------------------------------------- staying on the brief (AI-written posts)
+
+/**
+ * Health conditions a small model tends to bring in from the brand audience ("cancer and specialty medicines") or the
+ * style examples, even when the post is about sunscreen. Each entry: the label shown, and the stems that count as it.
+ */
+const CONDITIONS: { label: string; stems: string[] }[] = [
+  { label: "cancer", stems: ["cancer", "oncolog", "tumor", "tumour", "chemo"] },
+  { label: "diabetes", stems: ["diabet"] },
+  { label: "hypertension", stems: ["hypertens"] },
+  { label: "COVID", stems: ["covid", "coronavirus"] },
+  { label: "asthma", stems: ["asthma"] },
+  { label: "dengue", stems: ["dengue"] },
+  { label: "heart disease", stems: ["heart disease", "cardiac"] },
+  { label: "kidney disease", stems: ["kidney", "dialysis"] },
+  { label: "HIV", stems: ["hiv"] },
+  { label: "tuberculosis", stems: ["tubercul"] },
+  { label: "arthritis", stems: ["arthrit"] },
+  { label: "depression", stems: ["depressi"] },
+  { label: "Alzheimer's", stems: ["alzheimer", "dementia"] },
+  { label: "pneumonia", stems: ["pneumonia"] },
+  { label: "cholesterol", stems: ["cholesterol"] },
+];
+const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/**
+ * A stem counts at the start of a word ("cancers", not "archive" for "hiv"). Hashtags run words together
+ * ("#NatlCancerPreventionDay"), so inside one a stem counts anywhere, except very short stems, which must start it.
+ */
+function hasStem(text: string, stem: string): boolean {
+  const lower = text.toLowerCase();
+  if (/\s/.test(stem)) return lower.includes(stem);
+  const short = stem.length <= 3;
+  return (lower.match(/#?[\p{L}\p{N}_]+/gu) ?? []).some((w) =>
+    w.startsWith("#") ? (short ? squash(w).startsWith(stem) : squash(w).includes(stem)) : short ? w === stem : w.startsWith(stem),
+  );
+}
+
+/** Conditions named in `text` (caption, hashtag, keyword) that the brief and title never mention. */
+export function offBriefConditions(text: string, brief: string): string[] {
+  return CONDITIONS.filter((c) => c.stems.some((s) => hasStem(text, s)) && !c.stems.some((s) => hasStem(brief, s))).map((c) => c.label);
+}
+
+// "National Cancer Prevention Day", "World Health Week", "Breast Cancer Awareness Month".
+const OBSERVANCE = /\b(?:(?:national|world|international|global)\s+(?:[\p{L}'’-]+\s+){0,5}?(?:day|week|month)|(?:[\p{L}'’-]+\s+){1,4}awareness\s+(?:day|week|month))\b/giu;
+
+/** Named days, weeks and months in `text` that aren't in the brief: small models invent these. */
+export function offBriefObservances(text: string, brief: string): string[] {
+  const b = squash(brief);
+  return [...new Set((text.match(OBSERVANCE) ?? []).map((m) => m.trim()))].filter((m) => !b.includes(squash(m)));
+}
+
+function editDistance(a: string, b: string): number {
+  const row = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    let prev = row[0];
+    row[0] = i;
+    for (let j = 1; j <= b.length; j++) {
+      const cur = row[j];
+      row[j] = Math.min(row[j] + 1, row[j - 1] + 1, prev + (a[i - 1] === b[j - 1] ? 0 : 1));
+      prev = cur;
+    }
+  }
+  return row[b.length];
+}
+
+/** Words (or hashtags) that are almost the brand name but not quite: "GetMedz" for "GetMeds". */
+export function brandMisspellings(text: string, brandName: string): string[] {
+  const target = squash(brandName);
+  if (target.length < 4) return [];
+  const limit = target.length > 8 ? 2 : 1;
+  const out = new Set<string>();
+  for (const word of text.match(/[#@]?[\p{L}\p{N}]+/gu) ?? []) {
+    const w = squash(word);
+    if (w === target || Math.abs(w.length - target.length) > limit) continue;
+    if (editDistance(w, target) <= limit) out.add(word.replace(/^[#@]/, ""));
+  }
+  return [...out];
+}
+
+/** Puts the brand name back where the AI misspelled it (keeps a leading # or @). */
+export function fixBrandName(text: string, brandName: string): string {
+  const wrong = brandMisspellings(text, brandName);
+  if (!wrong.length || /\s/.test(brandName.trim())) return text;
+  const name = brandName.trim();
+  return wrong.reduce((t, w) => t.replace(new RegExp(`(?<![\p{L}\p{N}])${escapeRe(w)}(?![\p{L}\p{N}])`, "gu"), name), text);
+}
+
+/**
+ * Takes hashtags out of AI-written caption text (the publisher appends the hashtag list). Tags at the end of a line
+ * are removed; a tag inside a sentence ("Use #HealthTips for more") becomes plain words ("Use health tips for more"),
+ * so the sentence still reads. A line left dangling on a colon ("Use these search terms:") is dropped.
+ */
+export function stripInlineHashtags(text: string): string {
+  const words = (tag: string) => tag.slice(1).replace(/_/g, " ").replace(/(\p{Ll})(\p{Lu})/gu, "$1 $2").toLowerCase();
+  return text
+    .split("\n")
+    .map((line) => {
+      const kept = line.replace(/(?:\s*#[\p{L}\p{N}_]+)+[\s.]*$/u, "");
+      // A last sentence that only introduced the removed tags ("Use these search terms to find more:") goes too.
+      const cut = kept !== line ? kept.replace(/(^|[.!?]\s+)[^.!?]*:\s*$/u, "$1") : kept;
+      return cut.replace(/#[\p{L}\p{N}_]+/gu, (t) => words(t)).replace(/[ \t]+$/, "");
+    })
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+// Emojis that don't belong on a pharmacy's health posts: alcohol, tobacco, weapons, gambling.
+const OFF_BRAND_EMOJI = /[\u{1F37A}\u{1F37B}\u{1F377}\u{1F378}\u{1F379}\u{1F942}\u{1F943}\u{1F37E}\u{1F6AC}\u{1F52B}\u{1F4A3}\u{1F52A}\u{1F3B0}\u{1F3B2}]/gu;
+
+/** Off-brand emojis in the text (🍺, 🥂, 🚬…). */
+export const offBrandEmojis = (text: string): string[] => [...new Set(text.match(OFF_BRAND_EMOJI) ?? [])];
+
+/** Removes off-brand emojis, tidying the space they leave. */
+export const removeOffBrandEmojis = (text: string): string => text.replace(new RegExp(`[ \t]?(?:${OFF_BRAND_EMOJI.source})`, "gu"), "");

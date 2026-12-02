@@ -39,7 +39,8 @@ export interface MetaPageSettings {
 export const DEFAULT_BRAND: BrandSettings = {
   name: env.BUSINESS_NAME,
   voice: "Warm, clear and evidence-based. Calm, never alarmist. Plain words over jargon.",
-  audience: "Patients, caregivers and healthcare professionals looking for reliable access to cancer and specialty medicines.",
+  audience:
+    "Filipino families, patients, caregivers and healthcare professionals looking for reliable access to medicines and health essentials, from everyday needs to cancer and specialty medicines.",
   language: "English",
   doList: [
     "Cite reputable sources (WHO, FDA, NIH, peer-reviewed journals) when sharing health news",

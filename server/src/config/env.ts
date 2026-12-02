@@ -66,6 +66,10 @@ const schema = z.object({
   // download uploaded images/videos from it, and it's where Google, TikTok and LinkedIn send people back after
   // "Connect". Defaults to CLIENT_ORIGIN (the dev server forwards /api to this server).
   PUBLIC_BASE_URL: z.string().default(""),
+  // ffmpeg converts uploaded videos to TikTok's format (vertical 1080x1920, 30 fps) before posting. A full path, or
+  // "ffmpeg" when it's on the PATH. Without it, TikTok gets the original file.
+  FFMPEG_PATH: z.string().default("ffmpeg"),
+  TIKTOK_CONVERT_VIDEO: bool(true),
   MESSENGER_DRY_RUN: bool(true),
 
   SCHEDULER_ENABLED: bool(true),
@@ -76,6 +80,8 @@ const schema = z.object({
 
   // Weekly performance digest: written every Monday from 8:00 AM Philippine time for last week.
   WEEKLY_DIGEST: bool(true),
+  // Morning brief: written every day from 7:00 AM Philippine time (what's working, what's waiting, what to do next).
+  MORNING_BRIEF: bool(true),
 
   NEWSAPI_KEY: z.string().default(""),
   NCBI_API_KEY: z.string().default(""),

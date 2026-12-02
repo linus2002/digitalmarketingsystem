@@ -194,7 +194,7 @@ function NotificationsMenu() {
                 <li key={item.id}>
                   <button type="button" className={`tb-item ${item.read_at ? "" : "unread"} lvl-${item.level}`} onClick={() => go(item)}>
                     {item.bot ? (
-                      <BotFace bot={item.bot} mood={LEVEL_MOOD[item.level]} size={36} />
+                      <BotFace bot={item.bot} mood={LEVEL_MOOD[item.level]} size={30} />
                     ) : (
                       <span className={`tb-ico lvl-${item.level}`}>
                         <Icon name={KIND_ICON[item.kind] ?? "bell"} />

@@ -157,6 +157,8 @@ export async function publishToPage(post: {
   videoUrl?: string | null;
   /** An uploaded file: sent to Facebook directly, so it doesn't have to be on a public website. */
   file?: MediaFile | null;
+  /** Uploaded videos: the cover image (JPG) the Thumbnail Bot or the user picked. */
+  thumb?: Buffer | null;
 }): Promise<{ id: string; raw: unknown }> {
   const page = await requirePage();
   if (post.file) {
@@ -169,6 +171,7 @@ export async function publishToPage(post: {
       return { id: r.post_id ?? r.id, raw: r };
     }
     form.append("description", post.message);
+    if (post.thumb) form.append("thumb", new Blob([new Uint8Array(post.thumb)], { type: "image/jpeg" }), "cover.jpg");
     const r = await graph<{ id: string }>(`${page.pageId}/videos`, { method: "POST", token: page.token, host: VIDEO_HOST, form, timeoutMs: 300_000 });
     const postId = await videoPostId(page.pageId, page.token, r.id);
     return { id: postId ?? r.id, raw: { ...r, post_id: postId ?? null } };

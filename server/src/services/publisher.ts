@@ -4,7 +4,8 @@ import { one, q, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { MetaError } from "./meta.js";
 import { BOT_NAMES, notify } from "./notifications.js";
-import { instagramImage, readMedia } from "./media.js";
+import { coverJpeg, instagramImage, readMedia } from "./media.js";
+import { tiktokVideo } from "./videoConvert.js";
 import { toFacebookText } from "../lib/fbText.js";
 import { captionFor, platformProblem } from "../lib/platformRules.js";
 import { trackLinks } from "./links.js";
@@ -63,6 +64,18 @@ const MIME_BY_EXT: Record<string, string> = {
 };
 const DOWNLOAD_MAX = 300 * 1024 * 1024;
 
+/** The video's cover (Thumbnail Bot), or null when the cover image is gone. */
+async function coverFor(video: Row): Promise<PublishMedia["cover"]> {
+  const img = await one("SELECT id, mime, storage_name FROM media WHERE id=$1", [video.cover_media_id]);
+  if (!img) return null;
+  let cache: Promise<Buffer> | null = null;
+  return {
+    timeMs: video.cover_time_ms ?? null,
+    jpeg: () => (cache ??= coverJpeg(img.id)),
+    publicJpegUrl: img.mime === "image/jpeg" ? publicMediaUrl(img.storage_name) : null,
+  };
+}
+
 /** The post's image or video, read at most once however many platforms need the bytes. */
 export async function mediaFor(post: Row): Promise<PublishMedia | null> {
   let cache: Promise<Buffer> | null = null;
@@ -78,6 +91,8 @@ export async function mediaFor(post: Row): Promise<PublishMedia | null> {
       publicUrl: publicMediaUrl(row.storage_name),
       read: once(async () => (await readMedia(row.id)).data),
       instagramReady: row.kind === "image" ? () => instagramImage(row.id) : undefined,
+      tiktokReady: row.kind === "video" ? () => tiktokVideo(String(row.storage_name)) : undefined,
+      cover: row.kind === "video" && row.cover_media_id ? await coverFor(row) : null,
     };
   }
   const url: string | null = post.video_url || post.image_url || null;

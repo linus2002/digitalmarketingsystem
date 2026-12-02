@@ -128,17 +128,31 @@ export function CommentsPage() {
             : "Comments appear here once your Facebook Page is connected. New ones are checked every 10 minutes, or press Check for new comments."}
         </Empty>
       ) : (
-        <div className="cm-list">
-          {d.comments.map((c) => (
-            <CommentCard key={c.id} c={c} canReply={d.canReply} canReview={d.canReview} testMode={d.testMode} reload={data.reload} />
-          ))}
+        <div className="table-wrap">
+          <div className="table-scroll">
+            <table className="cm-table">
+              <thead>
+                <tr>
+                  <th>From</th>
+                  <th>Comment</th>
+                  <th>Status</th>
+                  {d.canReply && <th>Actions</th>}
+                </tr>
+              </thead>
+              <tbody>
+                {d.comments.map((c) => (
+                  <CommentRow key={c.id} c={c} canReply={d.canReply} canReview={d.canReview} testMode={d.testMode} reload={data.reload} />
+                ))}
+              </tbody>
+            </table>
+          </div>
         </div>
       )}
     </div>
   );
 }
 
-function CommentCard({ c, canReply, canReview, testMode, reload }: { c: Comment; canReply: boolean; canReview: boolean; testMode: boolean; reload: () => void }) {
+function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; canReply: boolean; canReview: boolean; testMode: boolean; reload: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [replying, setReplying] = useState(false);
@@ -166,64 +180,160 @@ function CommentCard({ c, canReply, canReview, testMode, reload }: { c: Comment;
     }
   };
 
+  const cols = canReply ? 4 : 3;
   return (
-    <article className={`card soft cm-card ${open ? "" : "cm-done"}`}>
-      <div className="cm-head">
-        <PlatformIcon p={c.platform} size={28} label={name} />
-        <div className="grow">
-          <b>{c.author ?? `Someone on ${name}`}</b>
-          <div className="muted small">
-            {c.parent_external_id ? "Reply in a comment thread · " : ""}
-            <time dateTime={c.commented_at} title={fmtDate(c.commented_at, true)}>
-              {ago(c.commented_at)}
-            </time>
-            {c.post_url && (
-              <>
-                {" · "}
-                <a href={c.post_url} target="_blank" rel="noreferrer">
-                  See it on {name}
-                </a>
-              </>
-            )}
+    <>
+      <tr className={`cm-row ${open ? "" : "cm-done"}`}>
+        <td className="cm-from">
+          <div className="cell-who">
+            <PlatformIcon p={c.platform} size={28} label={name} />
+            <div>
+              <b className="name">{c.author ?? `Someone on ${name}`}</b>
+              <span className="sub">
+                <time dateTime={c.commented_at} title={fmtDate(c.commented_at, true)}>
+                  {ago(c.commented_at)}
+                </time>
+                {c.post_url && (
+                  <>
+                    {" · "}
+                    <a href={c.post_url} target="_blank" rel="noreferrer">
+                      See post
+                    </a>
+                  </>
+                )}
+              </span>
+            </div>
           </div>
-        </div>
-        <div className="row" style={{ gap: 6 }}>
-          {c.is_inquiry && <Tag tone="info">Question</Tag>}
-          {c.needs_review && (
-            <Tag tone="warn" title={c.review_reasons.join(", ")}>
-              Pharma team
-            </Tag>
+        </td>
+        <td className="cm-body">
+          {c.parent_external_id && <span className="sub">Reply in a comment thread</span>}
+          <p className="cm-text">{c.text}</p>
+          {c.needs_review && open && (
+            <p className="sub cm-note">
+              Mentions {c.review_reasons.join(", ").toLowerCase() || "a topic for the pharmaceutical team"}. Don't give medical or availability answers in public: reply privately so the
+              assistant can take down the inquiry.
+            </p>
           )}
-          {c.status === "replied" && <Tag tone="good">Answered</Tag>}
-          {c.status === "hidden" && <Tag tone="mute">Hidden</Tag>}
-          {c.status === "dismissed" && <Tag tone="mute">Done</Tag>}
-        </div>
-      </div>
-
-      <p className="cm-text">{c.text}</p>
-
-      {c.needs_review && open && (
-        <p className="muted small">
-          Mentions {c.review_reasons.join(", ").toLowerCase() || "a topic for the pharmaceutical team"}. Don't give medical or availability answers in public: reply privately so the
-          assistant can take down the inquiry.
-        </p>
-      )}
-      {c.error && open && <Alert tone="bad">Last try failed: {c.error}</Alert>}
-      {!open && (c.handled_by_name || c.private_reply_at || c.public_reply_at) && (
-        <p className="muted small">
-          {[c.private_reply_at && "Sent a private message", c.public_reply_at && "Replied in public", c.status === "hidden" && "Hidden", c.status === "dismissed" && "Marked done"]
-            .filter(Boolean)
-            .join(" · ")}
-          {c.handled_by_name ? ` by ${c.handled_by_name}` : ""}
-          {c.handled_at ? `, ${ago(c.handled_at)}` : ""}
-        </p>
-      )}
-
-      {canReply && open && (
-        <>
-          {replying ? (
+          {c.error && open && <p className="cm-err">Last try failed: {c.error}</p>}
+          {!open && (c.handled_by_name || c.private_reply_at || c.public_reply_at) && (
+            <p className="sub cm-note">
+              {[c.private_reply_at && "Sent a private message", c.public_reply_at && "Replied in public", c.status === "hidden" && "Hidden", c.status === "dismissed" && "Marked done"]
+                .filter(Boolean)
+                .join(" · ")}
+              {c.handled_by_name ? ` by ${c.handled_by_name}` : ""}
+              {c.handled_at ? `, ${ago(c.handled_at)}` : ""}
+            </p>
+          )}
+        </td>
+        <td className="cm-tags">
+          <div className="cm-tag-list">
+            {c.is_inquiry && <Tag tone="info">Question</Tag>}
+            {c.needs_review && (
+              <Tag tone="warn" title={c.review_reasons.join(", ")}>
+                Pharma team
+              </Tag>
+            )}
+            {open && !c.is_inquiry && !c.needs_review && <Tag tone="mute">Open</Tag>}
+            {c.status === "replied" && <Tag tone="good">Answered</Tag>}
+            {c.status === "hidden" && <Tag tone="mute">Hidden</Tag>}
+            {c.status === "dismissed" && <Tag tone="mute">Done</Tag>}
+          </div>
+        </td>
+        {canReply && (
+          <td className="cm-act">
+            {open ? (
+              <div className="cm-actions">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  icon="msg"
+                  loading={busy === "private"}
+                  disabled={!privateOk || (!!busy && busy !== "private")}
+                  title={
+                    c.private_reply_at
+                      ? "A private message was already sent for this comment."
+                      : !privateOk
+                        ? "Meta only allows a private message within 7 days of the comment."
+                        : `Sends the approved "private reply" message to their ${name} inbox.`
+                  }
+                  onClick={() => setConfirmPrivate(true)}
+                >
+                  Reply privately
+                </Button>
+                <Button
+                  size="sm"
+                  icon="send"
+                  disabled={publicBlocked || !!busy || replying}
+                  title={publicBlocked ? "This comment is for the pharmaceutical team to answer in public. You can still reply privately." : undefined}
+                  onClick={() => setReplying(true)}
+                >
+                  Reply in public
+                </Button>
+                <Button size="sm" variant="quiet" icon="eye-off" loading={busy === "hide"} disabled={!!busy && busy !== "hide"} onClick={() => setConfirmHide(true)}>
+                  Hide
+                </Button>
+                <Button size="sm" variant="quiet" icon="check" loading={busy === "done"} disabled={!!busy && busy !== "done"} onClick={() => act("done", "status", { status: "dismissed" }, "Marked as done")}>
+                  Mark done
+                </Button>
+              </div>
+            ) : (
+              <div className="cm-actions">
+                <Button size="sm" variant="quiet" icon="refresh" loading={busy === "reopen"} onClick={() => act("reopen", "status", { status: "open" }, "Moved back to open")}>
+                  Reopen
+                </Button>
+              </div>
+            )}
+            {confirmPrivate && (
+              <Modal
+                title="Send a private message?"
+                onClose={() => setConfirmPrivate(false)}
+                actions={
+                  <>
+                    <Button variant="quiet" onClick={() => setConfirmPrivate(false)}>
+                      Cancel
+                    </Button>
+                    <Button
+                      variant="primary"
+                      icon="send"
+                      onClick={async () => {
+                        setConfirmPrivate(false);
+                        await act("private", "private-reply", {}, "Private message sent");
+                      }}
+                    >
+                      Send
+                    </Button>
+                  </>
+                }
+              >
+                <p>
+                  This sends the approved "Comments: private reply" message to their {name} inbox. Meta allows only one per comment. If they answer it, the inquiry assistant
+                  takes over and the conversation appears under Inquiries.
+                </p>
+              </Modal>
+            )}
+            {confirmHide && (
+              <ConfirmModal
+                title="Hide this comment?"
+                confirmLabel="Hide"
+                warning={`To show it again later, unhide it on ${name}.`}
+                onClose={() => setConfirmHide(false)}
+                onConfirm={async () => {
+                  setConfirmHide(false);
+                  await act("hide", "hide", {}, "Comment hidden");
+                }}
+              >
+                It stays visible to the person who wrote it{c.platform === "facebook" ? " and their friends" : ""}, but nobody else sees it. Use this for spam or comments that
+                share personal or medical details in public.
+              </ConfirmModal>
+            )}
+          </td>
+        )}
+      </tr>
+      {canReply && open && replying && (
+        <tr className="cm-reply-row">
+          <td colSpan={cols}>
             <div className="cm-reply">
-              <TextArea label={`Public reply on ${name}`} value={reply} onChange={(e) => setReply(e.target.value)} rows={3} maxLength={2000} autoFocus hint="Everyone can see this reply." />
+              <TextArea label={`Public reply to ${c.author ?? "this comment"} on ${name}`} value={reply} onChange={(e) => setReply(e.target.value)} rows={3} maxLength={2000} autoFocus hint="Everyone can see this reply." />
               <div className="row" style={{ justifyContent: "flex-end" }}>
                 <Button variant="quiet" onClick={() => setReplying(false)}>
                   Cancel
@@ -244,95 +354,9 @@ function CommentCard({ c, canReply, canReview, testMode, reload }: { c: Comment;
                 </Button>
               </div>
             </div>
-          ) : (
-            <div className="row cm-actions">
-              <Button
-                variant="primary"
-                size="sm"
-                icon="msg"
-                loading={busy === "private"}
-                disabled={!privateOk || (!!busy && busy !== "private")}
-                title={
-                  c.private_reply_at
-                    ? "A private message was already sent for this comment."
-                    : !privateOk
-                      ? "Meta only allows a private message within 7 days of the comment."
-                      : `Sends the approved "private reply" message to their ${name} inbox.`
-                }
-                onClick={() => setConfirmPrivate(true)}
-              >
-                Reply privately
-              </Button>
-              <Button
-                size="sm"
-                icon="send"
-                disabled={publicBlocked || !!busy}
-                title={publicBlocked ? "This comment is for the pharmaceutical team to answer in public. You can still reply privately." : undefined}
-                onClick={() => setReplying(true)}
-              >
-                Reply in public
-              </Button>
-              <Button size="sm" variant="quiet" icon="eye-off" loading={busy === "hide"} disabled={!!busy && busy !== "hide"} onClick={() => setConfirmHide(true)}>
-                Hide
-              </Button>
-              <Button size="sm" variant="quiet" icon="check" loading={busy === "done"} disabled={!!busy && busy !== "done"} onClick={() => act("done", "status", { status: "dismissed" }, "Marked as done")}>
-                Mark done
-              </Button>
-            </div>
-          )}
-        </>
+          </td>
+        </tr>
       )}
-      {canReply && !open && (
-        <div className="row cm-actions">
-          <Button size="sm" variant="quiet" icon="refresh" loading={busy === "reopen"} onClick={() => act("reopen", "status", { status: "open" }, "Moved back to open")}>
-            Reopen
-          </Button>
-        </div>
-      )}
-
-      {confirmPrivate && (
-        <Modal
-          title="Send a private message?"
-          onClose={() => setConfirmPrivate(false)}
-          actions={
-            <>
-              <Button variant="quiet" onClick={() => setConfirmPrivate(false)}>
-                Cancel
-              </Button>
-              <Button
-                variant="primary"
-                icon="send"
-                onClick={async () => {
-                  setConfirmPrivate(false);
-                  await act("private", "private-reply", {}, "Private message sent");
-                }}
-              >
-                Send
-              </Button>
-            </>
-          }
-        >
-          <p>
-            This sends the approved "Comments: private reply" message to their {name} inbox. Meta allows only one per comment. If they answer it, the inquiry assistant
-            takes over and the conversation appears under Inquiries.
-          </p>
-        </Modal>
-      )}
-      {confirmHide && (
-        <ConfirmModal
-          title="Hide this comment?"
-          confirmLabel="Hide"
-          warning={`To show it again later, unhide it on ${name}.`}
-          onClose={() => setConfirmHide(false)}
-          onConfirm={async () => {
-            setConfirmHide(false);
-            await act("hide", "hide", {}, "Comment hidden");
-          }}
-        >
-          It stays visible to the person who wrote it{c.platform === "facebook" ? " and their friends" : ""}, but nobody else sees it. Use this for spam or comments that
-          share personal or medical details in public.
-        </ConfirmModal>
-      )}
-    </article>
+    </>
   );
 }

@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -82,6 +83,9 @@ function SetupCard() {
   );
 }
 
+/** How many "Needs your attention" items show before "See all". */
+const ATTENTION_PREVIEW = 5;
+
 const gridFor = (n: number) => (n >= 4 ? "g4" : n === 3 ? "g3" : n === 2 ? "g2" : "");
 
 export function HomePage() {
@@ -89,6 +93,7 @@ export function HomePage() {
   const { data, error, loading, reload } = useLoad(() => api<Dash>("/dashboard"), []);
   const hour = new Date().getHours();
   const greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
+  const [showAll, setShowAll] = useState(false);
 
   const attention = [
     ...(data?.attentionPosts ?? []).map((p) => ({
@@ -206,19 +211,26 @@ export function HomePage() {
                   <Tag tone="outline">{attention.length}</Tag>
                 </div>
                 {attention.length ? (
-                  <ul>
-                    {attention.map((a) => (
-                      <li key={a.key}>
-                        <span className="ico">
-                          <Icon name={a.icon} />
-                        </span>
-                        <Link to={a.to}>
-                          <b>{a.title}</b>
-                          <div className="meta">{a.meta}</div>
-                        </Link>
-                      </li>
-                    ))}
-                  </ul>
+                  <>
+                    <ul className={showAll ? "scroll" : undefined}>
+                      {(showAll ? attention : attention.slice(0, ATTENTION_PREVIEW)).map((a) => (
+                        <li key={a.key}>
+                          <span className="ico">
+                            <Icon name={a.icon} />
+                          </span>
+                          <Link to={a.to} title={a.title}>
+                            <b>{a.title}</b>
+                            <div className="meta">{a.meta}</div>
+                          </Link>
+                        </li>
+                      ))}
+                    </ul>
+                    {attention.length > ATTENTION_PREVIEW && (
+                      <button type="button" className="attention-more" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
+                        {showAll ? "Show less" : `See all (${attention.length})`}
+                      </button>
+                    )}
+                  </>
                 ) : (
                   <div className="attention-empty">
                     <CaughtUpIllustration />

@@ -106,7 +106,10 @@ export const tiktok: Connector = {
     const wanted = ctx.creds.privacy || "PUBLIC_TO_EVERYONE";
     const privacy = options.includes(wanted) ? wanted : options.includes("SELF_ONLY") ? "SELF_ONLY" : options[0];
 
-    const data = await m.read();
+    // Uploaded videos go as the TikTok-format copy (vertical, 30 fps); links, or when ffmpeg can't, as they are.
+    const converted = m.tiktokReady ? await m.tiktokReady() : null;
+    const data = converted ?? (await m.read());
+    const mime = converted ? "video/mp4" : m.mime;
     const size = data.length;
     // One piece up to 64 MB; otherwise 10 MB pieces with the remainder added to the last one.
     const chunk = size <= 64 * 1024 * 1024 ? size : 10 * 1024 * 1024;
@@ -117,7 +120,15 @@ export const tiktok: Connector = {
           method: "POST",
           headers: auth(t),
           json: {
-            post_info: { title: input.text.slice(0, 2200), privacy_level: privacy, disable_comment: false, disable_duet: false, disable_stitch: false },
+            post_info: {
+              title: input.text.slice(0, 2200),
+              privacy_level: privacy,
+              disable_comment: false,
+              disable_duet: false,
+              disable_stitch: false,
+              // TikTok can only use a frame of the video as its cover: the frame the Thumbnail Bot picked.
+              ...(m.cover?.timeMs != null ? { video_cover_timestamp_ms: m.cover.timeMs } : {}),
+            },
             source_info: { source: "FILE_UPLOAD", video_size: size, chunk_size: chunk, total_chunk_count: count },
           },
           who: "TikTok",
@@ -132,7 +143,7 @@ export const tiktok: Connector = {
       const to = i === count - 1 ? size - 1 : from + chunk - 1;
       await http(upload_url, {
         method: "PUT",
-        headers: { "Content-Type": m.mime, "Content-Range": `bytes ${from}-${to}/${size}` },
+        headers: { "Content-Type": mime, "Content-Range": `bytes ${from}-${to}/${size}` },
         raw: data.subarray(from, to + 1),
         timeoutMs: 10 * 60_000,
         who: "TikTok",

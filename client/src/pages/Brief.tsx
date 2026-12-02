@@ -1,0 +1,364 @@
+import { useEffect, useState } from "react";
+import heroArt from "../../images/bgpost.png";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api, useLoad } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { fmtDate } from "../lib/format";
+import { useToast } from "../components/Toast";
+import { Icon } from "../components/Icons";
+import { Alert, Button, Empty, LoadError, PageHead, SelectField, Skeleton, Tag, useDocTitle } from "../components/ui";
+import "../styles/digest.css";
+
+// The morning brief: one page a day on what's working, what needs attention, and what to do next. Post ideas wait
+// for approval; approving hands them to the AI bots, which write, check and schedule them.
+
+interface Totals {
+  published: number;
+  failed: number;
+  reach: number;
+  engagement: number;
+  inquiries: number;
+  linkClicks: number;
+}
+interface Action {
+  id: string;
+  kind: "post" | "task";
+  title: string;
+  why: string;
+  brief?: string;
+  link?: string;
+  status: "pending" | "approved" | "done" | "skipped";
+  decidedBy?: string | null;
+  decidedAt?: string | null;
+}
+interface BriefData {
+  id: number;
+  day: string;
+  stats: {
+    yesterday: Totals;
+    usual: Totals;
+    measured: boolean;
+    today: { scheduled: number };
+    emptyDays: string[];
+  };
+  summary: { headline: string; working: string[]; watch: string[] };
+  actions: Action[];
+  written_by: string;
+  ai_error: string | null;
+  batch_id: number | null;
+  updated_at: string;
+}
+interface List {
+  briefs: { id: number; day: string; headline: string; pending: number }[];
+  writing: string[];
+  today: string;
+}
+
+const n = (v: number) => new Intl.NumberFormat("en").format(v);
+const dayLabel = (d: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" }).format(new Date(`${d}T00:00:00Z`));
+const vsUsual = (cur: number, usual: number) => {
+  if (!usual) return cur ? "up from none on a usual day" : "same as a usual day";
+  const pct = Math.round(((cur - usual) / usual) * 100);
+  return `${pct >= 0 ? "+" : ""}${pct}% vs a usual day`;
+};
+
+export function BriefPage() {
+  useDocTitle("Morning brief");
+  const { id } = useParams();
+  const nav = useNavigate();
+  const toast = useToast();
+  const auth = useAuth();
+  const canWrite = auth.can("analytics.sync");
+  const canApprove = auth.can("content.generate") && auth.can("posts.edit");
+  const list = useLoad(() => api<List>("/briefs"), []);
+  const shownId = id ? Number(id) : list.data?.briefs[0]?.id;
+  const one = useLoad(() => (shownId ? api<{ brief: BriefData }>(`/briefs/${shownId}`) : Promise.resolve(null)), [shownId]);
+  const [starting, setStarting] = useState(false);
+  const [waiting, setWaiting] = useState(false);
+
+  const writing = list.data?.writing ?? [];
+  const todayDone = list.data?.briefs.some((b) => b.day === list.data?.today);
+  const reloadList = list.reload;
+  // While today's brief is being written, check back; open it when it's there.
+  useEffect(() => {
+    if (!waiting && !writing.length) return;
+    const t = window.setInterval(() => reloadList(), 4000);
+    return () => window.clearInterval(t);
+  }, [waiting, writing.length, reloadList]);
+  useEffect(() => {
+    if (!waiting || !list.data || writing.includes(list.data.today)) return;
+    setWaiting(false);
+    const row = list.data.briefs.find((b) => b.day === list.data!.today);
+    if (row) {
+      toast.ok("This morning's brief is ready");
+      if (row.id === shownId) one.reload();
+      else nav(`/brief/${row.id}`);
+    }
+  }, [waiting, writing, list.data, toast, nav, shownId, one]);
+
+  async function writeNow() {
+    setStarting(true);
+    try {
+      await api("/briefs", { body: {} });
+      setWaiting(true);
+      toast.ok("Writing the brief", "This can take a minute or two with the local AI. It opens when ready.");
+      list.reload();
+    } catch (e) {
+      toast.err("Couldn't start the brief", (e as Error).message);
+    } finally {
+      setStarting(false);
+    }
+  }
+
+  const b = one.data?.brief;
+  return (
+    <>
+      <PageHead
+        title="Morning brief"
+        sub="Every morning at 7:00 AM: what's working, what needs attention, and what to do next. Approve the post ideas and the AI bots get to work."
+        actions={
+          <>
+            {list.data && list.data.briefs.length > 1 && (
+              <SelectField
+                label="Day"
+                value={String(shownId ?? "")}
+                onChange={(e) => nav(`/brief/${e.target.value}`)}
+                options={list.data.briefs.map((x) => ({ value: x.id, label: dayLabel(x.day) }))}
+              />
+            )}
+            {canWrite && list.data && (
+              <Button
+                variant={todayDone ? "quiet" : "primary"}
+                icon={todayDone ? "refresh" : "spark"}
+                loading={starting || waiting || writing.includes(list.data.today)}
+                onClick={() => void writeNow()}
+              >
+                {writing.includes(list.data.today) || waiting ? "Writing…" : todayDone ? "Write today's again" : "Write today's brief"}
+              </Button>
+            )}
+          </>
+        }
+      />
+      {list.error && <LoadError error={list.error} retry={list.reload} />}
+      {list.loading && !list.data ? (
+        <Skeleton rows={6} />
+      ) : !list.data?.briefs.length ? (
+        <div className="board">
+          <Empty title="No brief yet">The first one is written automatically at 7:00 AM, or press "Write today's brief" to make one now.</Empty>
+        </div>
+      ) : one.error ? (
+        <LoadError error={one.error} retry={one.reload} />
+      ) : !b ? (
+        <Skeleton rows={6} />
+      ) : (
+        <BriefView b={b} isToday={b.day === list.data.today} canApprove={canApprove} onChange={() => { one.reload(); list.reload(); }} />
+      )}
+    </>
+  );
+}
+
+function BriefView({ b, isToday, canApprove, onChange }: { b: BriefData; isToday: boolean; canApprove: boolean; onChange: () => void }) {
+  const toast = useToast();
+  const [busy, setBusy] = useState<string | null>(null);
+  const y = b.stats.yesterday;
+  const u = b.stats.usual;
+  const m = b.stats.measured;
+  const kpis: [string, number, number, boolean][] = [
+    ["Posts out yesterday", y.published, u.published, true],
+    ["People reached", y.reach, u.reach, m],
+    ["New inquiries", y.inquiries, u.inquiries, true],
+    ["Link clicks", y.linkClicks, u.linkClicks, true],
+  ];
+  const ideas = b.actions.filter((a) => a.kind === "post");
+  const tasks = b.actions.filter((a) => a.kind === "task");
+  const pendingIdeas = ideas.filter((a) => a.status === "pending");
+
+  async function approve(ids: string[]) {
+    setBusy(ids.length > 1 ? "all" : ids[0]);
+    try {
+      const r = await api<{ count: number; started: boolean; note: string | null }>(`/briefs/${b.id}/approve`, { body: { ids } });
+      if (r.started) toast.ok(`${r.count} idea${r.count === 1 ? "" : "s"} sent to the bots`, "They're writing, checking and scheduling them now. You'll still approve each post before it goes out.");
+      else toast.ok(`${r.count} idea${r.count === 1 ? "" : "s"} added to the bots' batch`, r.note ?? undefined);
+      onChange();
+    } catch (e) {
+      toast.err("Couldn't approve", (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function decide(a: Action, status: "done" | "skipped" | "pending") {
+    setBusy(a.id);
+    try {
+      await api(`/briefs/${b.id}/actions/${encodeURIComponent(a.id)}`, { body: { status } });
+      onChange();
+    } catch (e) {
+      toast.err("Couldn't save that", (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const decided = (a: Action) =>
+    a.status === "approved" ? (
+      <Tag tone="good" dot>With the bots</Tag>
+    ) : a.status === "done" ? (
+      <Tag tone="good" dot>Done</Tag>
+    ) : a.status === "skipped" ? (
+      <Tag tone="mute">Not now</Tag>
+    ) : null;
+
+  return (
+    <div className="dg stackv" style={{ gap: 20 }}>
+      <div className="dg-hero-wrap">
+      <img className="dg-hero-art" src={heroArt} alt="" aria-hidden="true" />
+      <section className="dg-hero">
+        <span className="dg-week">{isToday ? "This morning" : "Morning brief"} · {dayLabel(b.day)}</span>
+        <h2>{b.summary.headline}</h2>
+        <div className="dg-kpis">
+          {kpis.map(([label, cur, usual, known]) => (
+            <div key={label} className="dg-kpi">
+              <span>{label}</span>
+              <b>{known ? n(cur) : "—"}</b>
+              {known ? <small className={cur < usual ? "down" : cur > usual ? "up" : ""}>{vsUsual(cur, usual)}</small> : <small>not measured yet</small>}
+            </div>
+          ))}
+        </div>
+      </section>
+      </div>
+
+      <div className="grid g2">
+        <section className="board dg-list good">
+          <h3>
+            <Icon name="check" /> What's working
+          </h3>
+          <ul>
+            {b.summary.working.map((x, i) => (
+              <li key={i}>{x}</li>
+            ))}
+          </ul>
+        </section>
+        <section className="board dg-list bad">
+          <h3>
+            <Icon name="alert" /> Needs attention
+          </h3>
+          <ul>
+            {b.summary.watch.map((x, i) => (
+              <li key={i}>{x}</li>
+            ))}
+          </ul>
+        </section>
+      </div>
+
+      <section className="board br-next">
+        <div className="spread">
+          <h3>What to post next</h3>
+          {canApprove && pendingIdeas.length > 1 && (
+            <Button variant="primary" icon="check" loading={busy === "all"} disabled={!!busy} onClick={() => void approve(pendingIdeas.map((a) => a.id))}>
+              Approve all {pendingIdeas.length}
+            </Button>
+          )}
+        </div>
+        {!ideas.length ? (
+          <p className="muted mt0">No new ideas today: the next few days are already planned.</p>
+        ) : (
+          <ul className="br-ideas">
+            {ideas.map((a) => (
+              <li key={a.id} className={a.status !== "pending" ? "decided" : ""}>
+                <div className="grow">
+                  <b>{a.title}</b>
+                  <span className="br-why">{a.why}</span>
+                  {a.brief && (
+                    <details>
+                      <summary>What the bots will write from</summary>
+                      <p className="pre">{a.brief}</p>
+                    </details>
+                  )}
+                  {a.decidedBy && (
+                    <span className="note mt0">
+                      {a.status === "approved" ? "Approved" : "Set aside"} by {a.decidedBy}
+                      {a.decidedAt ? ` · ${fmtDate(a.decidedAt, true)}` : ""}
+                    </span>
+                  )}
+                </div>
+                <div className="br-acts">
+                  {decided(a)}
+                  {a.status === "approved" && (
+                    <Link className="btn btn-quiet btn-sm" to="/bots">
+                      Open AI bots
+                    </Link>
+                  )}
+                  {a.status === "pending" && canApprove && (
+                    <>
+                      <Button size="sm" variant="primary" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void approve([a.id])}>
+                        Approve
+                      </Button>
+                      <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")}>
+                        Not now
+                      </Button>
+                    </>
+                  )}
+                  {a.status === "skipped" && (
+                    <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")}>
+                      Undo
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+        {ideas.length > 0 && <p className="note mt0">Approved ideas go to the AI bots as a batch. The bots write and schedule them; each post still goes through the usual approval before it's published.</p>}
+      </section>
+
+      <section className="board br-next">
+        <h3>Waiting on the team</h3>
+        {!tasks.length ? (
+          <p className="muted mt0">Nothing is waiting. Nice.</p>
+        ) : (
+          <ul className="br-ideas">
+            {tasks.map((a) => (
+              <li key={a.id} className={a.status !== "pending" ? "decided" : ""}>
+                <div className="grow">
+                  <b>{a.title}</b>
+                  <span className="br-why">{a.why}</span>
+                </div>
+                <div className="br-acts">
+                  {decided(a)}
+                  {a.link && a.status === "pending" && (
+                    <Link className="btn btn-soft btn-sm" to={a.link}>
+                      Open
+                    </Link>
+                  )}
+                  {a.status === "pending" ? (
+                    <>
+                      <Button size="sm" variant="quiet" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void decide(a, "done")}>
+                        Done
+                      </Button>
+                      <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")}>
+                        Not now
+                      </Button>
+                    </>
+                  ) : (
+                    <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")}>
+                      Undo
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      {b.ai_error && b.written_by === "rules" && (
+        <Alert tone="info" title="Written from the numbers">
+          The AI wasn't available, so the system wrote this brief from the numbers.
+        </Alert>
+      )}
+      <p className="note mt0">
+        Numbers compare yesterday with an average day over the week before. Reach is from Facebook. Written by{" "}
+        {b.written_by === "rules" ? "the system from the numbers" : b.written_by} · {fmtDate(b.updated_at, true)}
+      </p>
+    </div>
+  );
+}

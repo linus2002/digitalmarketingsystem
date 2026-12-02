@@ -23,11 +23,22 @@
 .inq-mark { text-transform: uppercase; }
 
 /* Comments inbox */
-.cm-list { display: grid; gap: 12px; }
-.cm-card { display: grid; gap: 10px; }
-.cm-card.cm-done { opacity: .75; }
-.cm-head { display: flex; gap: 12px; align-items: flex-start; flex-wrap: wrap; }
-.cm-head .pf-ico { flex: none; margin-top: 2px; }
+.cm-table td { vertical-align: top; }
+.cm-row.cm-done td { opacity: .7; }
+.cm-from { width: 1%; }
+.cm-from .cell-who { align-items: flex-start; }
+.cm-from .pf-ico { flex: none; }
+.cm-from .name, .cm-from .sub { white-space: nowrap; }
+.cm-from .sub { display: block; margin-top: 2px; }
+.cm-body { min-width: 240px; }
 .cm-text { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; line-height: 1.5; }
-.cm-actions { gap: 8px; }
-.cm-reply { display: grid; gap: 10px; }
+.cm-note { margin: 6px 0 0; max-width: 520px; }
+.cm-err { margin: 6px 0 0; font-size: 12.5px; color: var(--bad, #b42318); }
+.cm-tags { width: 1%; white-space: nowrap; }
+.cm-tag-list { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.cm-act { width: 1%; white-space: nowrap; }
+/* Two rows: the replies on top, Hide and Mark done under them. A grid can't be squeezed narrower than its two columns. */
+.cm-actions { display: grid; grid-template-columns: auto auto; justify-content: start; justify-items: start; gap: 6px; }
+.cm-reply-row td { background: var(--soft-2); }
+.cm-reply-row:hover { background: transparent; }
+.cm-reply { display: grid; gap: 10px; max-width: 720px; margin-left: auto; }

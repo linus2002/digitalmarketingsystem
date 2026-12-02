@@ -25,7 +25,7 @@ export const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:
 /** Last full week (Monday to Sunday) before today, in Philippine time. */
 export const lastWeekStart = () => addDays(mondayOf(phToday()), -7);
 
-interface Totals {
+export interface Totals {
   published: number;
   failed: number;
   reach: number;
@@ -78,7 +78,8 @@ export interface DigestSummary {
 const OUT_AT = `COALESCE(p.published_at, (SELECT min(t.published_at) FROM post_targets t WHERE t.post_id=p.id AND t.status='published'))`;
 const IN_WEEK = (col: string) => `${col} >= ${START} AND ${col} < ${END}`;
 
-async function totals(from: string, to: string): Promise<Totals> {
+/** Results of posts that went out between two days (Philippine time, both included), and new inquiries. */
+export async function totals(from: string, to: string): Promise<Totals> {
   const t = await one<Omit<Totals, "inquiries">>(
     `SELECT count(*) FILTER (WHERE ${IN_WEEK("x.out_at")})::int AS published,
             count(*) FILTER (WHERE x.status='failed' AND ${IN_WEEK("x.updated_at")})::int AS failed,

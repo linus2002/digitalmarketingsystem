@@ -3,7 +3,7 @@ import { Link, useNavigate } from "react-router-dom";
 import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { bizToday, BUSINESS_TZ, BUSINESS_TZ_LABEL, POST_STATUS } from "../lib/format";
-import { Button, LinkButton, LoadError, Modal, PageHead, Tag } from "../components/ui";
+import { Button, LinkButton, LoadError, Modal, PageHead } from "../components/ui";
 import { Icon } from "../components/Icons";
 import { ExportMenu, postsDoc, type ExportablePost } from "../components/ExportImport";
 import { mediaSrc } from "../components/MediaUpload";
@@ -145,6 +145,22 @@ export function CalendarPage() {
     return m;
   }, [data, bots.data, only]);
 
+  // Posts per platform in the month or week being viewed (for the platform cards).
+  const pfCounts = useMemo(() => {
+    const inView = (iso: string) => {
+      const d = phDayOf(iso);
+      return view === "week" ? d >= days[0] && d <= days[6] : d.startsWith(monthPrefix);
+    };
+    const c: Record<string, number> = { all: 0 };
+    for (const p of data?.posts ?? []) {
+      const when = p.published_at ?? p.scheduled_at;
+      if (!when || !inView(when)) continue;
+      c.all++;
+      for (const pf of platformsOf(p)) c[pf] = (c[pf] ?? 0) + 1;
+    }
+    return c;
+  }, [data, view, days, monthPrefix]);
+
   const shift = (n: number) =>
     view === "week" ? setWeekStart((w) => addDays(w, 7 * n)) : setMonth((m) => ({ y: m.y + Math.floor((m.m + n) / 12), m: (((m.m + n) % 12) + 12) % 12 }));
   const goToday = () => {
@@ -238,28 +254,6 @@ export function CalendarPage() {
         sub={`Planned, scheduled and published posts on every platform, in ${BUSINESS_TZ_LABEL}. Open a day to see everything on it.`}
         actions={
           <>
-            <div className="seg" role="group" aria-label="Calendar view">
-              <button type="button" aria-pressed={view === "month"} onClick={() => switchView("month")}>
-                Month
-              </button>
-              <button type="button" aria-pressed={view === "week"} onClick={() => switchView("week")}>
-                Week
-              </button>
-            </div>
-            <div className="row" style={{ gap: 4 }}>
-              <button type="button" className="btn btn-icon" aria-label={`Previous ${view}`} onClick={() => shift(-1)}>
-                <Icon name="chev-l" />
-              </button>
-              <b style={{ minWidth: 170, textAlign: "center" }} aria-live="polite">
-                {rangeLabel}
-              </b>
-              <button type="button" className="btn btn-icon" aria-label={`Next ${view}`} onClick={() => shift(1)}>
-                <Icon name="chev-r" />
-              </button>
-            </div>
-            <Button size="sm" variant="quiet" onClick={goToday}>
-              Today
-            </Button>
             <ExportMenu build={buildExport} pngTarget={pngTarget} disabled={loading} />
             {can("posts.edit") && (
               <LinkButton to="/posts/new" variant="primary" icon="plus">
@@ -271,33 +265,74 @@ export function CalendarPage() {
       />
       {error && <LoadError error={error} retry={reload} />}
       {bots.error && <p className="note mt0">Bot-planned times couldn't be loaded ({bots.error}).</p>}
-      <div className="pcal-bar">
-        <div className="pf-filter" role="group" aria-label="Show platform">
-          <button type="button" aria-pressed={!only} onClick={() => setOnly(null)}>
-            All platforms
+
+      {/* Platforms: one card per network in its own colours; click to show only that platform. */}
+      <div className="pcal-pfs" role="group" aria-label="Show platform">
+        <button type="button" className="pcal-pf pf-all" aria-pressed={!only} onClick={() => setOnly(null)} aria-label={`All platforms, ${pfCounts.all} posts`}>
+          <span className="pcal-pf-ico" aria-hidden="true">
+            <Icon name="cal" size={14} />
+          </span>
+          <span className="pcal-pf-txt">
+            <b>All</b>
+            <small>{pfCounts.all} post{pfCounts.all === 1 ? "" : "s"}</small>
+          </span>
+        </button>
+        {PLATFORM_KEYS.map((p) => (
+          <button key={p} type="button" className={`pcal-pf pf-${p}`} aria-pressed={only === p} onClick={() => setOnly(only === p ? null : p)}>
+            <span className="pcal-pf-ico" aria-hidden="true">
+              <PlatformIcon p={p} size={17} />
+            </span>
+            <span className="pcal-pf-txt">
+              <b>{PLATFORM[p].short}</b>
+              <small>
+                {pfCounts[p] ?? 0} post{pfCounts[p] === 1 ? "" : "s"}
+              </small>
+            </span>
           </button>
-          {PLATFORM_KEYS.map((p) => (
-            <button key={p} type="button" aria-pressed={only === p} onClick={() => setOnly(only === p ? null : p)}>
-              <PlatformIcon p={p} size={16} />
-              {PLATFORM[p].short}
+        ))}
+      </div>
+
+      {/* Navigation on the left, colour key on the right. */}
+      <div className="pcal-toolbar">
+        <div className="pcal-nav">
+          <div className="seg" role="group" aria-label="Calendar view">
+            <button type="button" aria-pressed={view === "month"} onClick={() => switchView("month")}>
+              Month
             </button>
-          ))}
-        </div>
-        <div className="pcal-legend">
-          {["in_review", "scheduled", "published", "failed"].map((s) => (
-            <Tag key={s} tone={POST_STATUS[s].tone} dot>
-              {POST_STATUS[s].label}
-            </Tag>
-          ))}
-          <Tag tone="outline">
-            <Icon name="spark" size={12} /> Planned by bots
-          </Tag>
+            <button type="button" aria-pressed={view === "week"} onClick={() => switchView("week")}>
+              Week
+            </button>
+          </div>
+          <div className="pcal-range">
+            <button type="button" className="btn btn-icon" aria-label={`Previous ${view}`} onClick={() => shift(-1)}>
+              <Icon name="chev-l" />
+            </button>
+            <b aria-live="polite">{rangeLabel}</b>
+            <button type="button" className="btn btn-icon" aria-label={`Next ${view}`} onClick={() => shift(1)}>
+              <Icon name="chev-r" />
+            </button>
+          </div>
+          <Button size="sm" variant="secondary" onClick={goToday}>
+            Today
+          </Button>
           {loading && (
             <span className="note mt0" role="status">
               Loading…
             </span>
           )}
         </div>
+        <ul className="pcal-key" aria-label="Colour key">
+          {["in_review", "scheduled", "published", "failed"].map((s) => (
+            <li key={s} className={`k-${s}`}>
+              <i aria-hidden="true" />
+              {POST_STATUS[s].label}
+            </li>
+          ))}
+          <li className="k-bot">
+            <i aria-hidden="true" />
+            Planned by bots
+          </li>
+        </ul>
       </div>
 
       {view === "month" ? (

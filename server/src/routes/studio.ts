@@ -8,7 +8,7 @@ import { requirePerm, userCan } from "../middleware/auth.js";
 import { abortOnDisconnect, aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { aiStatus, cancelledError, chat, chatJson, publicAiError, publicAiStatus, warmUp } from "../services/ai.js";
 import { brandBrief, SAFETY } from "../services/brandPrompt.js";
-import { checkCompliance } from "../services/guardrails.js";
+import { checkCompliance, removeOffBrandEmojis, stripInlineHashtags } from "../services/guardrails.js";
 
 export const studioRouter = Router();
 
@@ -133,10 +133,7 @@ async function localCaptions(
       });
       // If the model gets stuck (e.g. "token repeat limit reached"), try once more with a little more variety.
       const raw = await retry(() => ask(0.75), () => ask(0.9));
-      const text = raw
-        .replace(/^\s*(?:part\s*\d+[^\n]*|#+[^\n]*|\*\*[^\n]*\*\*)\s*\n/i, "")
-        .replace(/(?:^|\s)#\w+/g, "")
-        .trim();
+      const text = removeOffBrandEmojis(stripInlineHashtags(raw.replace(/^\s*(?:part\s*\d+[^\n]*|#+[^\n]*|\*\*[^\n]*\*\*)\s*\n/i, "")));
       if (text) parts.push(text);
     }
     items.push({ title, caption: parts.join("\n\n"), hashtags: p.hashtags });
