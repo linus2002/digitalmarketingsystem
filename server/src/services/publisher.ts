@@ -1,14 +1,18 @@
+import fs from "node:fs/promises";
 import path from "node:path";
 import { env } from "../config/env.js";
-import { one, q, type Row } from "../lib/db.js";
+import { one, pool, q, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { MetaError } from "./meta.js";
 import { BOT_NAMES, notify } from "./notifications.js";
-import { coverJpeg, instagramImage, readMedia } from "./media.js";
+import { coverJpeg, instagramImage, readMedia, UPLOAD_DIR } from "./media.js";
+import { subtitledVideo } from "./subtitles.js";
 import { tiktokVideo } from "./videoConvert.js";
 import { toFacebookText } from "../lib/fbText.js";
+import { DownloadError, safeDownload } from "../lib/safeFetch.js";
 import { captionFor, platformProblem } from "../lib/platformRules.js";
 import { trackLinks } from "./links.js";
+import { blackoutOn, getPause, phDayOf } from "./schedule.js";
 import { CONNECTORS, ctxFor, getCreds, PLATFORM_LABEL, PlatformError, publicMediaUrl, type PlatformId, type PublishMedia } from "./platforms/index.js";
 
 /** Minutes to wait before retry n (1-based): 1, 2, 4, 8, 16 … capped at 60. */
@@ -76,6 +80,18 @@ async function coverFor(video: Row): Promise<PublishMedia["cover"]> {
   };
 }
 
+/** The carousel's other images (uploaded, in order). Missing ones are skipped. */
+export async function galleryFor(post: Row): Promise<PublishMedia[]> {
+  const ids: number[] = post.extra_media_ids ?? [];
+  if (!ids.length) return [];
+  const out: PublishMedia[] = [];
+  for (const id of ids) {
+    const m = await mediaFor({ media_id: id }).catch(() => null);
+    if (m?.kind === "image") out.push(m);
+  }
+  return out;
+}
+
 /** The post's image or video, read at most once however many platforms need the bytes. */
 export async function mediaFor(post: Row): Promise<PublishMedia | null> {
   let cache: Promise<Buffer> | null = null;
@@ -83,15 +99,25 @@ export async function mediaFor(post: Row): Promise<PublishMedia | null> {
   if (post.media_id) {
     const row = await one("SELECT * FROM media WHERE id=$1", [post.media_id]);
     if (!row) throw new PlatformError("The uploaded image or video is missing. Upload it again.");
+    // A video with subtitles turned on goes out as its subtitled copy. If that copy can't be made, the post still
+    // goes out (without subtitles) rather than failing.
+    let subbed: string | null = null;
+    if (row.kind === "video" && row.subtitles_on) {
+      subbed = await subtitledVideo(row.id).catch((err) => {
+        log.warn("Posting the video without subtitles", { mediaId: row.id, error: errMsg(err) });
+        return null;
+      });
+    }
+    const file = subbed ?? String(row.storage_name);
     return {
       kind: row.kind,
-      mime: row.mime,
+      mime: subbed ? "video/mp4" : row.mime,
       name: row.original_name || row.storage_name,
       uploaded: true,
-      publicUrl: publicMediaUrl(row.storage_name),
-      read: once(async () => (await readMedia(row.id)).data),
+      publicUrl: publicMediaUrl(file),
+      read: once(async () => (subbed ? fs.readFile(path.join(UPLOAD_DIR, subbed)) : (await readMedia(row.id)).data)),
       instagramReady: row.kind === "image" ? () => instagramImage(row.id) : undefined,
-      tiktokReady: row.kind === "video" ? () => tiktokVideo(String(row.storage_name)) : undefined,
+      tiktokReady: row.kind === "video" ? () => tiktokVideo(file) : undefined,
       cover: row.kind === "video" && row.cover_media_id ? await coverFor(row) : null,
     };
   }
@@ -105,21 +131,16 @@ export async function mediaFor(post: Row): Promise<PublishMedia | null> {
     uploaded: false,
     publicUrl: url,
     read: once(async () => {
-      // Downloading never posts anything, so a failure here is safe to retry.
-      let res: Response;
+      // Downloading never posts anything, so a failure here is safe to retry. Only public websites: every redirect and
+      // the address a name points to are checked, and the download stops at the size limit.
       try {
-        res = await fetch(url, { signal: AbortSignal.timeout(5 * 60_000), redirect: "follow" });
+        const { data, type } = await safeDownload(url, DOWNLOAD_MAX);
+        if (type && (type.startsWith("image/") || type.startsWith("video/"))) m.mime = type;
+        return data;
       } catch (err) {
-        throw new PlatformError(`Couldn't download the ${m.kind} from its link: ${(err as Error).message}`, true);
+        if (err instanceof DownloadError) throw new PlatformError(`The ${m.kind} from its link: ${err.message}`, err.transient);
+        throw err;
       }
-      if (!res.ok) throw new PlatformError(`Couldn't download the ${m.kind} from its link (HTTP ${res.status}).`, res.status >= 500 || res.status === 429);
-      const len = Number(res.headers.get("content-length") ?? 0);
-      if (len > DOWNLOAD_MAX) throw new PlatformError(`The ${m.kind} is too large (over 300 MB).`);
-      const buf = Buffer.from(await res.arrayBuffer());
-      if (buf.length > DOWNLOAD_MAX) throw new PlatformError(`The ${m.kind} is too large (over 300 MB).`);
-      const type = res.headers.get("content-type")?.split(";")[0].trim();
-      if (type && (type.startsWith("image/") || type.startsWith("video/"))) m.mime = type;
-      return buf;
     }),
   };
   return m;
@@ -136,14 +157,21 @@ export async function publishOne(post: Row) {
   const attempt = (post.attempts as number) + 1;
   const fromBots = String(post.source_topic ?? "").startsWith("Bots:");
   await ensureTargets(post.id);
-  const targets = await q<{ id: number; platform: PlatformId }>("SELECT id, platform FROM post_targets WHERE post_id=$1 AND status='pending' ORDER BY id", [post.id]);
+  // Only the platforms whose time has come: one with its own later time (LinkedIn at 8 AM, Facebook at 1 PM) waits.
+  const targets = await q<{ id: number; platform: PlatformId }>(
+    "SELECT id, platform FROM post_targets WHERE post_id=$1 AND status='pending' AND COALESCE(scheduled_at, $2::timestamptz, now()) <= now() + interval '1 minute' ORDER BY id",
+    [post.id, post.scheduled_at ?? null],
+  );
+  const tried = new Set<string>();
 
   const baseText = toFacebookText(composeMessage(post as { message: string; hashtags: string[] }));
   const link: string | null = post.link_url ?? null;
   let media: PublishMedia | null = null;
+  let gallery: PublishMedia[] = [];
   let mediaError: unknown = null;
   try {
     media = await mediaFor(post);
+    if (media?.kind === "image") gallery = await galleryFor(post);
   } catch (err) {
     mediaError = err;
   }
@@ -151,6 +179,17 @@ export async function publishOne(post: Row) {
   // 1. Each platform on its own: one failing never stops or repeats the others.
   for (const t of targets) {
     const label = PLATFORM_LABEL[t.platform];
+    // Paused while this post was going out (a slow upload on the platform before): the rest wait. They're "waiting"
+    // below, so the post goes back to scheduled, and the paused publisher leaves it alone until someone resumes.
+    if ((await getPause().catch(() => ({ paused: false }))).paused) {
+      log.warn("Publishing paused mid-post: the remaining platforms wait", { postId: post.id });
+      break;
+    }
+    // The server is stopping: the platform being sent to finished; the rest wait for the next start (nothing is cut off).
+    if (stopRequested) {
+      log.info("Stopping: the post's remaining platforms go out after the restart", { postId: post.id });
+      break;
+    }
     try {
       // Still ours? If the stale sweep (or another server) took the post, stop: never post it twice.
       // Long uploads: this also keeps the post fresh so the sweep doesn't take it.
@@ -162,6 +201,7 @@ export async function publishOne(post: Row) {
       // Claim the platform only if it's still waiting, so two runs can't both post it.
       const claimed = await q("UPDATE post_targets SET status='publishing', attempts=attempts+1, updated_at=now() WHERE id=$1 AND status='pending' RETURNING id", [t.id]);
       if (!claimed.length) continue;
+      tried.add(t.platform);
     } catch (err) {
       log.error("Couldn't mark a platform as publishing", { postId: post.id, platform: t.platform, error: errMsg(err) });
       continue;
@@ -170,11 +210,14 @@ export async function publishOne(post: Row) {
     let result: { id: string; url?: string | null; raw?: unknown };
     try {
       if (mediaError) throw mediaError;
-      const problem = platformProblem(t.platform, { text: baseText, link, media: media && { kind: media.kind, mime: media.uploaded ? media.mime : null } });
+      // This platform's own caption, when the post has one (Post editor → "A different caption for each platform").
+      const own = (post.captions as Record<string, string> | null)?.[t.platform]?.trim();
+      const text = own ? toFacebookText(own) : baseText;
+      const problem = platformProblem(t.platform, { text, link, media: media && { kind: media.kind, mime: media.uploaded ? media.mime : null } });
       if (problem) throw new PlatformError(problem);
       // Links become tracked short links (per platform, so clicks show where people came from). Also in Test mode,
       // so the links can be tried before going live.
-      const tracked = await trackLinks(post, t.platform, baseText, link);
+      const tracked = await trackLinks(post, t.platform, text, link);
       if (env.PUBLISH_DRY_RUN) {
         // Still convert the image in test mode, so a picture Instagram can't take shows up now rather than when live.
         if (t.platform === "instagram" && media?.instagramReady) await media.instagramReady();
@@ -189,6 +232,8 @@ export async function publishOne(post: Row) {
           link: tracked.link,
           hashtags: post.hashtags ?? [],
           media,
+          gallery,
+          igFormat: post.ig_format === "story" ? "story" : "feed",
         });
       }
     } catch (err) {
@@ -224,19 +269,28 @@ export async function publishOne(post: Row) {
   }
 
   // 3. The post's overall status from its platforms.
-  const all = await q<{ platform: string; status: string; last_error: string | null }>("SELECT platform, status, last_error FROM post_targets WHERE post_id=$1 ORDER BY id", [post.id]);
+  const all = await q<{ platform: string; status: string; last_error: string | null; due: Date | null }>(
+    "SELECT platform, status, last_error, COALESCE(scheduled_at, $2::timestamptz) AS due FROM post_targets WHERE post_id=$1 ORDER BY id",
+    [post.id, post.scheduled_at ?? null],
+  );
   const pending = all.filter((t) => t.status === "pending");
+  // Pending because this run failed and will try again, or because its own time hasn't come yet.
+  const retrying = pending.filter((t) => tried.has(t.platform));
+  const waiting = pending.filter((t) => !tried.has(t.platform));
   const failed = all.filter((t) => t.status === "failed" || t.status === "publishing");
   const done = all.filter((t) => t.status === "published");
-  const summary = [...pending, ...failed].map((t) => `${PLATFORM_LABEL[t.platform as PlatformId] ?? t.platform}: ${t.last_error ?? "interrupted"}`).join(" · ") || null;
+  const summary = [...retrying, ...failed].map((t) => `${PLATFORM_LABEL[t.platform as PlatformId] ?? t.platform}: ${t.last_error ?? "interrupted"}`).join(" · ") || null;
 
   try {
     if (pending.length) {
-      const wait = backoffMinutes(attempt);
+      const times = [
+        ...(retrying.length ? [Date.now() + backoffMinutes(attempt) * 60_000] : []),
+        ...waiting.map((t) => Math.max(Date.now(), t.due ? new Date(t.due).getTime() : Date.now())),
+      ];
       await q(
-        `UPDATE posts SET status='scheduled', attempts=$2, last_error=$3, next_attempt_at=now() + ($4 || ' minutes')::interval, updated_at=now()
+        `UPDATE posts SET status='scheduled', attempts=$2, last_error=$3, next_attempt_at=$4, updated_at=now()
          WHERE id=$1 AND status='publishing'`,
-        [post.id, attempt, summary, String(wait)],
+        [post.id, retrying.length ? attempt : post.attempts, summary, new Date(Math.min(...times))],
       );
       return;
     }
@@ -290,13 +344,64 @@ async function postingActivity(level: "good" | "bad", message: string) {
   }
 }
 
-let running = false;
+/**
+ * Today is a no-post date: posts due now go back to approved (unscheduled) instead of going out, unless someone who can
+ * approve allowed that post on a no-post date. Their authors and approvers are told, to pick a new time.
+ */
+async function holdBlackoutPosts() {
+  const blackout = await blackoutOn(phDayOf(Date.now()));
+  if (!blackout) return;
+  const held = await q<{ id: number; title: string; created_by: number | null; approved_by: number | null }>(
+    `UPDATE posts SET status='approved', next_attempt_at=NULL, last_error=$1, updated_at=now()
+     WHERE status='scheduled' AND NOT blackout_ok AND next_attempt_at <= now() RETURNING id, title, created_by, approved_by`,
+    [`Held: today is a no-post date (${blackout.title}). Schedule it again for another day.`],
+  );
+  for (const p of held) {
+    await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1, NULL, 'unscheduled', $2)", [p.id, `Held: no-post date (${blackout.title}).`]);
+    await notify([p.created_by, p.approved_by], {
+      kind: "post.held",
+      level: "warn",
+      title: "A post was held",
+      body: `"${p.title}" was due today, but today is a no-post date (${blackout.title}). It's approved and waiting for a new time.`,
+      link: `/posts/${p.id}`,
+    });
+  }
+  if (held.length) log.info("Posts held for a no-post date", { count: held.length, date: blackout.title });
+}
 
-/** Claims due posts atomically (safe with several server instances) and publishes them. */
+let running = false;
+/** Set when the server is stopping: no new post is started; the one in progress finishes. */
+let stopRequested = false;
+
+/** Stops starting new posts and waits (up to maxMs) for the one being sent to finish, so it isn't cut off mid-send. */
+export async function stopPublisher(maxMs: number): Promise<boolean> {
+  stopRequested = true;
+  const until = Date.now() + maxMs;
+  while (running && Date.now() < until) await new Promise((r) => setTimeout(r, 250));
+  return !running;
+}
+/** Any fixed number: the database lock that lets only one server copy publish at a time. */
+const PUBLISHER_LOCK_KEY = 727_402_311;
+
+/**
+ * Claims due posts atomically and publishes them. Only one server copy runs this at a time (a database lock), so
+ * one copy's stale sweep can never take a long upload another copy is still sending.
+ */
 export async function publishDuePosts() {
   if (running) return;
   running = true;
+  const lock = await pool.connect().catch((err) => {
+    log.error("Publisher couldn't reach the database", { error: errMsg(err) });
+    return null;
+  });
+  if (!lock) {
+    running = false;
+    return;
+  }
+  let locked = false;
   try {
+    locked = (await lock.query<{ ok: boolean }>("SELECT pg_try_advisory_lock($1) AS ok", [PUBLISHER_LOCK_KEY])).rows[0]?.ok === true;
+    if (!locked) return;
     // A post left in 'publishing' means the server stopped mid-request. We can't know if the platform
     // received it, so it's marked failed for a person to check rather than risk a duplicate post.
     // (Long video uploads keep updated_at fresh while they run.)
@@ -311,21 +416,34 @@ export async function publishDuePosts() {
          WHERE status='publishing' AND post_id = ANY($1::int[])`,
         [stale.map((r) => r.id)],
       );
+    // Publishing paused (a recall, a crisis): nothing goes out. Due posts stay scheduled until someone resumes.
+    if ((await getPause()).paused) return;
+    await holdBlackoutPosts();
+    // Past their end date: never claimed (the scheduling job cancels or takes them down).
     const due = await q(
       `UPDATE posts SET status='publishing', updated_at=now()
        WHERE id IN (SELECT id FROM posts WHERE status='scheduled' AND approved_by IS NOT NULL AND next_attempt_at <= now()
+                      AND (expires_at IS NULL OR expires_at > now())
                     ORDER BY next_attempt_at LIMIT 5 FOR UPDATE SKIP LOCKED)
        RETURNING *`,
     );
     // Posts wait their turn in this batch: keep them all fresh so the stale sweep never takes one that is only queued.
     const ids = due.map((p) => p.id as number);
     for (const [i, post] of due.entries()) {
+      // Paused (or the server is stopping) while earlier posts in this batch went out: the rest go back to scheduled.
+      if (stopRequested || (await getPause()).paused) {
+        await q("UPDATE posts SET status='scheduled', updated_at=now() WHERE id = ANY($1::int[]) AND status='publishing'", [ids.slice(i)]);
+        log.warn("Publishing paused: posts not started yet were put back", { count: ids.length - i });
+        break;
+      }
       await q("UPDATE posts SET updated_at=now() WHERE id = ANY($1::int[]) AND status='publishing'", [ids.slice(i)]);
       await publishOne(post);
     }
   } catch (err) {
     log.error("Publisher tick failed", { error: errMsg(err) });
   } finally {
+    if (locked) await lock.query("SELECT pg_advisory_unlock($1)", [PUBLISHER_LOCK_KEY]).catch(() => undefined);
+    lock.release();
     running = false;
   }
 }

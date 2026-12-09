@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { api, ApiError } from "../lib/api";
 import { Alert, Button, Check, SelectField, TextArea, TextField } from "../components/ui";
 import "../styles/inquiries.css";
@@ -45,6 +45,11 @@ export function PublicInquiryPage() {
   const [serverErrs, setServerErrs] = useState<Record<string, string>>({});
   const [tried, setTried] = useState(false);
   const [done, setDone] = useState<string | null>(null);
+  const formRef = useRef<HTMLFormElement>(null);
+  const consentRef = useRef<HTMLDivElement>(null);
+  const thanksRef = useRef<HTMLDivElement>(null);
+  /** Bumped on each send that finds problems, so focus moves to the first one once the errors are on screen. */
+  const [invalidTick, setInvalidTick] = useState(0);
 
   const loadConsent = () =>
     api<ConsentInfo>("/public/consent")
@@ -83,13 +88,25 @@ export function PublicInquiryPage() {
     return e;
   }
   const errs = tried ? { ...validate(), ...serverErrs } : serverErrs;
+  const errCount = Object.keys(errs).length;
+
+  // Keyboard and screen reader users land on the first field to fix (its error is read with it).
+  useEffect(() => {
+    if (!invalidTick) return;
+    const first = formRef.current?.querySelector<HTMLElement>('[aria-invalid="true"]') ?? consentRef.current?.querySelector<HTMLElement>("input");
+    first?.focus();
+  }, [invalidTick]);
+  // After sending, focus goes to the thank-you message so it's read out (the form it replaces is gone).
+  useEffect(() => {
+    if (done) thanksRef.current?.focus();
+  }, [done]);
 
   async function submit(e: FormEvent) {
     e.preventDefault();
     setTried(true);
     setErr(null);
     setServerErrs({});
-    if (Object.keys(validate()).length) return;
+    if (Object.keys(validate()).length) return setInvalidTick((n) => n + 1);
     if (!consentInfo) {
       setErr("The consent wording couldn't be loaded. Please reload the page and try again.");
       return;
@@ -118,6 +135,7 @@ export function PublicInquiryPage() {
       const fe = fieldErrors(e2);
       setServerErrs(fe);
       if (!Object.keys(fe).length) setErr((e2 as Error).message);
+      else setInvalidTick((n) => n + 1);
       // The wording changed since the page loaded: fetch the new text so they can read it and agree again.
       if (e2 instanceof ApiError && e2.status === 409) {
         setConsent(false);
@@ -140,13 +158,13 @@ export function PublicInquiryPage() {
         </div>
       </div>
       {done ? (
-        <div className="board mt24">
+        <div className="board mt24" ref={thanksRef} tabIndex={-1} role="status" aria-live="polite">
           <Alert tone="good" title={`Thank you. Your reference is ${done}.`}>
             Our team will contact you using the method you chose, usually within one business day.
           </Alert>
         </div>
       ) : (
-        <form className="board mt24 stackv" style={{ gap: 16 }} onSubmit={submit} noValidate>
+        <form ref={formRef} className="board mt24 stackv" style={{ gap: 16 }} onSubmit={submit} noValidate>
           <div>
             <h1 style={{ margin: 0, fontSize: 26, fontWeight: 600, letterSpacing: "-.02em" }}>Ask about a medicine</h1>
             <p className="muted" style={{ margin: "6px 0 0" }}>
@@ -154,6 +172,12 @@ export function PublicInquiryPage() {
             </p>
           </div>
           {err && <Alert tone="bad">{err}</Alert>}
+          {/* Said out loud when a send finds problems; each field's own message is read when focus reaches it. */}
+          {tried && errCount > 0 && (
+            <p className="sr-only" role="alert">
+              {errCount === 1 ? "One field needs attention." : `${errCount} fields need attention.`}
+            </p>
+          )}
           {consentError && !consentInfo && <Alert tone="warn">Part of this form didn't load. Please check your connection and reload the page.</Alert>}
           <div className="grid g2">
             <TextField label="Medicine name" value={f.medicine_name} onChange={set("medicine_name")} required placeholder="Brand or generic name" error={errs.medicine_name} />
@@ -188,7 +212,7 @@ export function PublicInquiryPage() {
           <TextArea label="Anything else?" optional value={f.message} onChange={set("message")} rows={3} error={errs.message} />
           {/* Honeypot for bots: hidden from people */}
           <input type="text" name="website" value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" style={{ position: "absolute", left: "-9999px" }} aria-hidden="true" />
-          <div>
+          <div ref={consentRef}>
             <Check
               label={
                 <span className="small">

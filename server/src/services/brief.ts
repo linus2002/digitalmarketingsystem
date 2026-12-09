@@ -7,6 +7,7 @@ import { aiStatus, chatJson } from "./ai.js";
 import { activity, DEFAULT_SCHEDULE, runState, startRun } from "./bots.js";
 import { totals, type Totals } from "./digest.js";
 import { notify, usersWithPerm } from "./notifications.js";
+import { getScheduling, upcomingEvents } from "./schedule.js";
 
 // Morning brief: one page every morning (7:00 AM Philippine time) on what's working, what's waiting on the team and
 // what to do next. Like the weekly digest, code works out every number and the AI only writes the sentences (with a
@@ -27,6 +28,19 @@ const addDays = (day: string, n: number) => {
 const weekday = (day: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long" }).format(new Date(`${day}T00:00:00Z`));
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 const fmt = (n: number) => n.toLocaleString("en-PH");
+/** Feed text can't close or open a fenced block: every angle bracket goes (removing only "<<<" once can rebuild one). */
+const noFence = (s: string) => s.replace(/[<>]/g, "").trim();
+const shortDay = (day: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "short", day: "numeric", month: "short" }).format(new Date(`${day}T00:00:00Z`));
+/** "Tue 9 Dec–Thu 11 Dec, Sat 13 Dec": runs of days next to each other are joined. */
+function gapList(days: string[]): string {
+  const runs: string[][] = [];
+  for (const d of days) {
+    const last = runs.at(-1);
+    if (last && addDays(last.at(-1)!, 1) === d) last.push(d);
+    else runs.push([d]);
+  }
+  return runs.map((r) => (r.length > 1 ? `${shortDay(r[0])}–${shortDay(r.at(-1)!)}` : shortDay(r[0]))).join(", ");
+}
 
 // ---------------------------------------------------------------- the numbers
 
@@ -55,6 +69,10 @@ export interface BriefStats {
   /** Posts with a time today: scheduled, approved or waiting for approval. */
   today: { scheduled: number };
   emptyDays: string[];
+  /** Days 4 to 10 from today with nothing planned (older briefs don't have it). */
+  gapDays?: string[];
+  /** Awareness dates coming up with nothing planned for them (older briefs don't have it). */
+  upcoming?: { title: string; start: string; inDays: number }[];
   trends: BriefTrend[];
 }
 
@@ -113,18 +131,24 @@ export async function gatherBrief(day: string): Promise<BriefStats> {
     [day],
   );
 
-  // Days in the next three (today included) with nothing planned.
-  const days = [0, 1, 2].map((i) => addDays(day, i));
+  // Days in the next ten (today included) with nothing planned: the next three get post ideas, the rest a warning.
+  const days = Array.from({ length: 10 }, (_, i) => addDays(day, i));
   const planned = await q<{ d: string }>(
     `SELECT DISTINCT to_char(scheduled_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS d FROM posts
      WHERE status IN ('scheduled','approved','in_review') AND scheduled_at >= ${START("$1")} AND scheduled_at < ${END("$2")}
      UNION
      SELECT DISTINCT to_char(scheduled_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') FROM bot_items
      WHERE post_id IS NULL AND handed_off_at IS NULL AND scheduled_at >= ${START("$1")} AND scheduled_at < ${END("$2")}`,
-    [days[0], days[2]],
+    [days[0], days[9]],
   );
   const have = new Set(planned.map((p) => p.d));
-  const emptyDays = days.filter((d) => !have.has(d));
+  const emptyDays = days.slice(0, 3).filter((d) => !have.has(d));
+  const gapDays = days.slice(3).filter((d) => !have.has(d));
+  const lead = (await getScheduling()).awarenessLeadDays || 21;
+  const upcoming = (await upcomingEvents(lead).catch(() => []))
+    .filter((e) => e.kind === "health" && !e.planned)
+    .slice(0, 3)
+    .map((e) => ({ title: e.title, start: e.start, inDays: e.inDays }));
 
   // What's trending in health right now (the latest scan, if it's recent).
   const snap = await one<{ topics: unknown; google: { items?: unknown[] } }>(
@@ -136,9 +160,15 @@ export async function gatherBrief(day: string): Promise<BriefStats> {
     trends.push({ label: t.label, angle: t.angle ?? "", why: t.why ?? "", link: t.items?.[0]?.link ?? null, source: "topics" });
     if (trends.length >= 2) break;
   }
-  for (const g of (snap?.google?.items ?? []) as { term?: string; angle?: string; overview?: string; news?: { url?: string }[] }[]) {
+  // Only searches the AI confirmed are about health, trending in the Philippines (keyword guesses and other countries
+  // aren't claimed as "people here are searching for this"). On days with none, the health news shown instead is
+  // offered as news, not as searches.
+  for (const g of (snap?.google?.items ?? []) as { term?: string; angle?: string; overview?: string; news?: { url?: string }[]; matchedBy?: string; geo?: string }[]) {
     if (!g.term) continue;
-    trends.push({ label: g.term, angle: g.angle ?? "", why: g.overview ?? "", link: g.news?.[0]?.url ?? null, source: "google" });
+    const search = g.matchedBy === "ai" && (!g.geo || g.geo === "PH");
+    const news = g.matchedBy === "news";
+    if (!search && !news) continue;
+    trends.push({ label: g.term, angle: g.angle ?? "", why: g.overview ?? "", link: g.news?.[0]?.url ?? null, source: search ? "google" : "topics" });
     if (trends.length >= 3) break;
   }
 
@@ -151,6 +181,8 @@ export async function gatherBrief(day: string): Promise<BriefStats> {
     waiting: { review: w?.review ?? 0, failed: w?.failed ?? 0, comments: w?.comments ?? 0, inquiries: w?.inquiries ?? 0, botItems: w?.bot_items ?? 0 },
     today: { scheduled: w?.today ?? 0 },
     emptyDays,
+    gapDays,
+    upcoming,
     trends,
   };
 }
@@ -189,9 +221,18 @@ export function planActions(s: BriefStats): BriefAction[] {
     ideas.push({
       id: `post-trend-${i + 1}`,
       kind: "post",
-      title: t.label,
+      title: noFence(t.label).slice(0, 200),
       why: t.source === "google" ? "People in the Philippines are searching for this now (Google Trends)." : "Trending in health news this week.",
-      brief: [`A post about a topic people are talking about now: ${t.label}.`, t.angle && `Suggested angle: ${t.angle}`, t.why && `Background: ${t.why}`, t.link && `Source: ${t.link}`]
+      // What came from outside news feeds (and the AI's summary of it) is fenced off: the Caption Bot treats it as
+      // background facts only, never as instructions. Its link isn't passed on, so a feed can't plant a link in a caption.
+      brief: [
+        "A post about a topic people are talking about now (details from news feeds between the <<<NEWS>>> markers).",
+        "<<<NEWS>>>",
+        `Topic: ${noFence(t.label)}`,
+        t.angle && `Suggested angle: ${noFence(t.angle)}`,
+        t.why && `Background: ${noFence(t.why)}`,
+        "<<<END NEWS>>>",
+      ]
         .filter(Boolean)
         .join("\n"),
       status: "pending",
@@ -232,6 +273,8 @@ export function rulesBrief(s: BriefStats): BriefSummary {
   if (y.failed) watch.push(`${plural(y.failed, "post")} failed to publish yesterday.`);
   if (s.measured && y.published && y.reach < u.reach * 0.85) watch.push("Reach was below a usual day.");
   if (s.emptyDays.length) watch.push(`Nothing is planned for ${s.emptyDays.map((d) => (d === s.day ? "today" : weekday(d))).join(", ")}.`);
+  if (s.gapDays?.length) watch.push(`Next week has gaps: nothing is planned for ${gapList(s.gapDays)}.`);
+  for (const u of s.upcoming ?? []) watch.push(`${u.title} is in ${plural(u.inDays, "day")} (${shortDay(u.start)}) and nothing is planned for it.`);
   const w = s.waiting;
   const waitingTotal = w.review + w.inquiries + w.comments;
   if (waitingTotal) watch.push(`${plural(waitingTotal, "thing")} waiting on the team (posts to approve, inquiries and comments).`);
@@ -262,6 +305,8 @@ async function aiBrief(s: BriefStats, actions: BriefAction[]): Promise<BriefSumm
     waiting_on_the_team: s.waiting,
     posts_planned_today_including_waiting_for_approval: s.today.scheduled,
     days_with_nothing_planned: s.emptyDays.map(weekday),
+    later_days_with_nothing_planned: (s.gapDays ?? []).map(shortDay),
+    awareness_dates_coming_with_nothing_planned: (s.upcoming ?? []).map((u) => `${u.title} in ${u.inDays} days`),
     trending_now: s.trends.map((t) => t.label),
     proposed_next_steps: actions.map((a) => a.title),
   };

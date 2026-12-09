@@ -6,6 +6,7 @@ import { one, q, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { getSetting } from "../lib/settings.js";
 import { chatJson } from "./ai.js";
+import { DownloadError, guardedGet } from "../lib/safeFetch.js";
 
 // Trend discovery uses only feeds and APIs that publish for reuse: RSS, Google Trends' public "Trending now" feed,
 // NCBI E-utilities, NewsAPI (with a key) and, if switched on, Ollama web search (trend search terms only).
@@ -174,6 +175,17 @@ async function getText(url: string, headers: Record<string, string> = {}, checkH
     if (checkHost) {
       const ok = await isPublicFeedUrl(target);
       if (ok !== true) throw new Error(ok);
+      // The address is checked again at the moment of connecting (a name can't answer "public" for the check and
+      // "internal" for the download).
+      const res = await guardedGet(new URL(target), { headers: { "User-Agent": UA, ...headers }, timeoutMs: 20_000, maxBytes: MAX_FEED_BYTES }).catch((e) => {
+        throw new Error(e instanceof DownloadError ? e.message.replace(/^It's too large/, "The feed is too large") : errMsg(e));
+      });
+      if (res.status >= 300 && res.status < 400 && res.headers.location) {
+        target = new URL(res.headers.location, target).toString();
+        continue;
+      }
+      if (res.status < 200 || res.status >= 300) throw new Error(`HTTP ${res.status}`);
+      return res.body.toString("utf8");
     }
     const res = await fetch(target, {
       headers: { "User-Agent": UA, ...headers },
@@ -471,6 +483,11 @@ export interface GoogleBlock {
   scanned: number;
   /** Searches the AI has already sorted into health / not health (lower-case) */
   checked: string[];
+  /**
+   * Of those, the ones the AI judged health-related (lower-case), all of them: only the top few are shown, but one
+   * further down can rise later and must still count as health then (older scans don't have it).
+   */
+  health?: string[];
   /** The health-related searches, or the Google News health stories when no search is about health */
   items: GoogleTrend[];
   /** Top Google News health stories, shown in place of searches when none of the trending searches are about health */
@@ -683,6 +700,8 @@ async function runRefresh(userId: number | null, opts: { days?: number; useAi?: 
     if (p?.why) Object.assign(t, { label: p.label, why: p.why, angle: p.angle });
   }
   const prevChecked = new Set(prev?.google?.checked ?? []);
+  const prevHealth = new Set(prev?.google?.health ?? []);
+  const health: string[] = [];
   const prevGoogle = new Map(
     [...(prev?.google?.items ?? []), ...(prev?.google?.news ?? [])]
       .filter((g) => g.matchedBy === "ai" || (g.matchedBy === "news" && g.overview))
@@ -696,6 +715,9 @@ async function runRefresh(userId: number | null, opts: { days?: number; useAi?: 
       checked.push(k);
       const p = prevGoogle.get(k);
       if (p) google.push({ ...c, matchedBy: "ai", overview: p.overview, angle: p.angle, web: p.web });
+      // Judged health earlier but below the top few then: it counts now (its overview is written in the AI step).
+      else if (prevHealth.has(k)) google.push({ ...c, matchedBy: "ai" });
+      if (prevHealth.has(k) || p) health.push(k);
     } else if (looksHealthRelated(c)) google.push({ ...c });
   }
   google.sort((a, b) => b.trafficNum - a.trafficNum);
@@ -711,7 +733,7 @@ async function runRefresh(userId: number | null, opts: { days?: number; useAi?: 
     news.push(p ? { ...n, overview: p.overview, angle: p.angle, web: p.web } : n);
     if (news.length >= MAX_GOOGLE) break;
   }
-  const block: GoogleBlock = { scanned: candidates.length, checked, items: google.slice(0, MAX_GOOGLE), news };
+  const block: GoogleBlock = { scanned: candidates.length, checked, health, items: google.slice(0, MAX_GOOGLE), news };
   applyNewsFallback(block);
 
   const wantAi = opts.useAi !== false;
@@ -790,6 +812,8 @@ async function enrichGoogle(candidates: GoogleTrend[], block: GoogleBlock): Prom
       const added = fresh.filter((c) => health.has(c.term.toLowerCase())).map((c): GoogleTrend => ({ ...c, matchedBy: "ai" }));
       block.items = [...keep, ...added].sort((a, b) => b.trafficNum - a.trafficNum).slice(0, MAX_GOOGLE);
       block.checked = [...done, ...fresh.map((c) => c.term.toLowerCase())];
+      // Every search judged health is remembered, not only the ones shown.
+      block.health = [...new Set([...(block.health ?? []), ...health])];
       applyNewsFallback(block);
     }
 

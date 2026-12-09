@@ -103,13 +103,14 @@ export function ExportMenu({ build, pngTarget, disabled }: { build: () => Promis
 
   return (
     <div className="xp-wrap" ref={wrap}>
-      <Button icon="download" loading={!!busy} disabled={disabled} aria-haspopup="menu" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
+      {/* A plain list of buttons (Tab moves through them), not an ARIA menu: a menu promises arrow-key navigation. */}
+      <Button icon="download" loading={!!busy} disabled={disabled} aria-expanded={open} onClick={() => setOpen((o) => !o)}>
         Export
       </Button>
       {open && (
-        <div className="xp-menu" role="menu">
+        <div className="xp-menu">
           {FORMATS.filter((f) => f.value !== "png" || pngTarget).map((f) => (
-            <button key={f.value} type="button" role="menuitem" className="xp-item" onClick={() => void run(f.value)}>
+            <button key={f.value} type="button" className="xp-item" onClick={() => void run(f.value)}>
               <b>{f.label}</b>
               <span>{f.hint}</span>
             </button>

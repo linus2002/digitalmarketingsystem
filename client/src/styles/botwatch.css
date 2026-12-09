@@ -1,7 +1,7 @@
 /* The bots looking after a post: post page card and the "Posts the bots are looking after" list on the AI bots page */
 
 .bw-lines { display: grid; gap: 10px; margin-top: 12px; }
-.bw-line { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: 14px; border: 1px solid var(--rule); background: var(--canvas); }
+.bw-line { display: flex; gap: 10px; align-items: flex-start; padding: 10px 12px; border-radius: var(--r-card); border: 1px solid var(--rule); background: var(--canvas); }
 .bw-line.s-working { border-color: var(--blue); background: var(--blue-soft); }
 .bw-line.s-attention { border-color: #f1d39a; background: var(--warn-bg); }
 .bw-line.s-done { border-color: var(--good-bg); }
@@ -20,7 +20,7 @@
 
 /* AI bots page list */
 .bw-rows { list-style: none; margin: 16px 0 0; padding: 0; display: grid; gap: 10px; }
-.bw-rows > li { border: 1px solid var(--rule); border-radius: 16px; padding: 12px 14px; display: grid; gap: 10px; }
+.bw-rows > li { border: 1px solid var(--rule); border-radius: var(--r-card); padding: 12px 14px; display: grid; gap: 10px; }
 .bw-rows > li.active { border-color: var(--blue); box-shadow: 0 0 0 3px var(--blue-soft); }
 .bw-row-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .bw-title { font-weight: 600; color: var(--ink); text-decoration: none; overflow-wrap: anywhere; }

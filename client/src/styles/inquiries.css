@@ -39,6 +39,18 @@
 .cm-act { width: 1%; white-space: nowrap; }
 /* Two rows: the replies on top, Hide and Mark done under them. A grid can't be squeezed narrower than its two columns. */
 .cm-actions { display: grid; grid-template-columns: auto auto; justify-content: start; justify-items: start; gap: 6px; }
+/* Why a reply button is off: wraps under the buttons instead of widening the column */
+.cm-why { margin: 6px 0 0; white-space: normal; max-width: 240px; font-size: 12px; }
 .cm-reply-row td { background: var(--soft-2); }
 .cm-reply-row:hover { background: transparent; }
 .cm-reply { display: grid; gap: 10px; max-width: 720px; margin-left: auto; }
+
+/* ---- Comment auto-replies ---- */
+.rules-list { display: grid; gap: 10px; margin: 12px 0; }
+.rule-card { border: 1px solid var(--rule); border-radius: var(--r-card); padding: 12px 14px; display: grid; gap: 6px; background: var(--canvas); }
+.rule-card.off { opacity: .6; }
+.rule-words { display: flex; flex-wrap: wrap; gap: 4px; }
+.rule-reply { margin: 0; font-size: 13.5px; color: var(--ink-2); }
+.rule-try { display: flex; align-items: end; gap: 8px; margin-top: 8px; }
+.rule-try > :first-child { flex: 1; }
+.rule-plats { border: 0; padding: 0; margin: 0; display: flex; gap: 16px; flex-wrap: wrap; }

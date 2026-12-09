@@ -50,6 +50,8 @@ export async function graph<T = unknown>(
     token: string;
     host?: string;
     timeoutMs?: number;
+    /** This call can't make anything public (e.g. an Instagram container before it's published): failures are retried. */
+    notPublic?: boolean;
   },
 ): Promise<T> {
   const method = opts.method ?? "GET";
@@ -74,7 +76,7 @@ export async function graph<T = unknown>(
     const preSend = !!code && PRE_SEND_CODES.has(code);
     // Reads are always safe to repeat. A write that may have been received must not be repeated
     // automatically, or the Page could get the same post twice.
-    if (method === "GET" || preSend) {
+    if (method === "GET" || preSend || opts.notPublic) {
       throw new MetaError(`Couldn't reach Facebook: ${(err as Error).message}`, undefined, undefined, true);
     }
     throw new MetaError(
@@ -90,7 +92,7 @@ export async function graph<T = unknown>(
   try {
     data = (await res.json()) as typeof data;
   } catch {
-    if (res.ok && method !== "GET") {
+    if (res.ok && method !== "GET" && !opts.notPublic) {
       throw new MetaError("Facebook's answer was cut off. It may have been posted anyway. Check the Page before retrying, to avoid a duplicate.", undefined, undefined, false, undefined, true);
     }
     data = {};
@@ -100,7 +102,7 @@ export async function graph<T = unknown>(
     let transient = !!e?.is_transient || (e ? TRANSIENT_CODES.has(e.code) : res.status >= 500);
     let uncertain = false;
     // A bare 5xx on a write (no Graph error body) doesn't tell us whether the post was created.
-    if (!e && res.status >= 500 && method !== "GET") {
+    if (!e && res.status >= 500 && method !== "GET" && !opts.notPublic) {
       transient = false;
       uncertain = true;
     }
@@ -159,8 +161,28 @@ export async function publishToPage(post: {
   file?: MediaFile | null;
   /** Uploaded videos: the cover image (JPG) the Thumbnail Bot or the user picked. */
   thumb?: Buffer | null;
+  /** More uploaded images after `file`: posted together as one post with several photos. */
+  gallery?: MediaFile[];
 }): Promise<{ id: string; raw: unknown }> {
   const page = await requirePage();
+  if (post.file?.kind === "image" && post.gallery?.length) {
+    // Each photo is uploaded unpublished, then one Page post shows them all. Nothing is visible until the last step,
+    // so a failure part-way leaves nothing posted.
+    const ids: string[] = [];
+    for (const f of [post.file, ...post.gallery]) {
+      const form = new FormData();
+      form.append("source", new Blob([new Uint8Array(f.data)], { type: f.mime }), f.name);
+      form.append("published", "false");
+      const r = await graph<{ id: string }>(`${page.pageId}/photos`, { method: "POST", token: page.token, form, timeoutMs: 120_000 });
+      ids.push(r.id);
+    }
+    const r = await graph<{ id: string }>(`${page.pageId}/feed`, {
+      method: "POST",
+      token: page.token,
+      body: { message: post.message, attached_media: ids.map((id) => ({ media_fbid: id })) },
+    });
+    return { id: r.id, raw: { ...r, photos: ids } };
+  }
   if (post.file) {
     const form = new FormData();
     form.append("source", new Blob([new Uint8Array(post.file.data)], { type: post.file.mime }), post.file.name);

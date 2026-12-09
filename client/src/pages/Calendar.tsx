@@ -1,9 +1,12 @@
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { Link, useNavigate } from "react-router-dom";
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { bizToday, BUSINESS_TZ, BUSINESS_TZ_LABEL, POST_STATUS } from "../lib/format";
-import { Button, LinkButton, LoadError, Modal, PageHead } from "../components/ui";
+import { Alert, Button, LinkButton, LoadError, Modal, PageHead } from "../components/ui";
+import { useToast } from "../components/Toast";
+import { DatesModal, EventTag, PauseControl, ReserveSlot, SeriesModal, SlotModal, UpcomingPanel, YearView } from "../components/CalendarExtras";
+import { blackoutOf, type CalEvent, type ScheduleCheck, type Slot } from "../lib/schedule";
 import { Icon } from "../components/Icons";
 import { ExportMenu, postsDoc, type ExportablePost } from "../components/ExportImport";
 import { mediaSrc } from "../components/MediaUpload";
@@ -23,6 +26,8 @@ interface P {
   media_id: number | null;
   media_kind: "image" | "video" | null;
   targets: Target[] | null;
+  deadline_missed_at?: string | null;
+  expires_at?: string | null;
 }
 interface BotPlanned {
   id: number;
@@ -31,9 +36,14 @@ interface BotPlanned {
   title: string;
   scheduled_at: string;
 }
-/** One chip per post per platform, so the calendar shows exactly what goes where. */
-type Item = { kind: "post"; at: string; post: P; platform: PlatformKey; target: Target | null } | { kind: "bot"; at: string; bot: BotPlanned; platform: PlatformKey };
-type View = "month" | "week";
+/** One chip per post per platform, so the calendar shows exactly what goes where. Reserved slots: one chip each. */
+type Item =
+  | { kind: "post"; at: string; post: P; platform: PlatformKey; target: Target | null }
+  | { kind: "bot"; at: string; bot: BotPlanned; platform: PlatformKey }
+  | { kind: "slot"; at: string; slot: Slot; platform: PlatformKey | null };
+type View = "month" | "week" | "year";
+/** Statuses a post can be dragged to another day from: planned ones, and scheduled ones (people who schedule). */
+const PLANNED = ["draft", "changes_requested", "in_review", "approved"];
 
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PH_MS = 8 * 3_600_000;
@@ -56,8 +66,10 @@ const fmtUTC = (day: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTime
 const longDay = (day: string) => fmtUTC(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
 /** The chip's color: the platform's own status once it has one, else the post's. */
-const stateOf = (it: Item) => (it.kind === "bot" ? "bot" : it.target?.status === "published" ? "published" : it.target?.status === "failed" ? "failed" : it.post.status);
-const stateLabel = (it: Item) => (it.kind === "bot" ? "Planned by bots" : POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
+const stateOf = (it: Item) =>
+  it.kind === "bot" ? "bot" : it.kind === "slot" ? "slot" : it.target?.status === "published" ? "published" : it.target?.status === "failed" ? "failed" : it.post.status;
+const stateLabel = (it: Item) => (it.kind === "bot" ? "Planned by bots" : it.kind === "slot" ? "Reserved slot" : POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
+const titleOf = (it: Item) => (it.kind === "post" ? it.post.title : it.kind === "bot" ? it.bot.title : it.slot.topic);
 
 function Thumb({ post }: { post: P }) {
   const src = post.media_id ? mediaSrc(post.media_id) : (post.image_url ?? post.video_url);
@@ -78,7 +90,33 @@ function Thumb({ post }: { post: P }) {
 }
 
 /** A calendar item: a link to the post (or the bots page), or plain text for people who can't open the bots page. */
-function ItemLink({ it, canBots, className, title, label, children }: { it: Item; canBots: boolean; className: string; title?: string; label?: string; children: ReactNode }) {
+function ItemLink({
+  it,
+  canBots,
+  className,
+  title,
+  label,
+  children,
+  drag,
+  onSlot,
+}: {
+  it: Item;
+  canBots: boolean;
+  className: string;
+  title?: string;
+  label?: string;
+  children: ReactNode;
+  /** Set when the item can be dragged to another day. */
+  drag?: (e: DragEvent) => void;
+  onSlot?: (s: Slot) => void;
+}) {
+  const dragProps = drag ? { draggable: true, onDragStart: drag } : {};
+  if (it.kind === "slot")
+    return (
+      <button type="button" className={className} title={title} aria-label={label} onClick={() => onSlot?.(it.slot)} {...dragProps}>
+        {children}
+      </button>
+    );
   if (it.kind === "bot" && !canBots)
     return (
       <span className={className} title={title} aria-label={label}>
@@ -86,7 +124,7 @@ function ItemLink({ it, canBots, className, title, label, children }: { it: Item
       </span>
     );
   return (
-    <Link to={it.kind === "post" ? `/posts/${it.post.id}` : "/bots"} state={FROM} className={className} title={title} aria-label={label}>
+    <Link to={it.kind === "post" ? `/posts/${it.post.id}` : "/bots"} state={FROM} className={className} title={title} aria-label={label} {...dragProps}>
       {children}
     </Link>
   );
@@ -95,12 +133,41 @@ function ItemLink({ it, canBots, className, title, label, children }: { it: Item
 export function CalendarPage() {
   const { can } = useAuth();
   const nav = useNavigate();
+  const toast = useToast();
   const today = bizToday();
+  const [params, setParams] = useSearchParams();
   const [view, setView] = useState<View>("month");
   const [month, setMonth] = useState(() => ({ y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 }));
   const [weekStart, setWeekStart] = useState(() => mondayOf(today));
+  const [year, setYear] = useState(() => Number(today.slice(0, 4)));
   const [only, setOnly] = useState<PlatformKey | null>(null);
   const [openDay, setOpenDay] = useState<string | null>(null);
+  const [openSlot, setOpenSlot] = useState<Slot | null>(null);
+  const [panel, setPanel] = useState<null | "dates" | "series">(null);
+  /** A drop on a no-post date, waiting for "schedule anyway". */
+  const [blocked, setBlocked] = useState<{ id: number; day: string; title: string; event: CalEvent } | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [dropDay, setDropDay] = useState<string | null>(null);
+  const [moving, setMoving] = useState(false);
+  /** Bumped after anything changes, so "Coming up" counts again. */
+  const [version, setVersion] = useState(0);
+
+  /** Opens a day in the month view (from the year view, "Coming up" or a ?date= link). */
+  const showDay = (day: string) => {
+    setMonth({ y: Number(day.slice(0, 4)), m: Number(day.slice(5, 7)) - 1 });
+    setWeekStart(mondayOf(day));
+    setView((v) => (v === "year" ? "month" : v));
+    setOpenDay(day);
+  };
+  // ?date=YYYY-MM-DD (from a reminder): open that day once.
+  useEffect(() => {
+    const d = params.get("date");
+    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
+      showDay(d);
+      setParams({}, { replace: true });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [params]);
 
   // Month: six-week grid starting on Monday. Week: the seven days from weekStart.
   const days = useMemo(() => {
@@ -113,7 +180,10 @@ export function CalendarPage() {
   const rangeFrom = phMidnight(days[0]);
   const rangeTo = phMidnight(addDays(days[days.length - 1], 1));
 
-  const { data, error, loading, reload } = useLoad(() => api<{ posts: P[] }>("/posts", { query: { from: rangeFrom, to: rangeTo, status: STATUSES, limit: 500 } }), [rangeFrom, rangeTo]);
+  const { data, error, loading, reload } = useLoad(
+    () => api<{ posts: P[]; hasMore?: boolean }>("/posts", { query: { from: rangeFrom, to: rangeTo, status: STATUSES, limit: 500 } }),
+    [rangeFrom, rangeTo],
+  );
   // Times the bots planned but haven't handed off yet. Optional: the page works without it.
   const bots = useLoad(
     () =>
@@ -123,6 +193,33 @@ export function CalendarPage() {
       }),
     [rangeFrom, rangeTo],
   );
+  // Reserved slots and the calendar's dates (awareness days, holidays, no-post dates) for the days on screen.
+  const slots = useLoad(() => api<{ slots: Slot[] }>("/schedule/slots", { query: { from: rangeFrom, to: rangeTo } }).catch(() => ({ slots: [] as Slot[] })), [rangeFrom, rangeTo]);
+  const events = useLoad(
+    () => api<{ events: CalEvent[] }>("/schedule/events", { query: { from: days[0], to: days[days.length - 1] } }).catch(() => ({ events: [] as CalEvent[] })),
+    [days[0], days[days.length - 1]],
+  );
+  const reloadAll = () => {
+    setVersion((v) => v + 1);
+    void reload();
+    void slots.reload();
+    void events.reload();
+  };
+  const eventsByDay = useMemo(() => {
+    const m = new Map<string, CalEvent[]>();
+    for (const e of events.data?.events ?? []) {
+      // Seasons and month-long awareness show on their first day (and on the 1st of the month on screen), not every day.
+      const long = e.end > addDays(e.start, 7);
+      for (let d = e.start < days[0] ? days[0] : e.start; d <= e.end && d <= days[days.length - 1]; d = addDays(d, 1)) {
+        if (long && e.kind !== "blackout" && d !== e.start && !d.endsWith("-01") && d !== days[0]) continue;
+        m.set(d, [...(m.get(d) ?? []), e]);
+      }
+    }
+    const order = ["blackout", "health", "custom", "holiday", "season", "payday"];
+    for (const list of m.values()) list.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind));
+    return m;
+  }, [events.data, days]);
+  const blackoutDay = (d: string) => (eventsByDay.get(d) ?? []).find((e) => e.kind === "blackout") ?? null;
 
   const byDay = useMemo(() => {
     const m = new Map<string, Item[]>();
@@ -136,14 +233,22 @@ export function CalendarPage() {
       if (!when) continue;
       for (const platform of platformsOf(p)) {
         const target = p.targets?.find((t) => t.platform === platform) ?? null;
-        push({ kind: "post", at: target?.published_at ?? when, post: p, platform, target });
+        // Each platform at its own time when it has one (LinkedIn at 8 AM, Facebook at 1 PM).
+        push({ kind: "post", at: target?.published_at ?? target?.scheduled_at ?? when, post: p, platform, target });
       }
     }
     // Bot batches hand posts to the Facebook Page.
     for (const b of bots.data?.items ?? []) if (b.scheduled_at) push({ kind: "bot", at: b.scheduled_at, bot: b, platform: "facebook" });
-    for (const list of m.values()) list.sort((a, b) => a.at.localeCompare(b.at) || PLATFORM_KEYS.indexOf(a.platform) - PLATFORM_KEYS.indexOf(b.platform));
+    for (const sl of slots.data?.slots ?? []) {
+      const pf = (sl.platforms[0] as PlatformKey | undefined) ?? null;
+      if (only && sl.platforms.length && !sl.platforms.includes(only)) continue;
+      const k = phDayOf(sl.at);
+      m.set(k, [...(m.get(k) ?? []), { kind: "slot", at: sl.at, slot: sl, platform: pf }]);
+    }
+    const pfIndex = (p: PlatformKey | null) => (p ? PLATFORM_KEYS.indexOf(p) : -1);
+    for (const list of m.values()) list.sort((a, b) => a.at.localeCompare(b.at) || pfIndex(a.platform) - pfIndex(b.platform));
     return m;
-  }, [data, bots.data, only]);
+  }, [data, bots.data, slots.data, only]);
 
   // Posts per platform in the month or week being viewed (for the platform cards).
   const pfCounts = useMemo(() => {
@@ -162,14 +267,21 @@ export function CalendarPage() {
   }, [data, view, days, monthPrefix]);
 
   const shift = (n: number) =>
-    view === "week" ? setWeekStart((w) => addDays(w, 7 * n)) : setMonth((m) => ({ y: m.y + Math.floor((m.m + n) / 12), m: (((m.m + n) % 12) + 12) % 12 }));
+    view === "year"
+      ? setYear((y) => y + n)
+      : view === "week"
+        ? setWeekStart((w) => addDays(w, 7 * n))
+        : setMonth((m) => ({ y: m.y + Math.floor((m.m + n) / 12), m: (((m.m + n) % 12) + 12) % 12 }));
   const goToday = () => {
     setMonth({ y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 });
     setWeekStart(mondayOf(today));
+    setYear(Number(today.slice(0, 4)));
   };
   const switchView = (v: View) => {
     // Keep the same stretch of time in view when switching.
-    if (v === "week") setWeekStart(mondayOf(monthPrefix === today.slice(0, 7) ? today : `${monthPrefix}-01`));
+    if (v === "year") setYear(view === "week" ? Number(addDays(weekStart, 3).slice(0, 4)) : month.y);
+    else if (view === "year") setMonth((m) => ({ y: year, m: year === Number(today.slice(0, 4)) ? Number(today.slice(5, 7)) - 1 : m.m }));
+    else if (v === "week") setWeekStart(mondayOf(monthPrefix === today.slice(0, 7) ? today : `${monthPrefix}-01`));
     else {
       // The week's Thursday decides the month (and its year, so the week of 29 Dec 2025 opens January 2026).
       const mid = addDays(weekStart, 3);
@@ -180,37 +292,148 @@ export function CalendarPage() {
   const canPlan = (day: string) => can("posts.edit") && day >= today;
   const plan = (day: string) => nav(`/posts/new?date=${day}`, { state: FROM });
   const rangeLabel =
-    view === "month"
+    view === "year"
+      ? String(year)
+      : view === "month"
       ? new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", month: "long", year: "numeric" }).format(new Date(Date.UTC(month.y, month.m, 1)))
       : `${fmtUTC(days[0], { day: "numeric", month: "short" })} – ${fmtUTC(days[6], { day: "numeric", month: "short", year: "numeric" })}`;
   const firstLoad = loading && !data;
 
-  const itemKey = (it: Item) => (it.kind === "post" ? `p${it.post.id}-${it.platform}` : `b${it.bot.id}`);
+  const itemKey = (it: Item) => (it.kind === "post" ? `p${it.post.id}-${it.platform}` : it.kind === "slot" ? `s${it.slot.id}` : `b${it.bot.id}`);
   const itemTitle = (it: Item) =>
-    it.kind === "post" ? `${it.post.title} · ${PLATFORM[it.platform].label} · ${stateLabel(it)}` : `${it.bot.title} · Planned by bots${it.bot.batch_name ? ` (${it.bot.batch_name})` : ""}`;
+    it.kind === "post"
+      ? `${it.post.title} · ${PLATFORM[it.platform].label} · ${stateLabel(it)}`
+      : it.kind === "slot"
+        ? `${it.slot.topic} · Reserved slot${it.slot.series_name ? ` (${it.slot.series_name})` : ""}: open it to write the post`
+        : `${it.bot.title} · Planned by bots${it.bot.batch_name ? ` (${it.bot.batch_name})` : ""}`;
+
+  // ---- Drag a post or a slot to another day (keeps its time of day).
+  const canDrag = (it: Item) =>
+    it.kind === "slot"
+      ? can("posts.edit")
+      : it.kind === "post" && ((PLANNED.includes(it.post.status) && can("posts.edit")) || (it.post.status === "scheduled" && can("posts.schedule")));
+  const dragOf = (it: Item) =>
+    canDrag(it)
+      ? (e: DragEvent) => {
+          e.dataTransfer.effectAllowed = "move";
+          e.dataTransfer.setData("text/plain", JSON.stringify(it.kind === "slot" ? { slot: it.slot.id, at: it.slot.at } : { post: (it as { post: P }).post.id }));
+          setDragging(true);
+        }
+      : undefined;
+  const warnAfterMove = (title: string, check?: ScheduleCheck) => {
+    if (check?.warnings.length) toast.err(`Moved "${title}", but check this`, check.warnings.join(" "));
+    else toast.ok(`Moved "${title}"`);
+  };
+  async function movePost(id: number, day: string, override = false) {
+    if (moving) return;
+    const p = data?.posts.find((x) => x.id === id);
+    setMoving(true);
+    try {
+      const r = await api<{ check?: ScheduleCheck }>(`/posts/${id}/move`, { body: { day, override } });
+      warnAfterMove(p?.title ?? "the post", r.check);
+      setBlocked(null);
+      reloadAll();
+    } catch (e) {
+      const ev = blackoutOf(e);
+      if (ev) setBlocked({ id, day, title: p?.title ?? "This post", event: ev });
+      else toast.err("Couldn't move it", (e as Error).message);
+    } finally {
+      setMoving(false);
+    }
+  }
+  async function onDrop(e: DragEvent, day: string) {
+    e.preventDefault();
+    setDragging(false);
+    setDropDay(null);
+    let what: { post?: number; slot?: number; at?: string };
+    try {
+      what = JSON.parse(e.dataTransfer.getData("text/plain"));
+    } catch {
+      return;
+    }
+    if (what.post) {
+      const p = data?.posts.find((x) => x.id === what.post);
+      if (p && phDayOf((p.scheduled_at ?? p.published_at)!) === day) return;
+      await movePost(what.post, day);
+    } else if (what.slot && what.at) {
+      if (phDayOf(what.at) === day) return;
+      const at = new Date(`${day}T${new Date(new Date(what.at).getTime() + PH_MS).toISOString().slice(11, 16)}:00+08:00`).toISOString();
+      try {
+        await api(`/schedule/slots/${what.slot}`, { method: "PATCH", body: { at } });
+        toast.ok("Slot moved");
+        reloadAll();
+      } catch (err) {
+        toast.err("Couldn't move it", (err as Error).message);
+      }
+    }
+  }
+  const dropProps = (day: string) =>
+    dragging && day >= today
+      ? {
+          onDragOver: (e: DragEvent) => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "move";
+            if (dropDay !== day) setDropDay(day);
+          },
+          onDragLeave: () => setDropDay((d) => (d === day ? null : d)),
+          onDrop: (e: DragEvent) => void onDrop(e, day),
+        }
+      : {};
+  useEffect(() => {
+    const end = () => {
+      setDragging(false);
+      setDropDay(null);
+    };
+    window.addEventListener("dragend", end);
+    return () => window.removeEventListener("dragend", end);
+  }, []);
+  const dayEvents = (k: string, max: number) => {
+    const evs = eventsByDay.get(k) ?? [];
+    if (!evs.length) return null;
+    return (
+      <span className="cal-evs">
+        {evs.slice(0, max).map((ev) => (
+          <EventTag key={ev.key} ev={ev} compact />
+        ))}
+        {evs.length > max && <span className="cal-ev-more">+{evs.length - max}</span>}
+      </span>
+    );
+  };
   // Bot-planned times open the bots page only for people allowed there; others see a plain (non-link) item.
   const canBots = can("content.generate");
 
 
   /** Month cell chip: time and platform, colored by status. */
   const chip = (it: Item) => (
-    <ItemLink canBots={canBots} key={itemKey(it)} it={it} className={`pcal-chip s-${stateOf(it)}`} title={itemTitle(it)} label={`${timeOf(it.at)}, ${itemTitle(it)}`}>
-      <Icon name={it.kind === "bot" ? "spark" : "doc"} size={13} />
-      <b>{timeOf(it.at)}</b>
-      <PlatformIcon p={it.platform} size={15} />
+    <ItemLink
+      canBots={canBots}
+      key={itemKey(it)}
+      it={it}
+      className={`pcal-chip s-${stateOf(it)} ${canDrag(it) ? "can-drag" : ""}`}
+      title={itemTitle(it)}
+      label={`${timeOf(it.at)}, ${itemTitle(it)}`}
+      drag={dragOf(it)}
+      onSlot={setOpenSlot}
+    >
+      <Icon name={it.kind === "bot" ? "spark" : it.kind === "slot" ? "clock" : "doc"} size={13} />
+      <b>{it.kind === "slot" ? it.slot.topic : timeOf(it.at)}</b>
+      {it.platform && <PlatformIcon p={it.platform} size={15} />}
     </ItemLink>
   );
   /** Full row (day details, phone agenda). */
   const row = (it: Item) => (
-    <ItemLink canBots={canBots} it={it} className={`pcal-row s-${stateOf(it)}`}>
-      <PlatformIcon p={it.platform} size={22} />
+    <ItemLink canBots={canBots} it={it} className={`pcal-row s-${stateOf(it)}`} onSlot={setOpenSlot}>
+      {it.platform ? <PlatformIcon p={it.platform} size={22} /> : <Icon name="clock" size={20} />}
       <span className="grow">
         <b>
-          {timeOf(it.at)} · {it.kind === "post" ? it.post.title : it.bot.title}
+          {timeOf(it.at)} · {titleOf(it)}
         </b>
         <small>
-          {PLATFORM[it.platform].label} · {stateLabel(it)}
+          {it.platform ? `${PLATFORM[it.platform].label} · ` : ""}
+          {stateLabel(it)}
           {it.kind === "bot" && `${it.bot.batch_name ? ` · ${it.bot.batch_name}` : ""}: not handed off yet`}
+          {it.kind === "slot" && `${it.slot.series_name ? ` · ${it.slot.series_name}` : ""}: open it to write the post`}
+          {it.kind === "post" && it.post.deadline_missed_at && PLANNED.includes(it.post.status) ? " · not approved in time" : ""}
         </small>
       </span>
     </ItemLink>
@@ -254,7 +477,8 @@ export function CalendarPage() {
         sub={`Planned, scheduled and published posts on every platform, in ${BUSINESS_TZ_LABEL}. Open a day to see everything on it.`}
         actions={
           <>
-            <ExportMenu build={buildExport} pngTarget={pngTarget} disabled={loading} />
+            <PauseControl />
+            <ExportMenu build={buildExport} pngTarget={pngTarget} disabled={loading || view === "year"} />
             {can("posts.edit") && (
               <LinkButton to="/posts/new" variant="primary" icon="plus">
                 New post
@@ -265,6 +489,11 @@ export function CalendarPage() {
       />
       {error && <LoadError error={error} retry={reload} />}
       {bots.error && <p className="note mt0">Bot-planned times couldn't be loaded ({bots.error}).</p>}
+      {data?.hasMore && (
+        <Alert tone="warn" title="Only the first 500 posts are shown">
+          There are more in this {view === "week" ? "week" : "month"}. Filter by platform, or use the week view, to see the rest.
+        </Alert>
+      )}
 
       {/* Platforms: one card per network in its own colours; click to show only that platform. */}
       <div className="pcal-pfs" role="group" aria-label="Show platform">
@@ -302,6 +531,9 @@ export function CalendarPage() {
             <button type="button" aria-pressed={view === "week"} onClick={() => switchView("week")}>
               Week
             </button>
+            <button type="button" aria-pressed={view === "year"} onClick={() => switchView("year")}>
+              Year
+            </button>
           </div>
           <div className="pcal-range">
             <button type="button" className="btn btn-icon" aria-label={`Previous ${view}`} onClick={() => shift(-1)}>
@@ -314,6 +546,12 @@ export function CalendarPage() {
           </div>
           <Button size="sm" variant="secondary" onClick={goToday}>
             Today
+          </Button>
+          <Button size="sm" variant="soft" icon="flag" onClick={() => setPanel("dates")}>
+            Dates
+          </Button>
+          <Button size="sm" variant="soft" icon="refresh" onClick={() => setPanel("series")}>
+            Series
           </Button>
           {loading && (
             <span className="note mt0" role="status">
@@ -332,10 +570,20 @@ export function CalendarPage() {
             <i aria-hidden="true" />
             Planned by bots
           </li>
+          <li className="k-slot">
+            <i aria-hidden="true" />
+            Reserved slot
+          </li>
+          <li className="k-blackout">
+            <i aria-hidden="true" />
+            No-post date
+          </li>
         </ul>
       </div>
 
-      {view === "month" ? (
+      {view === "year" ? (
+        <YearView year={year} onOpenDay={showDay} />
+      ) : view === "month" ? (
         <div ref={gridRef} className={`pcal-grid ${loading ? "is-loading" : ""}`} aria-busy={loading || undefined}>
           {DOW.map((d) => (
             <div key={d} className="pcal-dow" aria-hidden="true">
@@ -346,7 +594,11 @@ export function CalendarPage() {
             const items = byDay.get(k) ?? [];
             const out = !k.startsWith(monthPrefix);
             return (
-              <div key={k} className={`pcal-day ${out ? "out" : ""} ${k === today ? "today" : ""}`}>
+              <div
+                key={k}
+                className={`pcal-day ${out ? "out" : ""} ${k === today ? "today" : ""} ${blackoutDay(k) ? "blackout" : ""} ${dropDay === k ? "drop-here" : ""}`}
+                {...dropProps(k)}
+              >
                 <button
                   type="button"
                   className="pcal-dnum"
@@ -355,6 +607,7 @@ export function CalendarPage() {
                 >
                   {Number(k.slice(8, 10))}
                 </button>
+                {dayEvents(k, 2)}
                 {!firstLoad && items.slice(0, MONTH_CHIPS).map(chip)}
                 {items.length > MONTH_CHIPS && (
                   <button type="button" className="pcal-more" onClick={() => setOpenDay(k)}>
@@ -370,21 +623,37 @@ export function CalendarPage() {
           {days.map((k) => {
             const items = byDay.get(k) ?? [];
             return (
-              <section key={k} className={`pcal-wcol ${k === today ? "today" : ""}`} aria-label={longDay(k)}>
+              <section
+                key={k}
+                className={`pcal-wcol ${k === today ? "today" : ""} ${blackoutDay(k) ? "blackout" : ""} ${dropDay === k ? "drop-here" : ""}`}
+                aria-label={longDay(k)}
+                {...dropProps(k)}
+              >
                 <button type="button" className="pcal-whead" onClick={() => setOpenDay(k)}>
                   {fmtUTC(k, { weekday: "short" })} <b>{Number(k.slice(8, 10))}</b>
                 </button>
+                {dayEvents(k, 3)}
                 {!firstLoad &&
                   items.map((it) => (
-                    <ItemLink canBots={canBots} key={itemKey(it)} it={it} className={`pcal-card s-${stateOf(it)}`} title={itemTitle(it)}>
+                    <ItemLink
+                      canBots={canBots}
+                      key={itemKey(it)}
+                      it={it}
+                      className={`pcal-card s-${stateOf(it)} ${canDrag(it) ? "can-drag" : ""}`}
+                      title={itemTitle(it)}
+                      drag={dragOf(it)}
+                      onSlot={setOpenSlot}
+                    >
                       <span className="pcal-card-top">
-                        <Icon name={it.kind === "bot" ? "spark" : "doc"} size={12} />
+                        <Icon name={it.kind === "bot" ? "spark" : it.kind === "slot" ? "clock" : "doc"} size={12} />
                         <b>{timeOf(it.at)}</b>
                       </span>
-                      {it.kind === "post" ? <Thumb post={it.post} /> : <span className="pcal-thumb text">{it.bot.title}</span>}
-                      <span className="pcal-card-pf">
-                        <PlatformIcon p={it.platform} size={16} label={PLATFORM[it.platform].label} />
-                      </span>
+                      {it.kind === "post" ? <Thumb post={it.post} /> : <span className="pcal-thumb text">{titleOf(it)}</span>}
+                      {it.platform && (
+                        <span className="pcal-card-pf">
+                          <PlatformIcon p={it.platform} size={16} label={PLATFORM[it.platform].label} />
+                        </span>
+                      )}
                     </ItemLink>
                   ))}
                 {!firstLoad && !items.length && canPlan(k) && (
@@ -399,6 +668,7 @@ export function CalendarPage() {
       )}
 
       {/* Agenda (small screens) */}
+      {view !== "year" && (
       <div ref={agendaRef} className="pcal-agenda" aria-busy={loading || undefined}>
         {firstLoad ? (
           <p className="muted">Loading…</p>
@@ -434,6 +704,10 @@ export function CalendarPage() {
           <p className="muted">Nothing planned {view === "week" ? "this week" : "this month"}.</p>
         )}
       </div>
+      )}
+      {view !== "year" && <p className="note">Drag a post or a reserved slot to another day to move it; it keeps its time.</p>}
+
+      <UpcomingPanel onOpenDay={showDay} version={version} />
 
       {openDay && (
         <Modal
@@ -452,6 +726,18 @@ export function CalendarPage() {
             </>
           }
         >
+          {!!(eventsByDay.get(openDay) ?? []).length && (
+            <div className="cal-evs big" style={{ marginBottom: 12 }}>
+              {(eventsByDay.get(openDay) ?? []).map((ev) => (
+                <EventTag key={ev.key} ev={ev} />
+              ))}
+            </div>
+          )}
+          {blackoutDay(openDay) && (
+            <Alert tone="warn" title={`No-post date: ${blackoutDay(openDay)!.title}`}>
+              Posts due on this day are held unless someone who approves posts allowed them.
+            </Alert>
+          )}
           {openItems.length ? (
             <ul className="pcal-list">
               {openItems.map((it) => (
@@ -461,7 +747,42 @@ export function CalendarPage() {
           ) : (
             <p className="muted mt0">Nothing planned for this day.</p>
           )}
+          {canPlan(openDay) && (
+            <div className="mt24">
+              <ReserveSlot day={openDay} onDone={reloadAll} />
+            </div>
+          )}
           <p className="note">Times are {BUSINESS_TZ_LABEL}.</p>
+        </Modal>
+      )}
+      {openSlot && <SlotModal slot={openSlot} onClose={() => setOpenSlot(null)} onChanged={reloadAll} />}
+      {panel === "dates" && <DatesModal year={view === "year" ? year : view === "week" ? Number(addDays(weekStart, 3).slice(0, 4)) : month.y} onClose={() => setPanel(null)} onChanged={reloadAll} />}
+      {panel === "series" && <SeriesModal onClose={() => setPanel(null)} onChanged={reloadAll} />}
+      {blocked && (
+        <Modal
+          title="That's a no-post date"
+          onClose={() => setBlocked(null)}
+          actions={
+            <>
+              <Button variant="quiet" onClick={() => setBlocked(null)}>
+                Keep it where it was
+              </Button>
+              {can("posts.approve") && (
+                <Button variant="danger" loading={moving} onClick={() => void movePost(blocked.id, blocked.day, true)}>
+                  Move it anyway
+                </Button>
+              )}
+            </>
+          }
+        >
+          <p className="mt0">
+            {longDay(blocked.day)} is marked <b>{blocked.event.title}</b>: nothing should be published that day.
+          </p>
+          <p className="muted">
+            {can("posts.approve")
+              ? `Move "${blocked.title}" anyway only if it really has to go out then. It's recorded in the audit log.`
+              : "Only someone who can approve posts can schedule a post on a no-post date."}
+          </p>
         </Modal>
       )}
     </>

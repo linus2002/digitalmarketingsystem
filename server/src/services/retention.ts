@@ -29,13 +29,19 @@ export async function anonymizeLead(leadId: number, reason: string, userId: numb
 }
 
 // Shared by the run and its preview, so the confirmation counts exactly what a run would remove.
+/**
+ * Never agreed, at any point (an agreement later withdrawn still counts as having agreed: that inquiry and its history
+ * are kept until they're anonymised like any other).
+ */
+const NEVER_AGREED = `consent_given=false AND status IN ('awaiting_consent','collecting','closed','opted_out')
+  AND NOT EXISTS (SELECT 1 FROM consent_records cr WHERE cr.lead_id = leads.id AND cr.action = 'granted')`;
 /** People who never agreed (including those who opted out before agreeing): the whole conversation is deleted. */
-const UNCONSENTED_SQL = `consent_given=false AND status IN ('awaiting_consent','collecting','closed','opted_out')
+const UNCONSENTED_SQL = `${NEVER_AGREED}
   AND last_activity_at < now() - ($1 || ' days')::interval`;
 /** Everyone else, after a period without activity, whatever the status (open ones included). */
 const STALE_SQL = `anonymized_at IS NULL
   AND status IN ('awaiting_consent','collecting','new','in_progress','waiting_customer','closed','opted_out')
-  AND NOT (consent_given=false AND status IN ('awaiting_consent','collecting','closed','opted_out'))
+  AND NOT (${NEVER_AGREED})
   AND last_activity_at < now() - ($1 || ' days')::interval`;
 
 /** How many inquiries a retention run with these settings would delete and anonymise right now (changes nothing). */
@@ -72,6 +78,8 @@ export async function runRetention() {
     // Comments hold names and personal text too: kept as long as inquiries are.
     summary.commentsDeleted = (await q("DELETE FROM social_comments WHERE commented_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.leadDays)])).length;
     summary.auditDeleted =(await q("DELETE FROM audit_logs WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.auditDays)])).length;
+    // Known sign-in addresses (hashes) are only kept for 90 days after their last use.
+    await q("DELETE FROM login_known WHERE last_seen < now() - interval '90 days'");
     summary.aiLogsDeleted = (await q("DELETE FROM ai_generations WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.aiLogDays)])).length;
     summary.botActivityDeleted = (await q("DELETE FROM bot_activity WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.aiLogDays)])).length;
   } catch (err) {

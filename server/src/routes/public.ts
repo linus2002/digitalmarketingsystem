@@ -4,7 +4,7 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { encrypt, hmac } from "../lib/crypto.js";
 import { one, q, tx } from "../lib/db.js";
-import { conflict, parse } from "../lib/http.js";
+import { badRequest, conflict, parse } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 import { fillTemplate, getConsent } from "../lib/settings.js";
 import { addActivity, autoAssign, leadRef, reclassifyLead } from "../services/leads.js";
@@ -30,9 +30,9 @@ publicRouter.post("/inquiries", formLimiter, async (req, res) => {
         medicine_name: z.string().trim().min(1, "Tell us the medicine").max(120),
         destination_country: z.string().trim().min(1, "Tell us the country").max(80),
         message: z.string().trim().max(2000).optional(),
-        consent: z.literal(true, { errorMap: () => ({ message: "Please tick the box to agree, so we can reply" }) }),
+        consent: z.literal(true, { error: "Please tick the box to agree, so we can reply" }),
         consent_version: z.string().min(1, "Missing consent version").max(40),
-        website: z.string().max(0).optional(), // honeypot: must stay empty
+        website: z.string().max(500).optional(), // honeypot: must stay empty (checked below, with a message people see)
         // The tracked link they arrived from (/r/<code> adds it), so the inquiry counts for that post.
         ref: z.string().regex(/^[A-Za-z0-9]{5,12}$/).optional().or(z.literal("")).catch(undefined),
       })
@@ -43,6 +43,9 @@ publicRouter.post("/inquiries", formLimiter, async (req, res) => {
       }),
     req.body,
   );
+  // The hidden anti-spam field is filled: usually a bot, sometimes a browser's autofill. Either way the person gets a
+  // message they can see and act on (it isn't tied to a field, so the form shows it above the button).
+  if (b.website?.trim()) throw badRequest("Your browser filled in a hidden field, so this couldn't be sent. Turn off autofill for this page, reload it and try again.");
   const consent = await getConsent();
   // The visitor must have agreed to the wording we use now, not an older version cached in their browser.
   if (b.consent_version !== consent.version) throw conflict("The consent wording has been updated. Please reload the page, read it and tick the box again.");

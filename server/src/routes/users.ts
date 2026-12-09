@@ -22,8 +22,12 @@ usersRouter.get("/", requirePerm("users.manage"), async (_req, res) => {
 });
 
 usersRouter.post("/", requirePerm("users.manage"), async (req, res) => {
-  // Every new user is an administrator (single-role setup). The role system stays underneath for later.
-  const b = { ...parse(z.object({ email: z.string().email(), name: z.string().min(1).max(100), password: passwordRule }), req.body), role: "admin" as const };
+  // The role decides what someone can do. Non-administrators are what make the two-person approval and the
+  // pharmaceutical sign-off mean something: an administrator can approve their own posts.
+  const b = parse(
+    z.object({ email: z.string().email(), name: z.string().min(1).max(100), password: passwordRule, role: z.enum(ROLES, { error: "Pick a role for them" }) }),
+    req.body,
+  );
   const user = await one(
     "INSERT INTO users (email, name, role, password_hash) VALUES ($1,$2,$3,$4) RETURNING id, email, name, role, is_active, created_at",
     [b.email.toLowerCase(), b.name, b.role, await bcrypt.hash(b.password, 12)],

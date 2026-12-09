@@ -2,7 +2,7 @@ import { Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
 import { one, q, tx } from "../lib/db.js";
-import { badRequest, conflict, forbidden, HttpError, intParam, notFound, parse } from "../lib/http.js";
+import { badRequest, conflict, forbidden, HttpError, intParam, notFound, parse, patchOf } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { setSetting } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
@@ -31,6 +31,7 @@ import {
   withRun,
   writeCaption,
 } from "../services/bots.js";
+import { listenStatus } from "../services/transcribe.js";
 import { isTimeZone } from "../services/bots.js";
 import { teamOverview } from "../services/teamReview.js";
 import { batchPlatforms, PLATFORM_IDS } from "../services/platforms/index.js";
@@ -83,6 +84,8 @@ botsRouter.get("/overview", view, async (req, res) => {
     // Fix instructions (.env, commands) are for administrators only.
     ai: admin ? ai : { ...ai, problem: ai.ready ? undefined : "The AI isn't running.", fix: ai.ready ? undefined : "Ask your administrator to start the AI." },
     rules,
+    // The Caption Bot's ears (speech to text on this computer). Setup instructions are for administrators only.
+    listen: admin ? listenStatus() : { ready: listenStatus().ready },
     style: { trained: !!style.profile, profile: style.profile, sampleCount: style.samples.length, trainedAt: style.trainedAt },
     batches: batches.map(batchRow),
     running,
@@ -118,11 +121,12 @@ botsRouter.put("/rules", brand, async (req, res) => {
       language: z.enum(["English", "Filipino", "Taglish"]),
       words: z.number().int().min(30).max(400),
       addDisclaimer: z.boolean(),
+      listen: z.boolean().default(true),
     }),
     req.body,
   );
   await setSetting("bots.rules", rules, req.user!.id);
-  await activity("caption", `Team rules updated: ${rules.keywordCount} keywords, ${rules.hashtags ? "with" : "no"} hashtags, ${rules.language}, about ${rules.words} words${rules.addDisclaimer ? "" : ", no automatic disclaimer"}.`, { userId: req.user!.id });
+  await activity("caption", `Team rules updated: ${rules.keywordCount} keywords, ${rules.hashtags ? "with" : "no"} hashtags, ${rules.language}, about ${rules.words} words${rules.addDisclaimer ? "" : ", no automatic disclaimer"}${rules.listen ? ", listens to videos" : ", doesn't listen to videos"}.`, { userId: req.user!.id });
   await audit(req, "bots.rules_updated", "settings", "bots.rules", rules);
   res.json({ rules });
 });
@@ -298,7 +302,7 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   await assertNotRunning(item.batch_id);
   if (item.post_id || item.handed_off_at) throw conflict(handedOffMsg);
   const b = parse(
-    itemBody.partial().extend({
+    patchOf(itemBody).extend({
       caption: z.string().max(5000).nullable().optional(),
       keywords: z.array(z.string().max(80)).max(30).optional(),
       hashtags: z.array(z.string().max(60)).max(30).optional(),

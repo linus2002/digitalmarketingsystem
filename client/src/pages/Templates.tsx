@@ -100,6 +100,7 @@ export function TemplatesPage() {
       )}
       <div className="spread" style={{ flexWrap: "wrap", gap: 12 }}>
         <Tabs
+          filter="Templates"
           value={tab}
           onChange={setTab}
           tabs={[

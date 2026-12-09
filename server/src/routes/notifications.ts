@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { one, q } from "../lib/db.js";
-import { badRequest, intParam, notFound, parse } from "../lib/http.js";
+import { badRequest, intParam, notFound, parse, patchOf } from "../lib/http.js";
 import { pruneNotifications } from "../services/notifications.js";
 
 // Every signed-in user has their own notifications and notes; nobody can see anyone else's.
@@ -69,7 +69,7 @@ notesRouter.post("/", async (req, res) => {
 
 notesRouter.patch("/:id", async (req, res) => {
   const id = intParam(req.params.id);
-  const b = parse(noteBody.partial().extend({ done: z.boolean().optional() }), req.body);
+  const b = parse(patchOf(noteBody).extend({ done: z.boolean().optional() }), req.body);
   const note = await one(
     `UPDATE user_notes SET text=COALESCE($3,text), due_at=CASE WHEN $4 THEN $5::timestamptz ELSE due_at END,
        done=COALESCE($6,done), done_at=CASE WHEN $6 IS NULL THEN done_at WHEN $6 THEN COALESCE(done_at, now()) ELSE NULL END, updated_at=now()

@@ -6,15 +6,17 @@ import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../components/Toast";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fromBizInput, POST_STATUS, toBizInput } from "../lib/format";
-import { Alert, Button, Check, ConfirmModal, Empty, IconButton, LoadError, Modal, PageHead, Seg, SelectField, Skeleton, StatusTag, Steps, Switch, Tabs, Tag, TextArea, TextField } from "../components/ui";
+import { Alert, Button, Check, ConfirmModal, Empty, IconButton, LoadError, Modal, PageHead, Seg, SelectField, Skeleton, StatusTag, Steps, Switch, tabPanel, Tabs, Tag, TextArea, TextField } from "../components/ui";
 import { BOT_ORDER, BOTS, BotFace, FLOW, type BotName, type BotView } from "../components/BotArt";
 import { FlowMap } from "../components/FlowMap";
 import { TeamWatch, useTeamWatch, type TeamData } from "../components/BotWatch";
 import { BoldField } from "../components/TextFormat";
 import { toFacebookText } from "../lib/fbText";
+import { VideoTranscript } from "../components/VideoTranscript";
 import { BotOffice } from "../components/OfficeScene";
 import { LeaveGuard } from "../components/LeaveGuard";
 import { docxText } from "../lib/docxText";
+import { pdfText } from "../lib/pdfText";
 import { PLATFORM, PLATFORM_KEYS, PlatformIcon, useConnectedPlatforms, type PlatformKey } from "../components/Platforms";
 import "../styles/bots.css";
 
@@ -26,6 +28,7 @@ interface Rules {
   language: "English" | "Filipino" | "Taglish";
   words: number;
   addDisclaimer: boolean;
+  listen: boolean;
 }
 interface Run {
   step: "caption" | "edit" | "schedule" | "check" | "handoff";
@@ -49,6 +52,7 @@ interface BatchRow {
 interface Overview {
   ai: { ready: boolean; label: string; problem?: string; fix?: string };
   rules: Rules;
+  listen: { ready: boolean; problem?: string; fix?: string };
   style: { trained: boolean; profile: string; sampleCount: number; trainedAt: string | null };
   batches: BatchRow[];
   running: ({ batchId: number } & Run)[];
@@ -260,9 +264,25 @@ export function BotsPage() {
       /* private mode */
     }
   };
-  // On a phone the office is too small to read, so it starts folded away; the bot chips stay.
-  const [officePref, setOfficePref] = useState<boolean | null>(null);
-  const showOffice = officePref ?? !narrow;
+  // The office starts folded away so the batches are on screen first (the bot chips stay); "Show office" is
+  // remembered on this computer.
+  const [officePref, setOfficePrefState] = useState<boolean | null>(() => {
+    try {
+      const v = localStorage.getItem("bots.office");
+      return v === "show" ? true : v === "hide" ? false : null;
+    } catch {
+      return null;
+    }
+  });
+  const setOfficePref = (v: boolean) => {
+    setOfficePrefState(v);
+    try {
+      localStorage.setItem("bots.office", v ? "show" : "hide");
+    } catch {
+      /* private mode */
+    }
+  };
+  const showOffice = officePref ?? false;
   const [newOpen, setNewOpen] = useState(false);
   const editable = can("posts.edit");
   const canBrand = can("settings.brand");
@@ -366,6 +386,7 @@ export function BotsPage() {
       <section className="board office-board">
         <div className="spread office-head">
           <Tabs
+            idBase="bots-view"
             value={view}
             onChange={setView}
             tabs={[
@@ -383,6 +404,7 @@ export function BotsPage() {
             {view === "office" && showOffice && <Switch label="Motion" checked={motion} onChange={toggleMotion} />}
           </div>
         </div>
+        <div {...tabPanel("bots-view", view)}>
         {view === "office" ? (
           <>
             {showOffice && <BotOffice views={views} selected={bot} onSelect={pickBot} motion={motion} />}
@@ -401,6 +423,7 @@ export function BotsPage() {
         ) : (
           <FlowView stage={stage} onPick={pickBot} />
         )}
+        </div>
       </section>
 
       <div className="grid g-side mt24">
@@ -1152,7 +1175,11 @@ function EditItemModal({ item, aiReady, onClose, onSaved }: { item: Item; aiRead
     setBusy("rewrite");
     try {
       // Save the notes first so the bot writes from the latest version.
-      await api(`/bots/items/${item.id}`, { method: "PATCH", body: { title: f.title, brief: f.brief } });
+      // A video just uploaded here is saved too, so the bot can listen to it.
+      await api(`/bots/items/${item.id}`, {
+        method: "PATCH",
+        body: { title: f.title, brief: f.brief, ...(f.media ? { media_id: f.media.id, media_type: f.media.kind, media_url: null } : {}) },
+      });
       const r = await api<{ item: Item }>(`/bots/items/${item.id}/caption`, { body: {} });
       setF((x) => ({ ...x, caption: r.item.caption ?? "", keywords: r.item.keywords.join(", "), hashtags: r.item.hashtags.join(" "), title: x.title || r.item.title }));
       toast.ok("New caption written");
@@ -1183,6 +1210,7 @@ function EditItemModal({ item, aiReady, onClose, onSaved }: { item: Item; aiRead
         <TextField label="Working title" optional value={f.title} onChange={set("title")} />
         <TextArea label="What it's about" value={f.brief} onChange={set("brief")} rows={3} error={briefErr} />
         <MediaUpload value={f.media} onChange={(m) => setF((x) => ({ ...x, media: m }))} label="Uploaded image or video" />
+        {f.media?.kind === "video" && <VideoTranscript key={f.media.id} mediaId={f.media.id} />}
         {!f.media && (
         <div className="grid g2">
           <SelectField
@@ -1203,10 +1231,14 @@ function EditItemModal({ item, aiReady, onClose, onSaved }: { item: Item; aiRead
         )}
         <div className="spread">
           <p className="label mb0">Caption</p>
-          <Button size="sm" variant="soft" icon="spark" loading={busy === "rewrite"} disabled={!!busy || !f.brief.trim() || !!briefErr || !aiReady} onClick={rewrite} title={aiReady ? undefined : "The AI isn't running"}>
+          <Button size="sm" variant="soft" icon="spark" loading={busy === "rewrite"} disabled={!!busy || (!f.brief.trim() && f.media?.kind !== "video") || !!briefErr || !aiReady} onClick={rewrite} title={aiReady ? undefined : "The AI isn't running"}>
             Rewrite with the Caption Bot
           </Button>
         </div>
+        {/* Why Rewrite can't be pressed, in visible text (a disabled button's tooltip can't be reached by keyboard or touch). */}
+        {!busy && (!aiReady || (!f.brief.trim() && f.media?.kind !== "video")) && (
+          <p className="note mt0 mb0">{!aiReady ? "Rewrite is off: the AI isn't running." : "To rewrite, first say what the post is about (or add a video)."}</p>
+        )}
         <BoldField value={f.caption} onChange={(v) => setF((x) => ({ ...x, caption: v }))}>
           <TextArea label="Caption" value={f.caption} onChange={set("caption")} rows={7} />
         </BoldField>
@@ -1426,6 +1458,14 @@ function CaptionPanel({ o, canEdit, admin, onChange, onDirty }: { o: Overview; c
           <Switch label="Add hashtags" checked={r.hashtags} onChange={(v) => setR({ ...r, hashtags: v })} />
           <Switch label="Add the brand disclaimer" checked={r.addDisclaimer} onChange={(v) => setR({ ...r, addDisclaimer: v })} />
           {!r.addDisclaimer && <p className="note mt0">With this off, the Checker Bot holds back any post whose caption doesn't include the brand disclaimer.</p>}
+          <Switch label="Listen to videos" checked={r.listen !== false} onChange={(v) => setR({ ...r, listen: v })} />
+          <p className="note mt0">
+            {r.listen === false
+              ? "Captions for videos are written from your notes only."
+              : o.listen.ready
+                ? "The Caption Bot transcribes what's said in each uploaded video (on this computer, nothing is sent out) and writes from that and your notes."
+                : `Not set up yet${o.listen.problem ? `: ${o.listen.problem}` : ""}${o.listen.fix ? ` ${o.listen.fix}` : " Ask your administrator."}`}
+          </p>
           <Button variant="primary" loading={busy} disabled={!dirty} onClick={save}>
             Save team rules
           </Button>
@@ -1444,6 +1484,8 @@ function CaptionPanel({ o, canEdit, admin, onChange, onDirty }: { o: Overview; c
             <dd>{o.rules.hashtags ? "Yes" : "No"}</dd>
             <dt>Brand disclaimer</dt>
             <dd>{o.rules.addDisclaimer ? "Added automatically" : "Not added"}</dd>
+            <dt>Listens to videos</dt>
+            <dd>{o.rules.listen === false ? "No" : o.listen.ready ? "Yes" : "Not set up"}</dd>
           </dl>
           <ReadOnlyNote what="the team rules" />
         </>
@@ -1481,7 +1523,7 @@ function StylePanel({ o, canEdit, onChange }: { o: Overview; canEdit: boolean; o
       const read = await Promise.all(
         list.map(async (f) => ({
           name: f.name,
-          text: (/\.docx$/i.test(f.name) ? await docxText(f) : await f.text()).slice(0, STYLE_MAX_SAMPLES * STYLE_MAX_CHARS * 2),
+          text: (/\.docx$/i.test(f.name) ? await docxText(f) : /\.pdf$/i.test(f.name) ? await pdfText(f) : await f.text()).slice(0, STYLE_MAX_SAMPLES * STYLE_MAX_CHARS * 2),
         })),
       );
       setFiles((x) => [...x, ...read]);
@@ -1540,11 +1582,11 @@ function StylePanel({ o, canEdit, onChange }: { o: Overview; canEdit: boolean; o
           />
           <label className="field">
             <span className="lab">
-              Or upload files <em>(Word .docx, .txt, .md, .csv)</em>
+              Or upload files <em>(PDF, Word .docx, .txt, .md, .csv)</em>
             </span>
             <input
               type="file"
-              accept=".docx,.txt,.md,.csv,text/plain,text/markdown,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+              accept=".pdf,.docx,.txt,.md,.csv,application/pdf,text/plain,text/markdown,text/csv,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
               multiple
               onChange={pick}
               className="file-input"

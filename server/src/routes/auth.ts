@@ -3,6 +3,7 @@ import bcrypt from "bcryptjs";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
 import { one, q } from "../lib/db.js";
+import { hmac } from "../lib/crypto.js";
 import { HttpError, parse } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { authenticate, bumpTokenVersion, readSessionToken, SESSION_COOKIE, sessionCookieOptions, signSession } from "../middleware/auth.js";
@@ -16,7 +17,8 @@ const tooMany = { error: "Too many sign-in attempts. Wait 15 minutes and try aga
 // between several app processes). Behind a reverse proxy set TRUST_PROXY=true, or every visitor shares the proxy's IP.
 const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: tooMany });
 
-// Per account (email), so one address can't be guessed at from many IPs.
+// Per account and address: someone guessing at an account only slows themselves down, never the account's owner
+// signing in from their own computer.
 const accountLimiter = rateLimit({
   windowMs: 15 * 60_000,
   limit: 10,
@@ -25,17 +27,55 @@ const accountLimiter = rateLimit({
   message: tooMany,
   keyGenerator: (req) => {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 200) : "";
-    return `acct:${email || "-"}`;
+    return `acct:${email || "-"}|${req.ip ?? "-"}`;
   },
   // Successful sign-ins don't use up the account's allowance.
   skipSuccessfulRequests: true,
 });
 
+// A ceiling across all addresses, so one account can't be guessed at from many places at once. Addresses the person
+// has signed in from before (login_known, last 90 days) don't count and aren't stopped by it, so guessing from
+// elsewhere can't lock the owner out of the computer they always use.
+const accountCeiling = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 100,
+  standardHeaders: false,
+  legacyHeaders: false,
+  message: tooMany,
+  keyGenerator: (req) => `ceil:${typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 200) : "-"}`,
+  skipSuccessfulRequests: true,
+  skip: async (req) => {
+    const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 200) : "";
+    if (!email || !req.ip) return false;
+    const known = await one(
+      "SELECT 1 FROM login_known k JOIN users u ON u.id = k.user_id WHERE u.email=$1 AND k.ip_hash=$2 AND k.last_seen > now() - interval '90 days'",
+      [email, hmac(req.ip)],
+    ).catch(() => null);
+    return !!known;
+  },
+});
+
+/**
+ * Wrong passwords lock an account for 15 minutes, but only from the address they came from: anyone who knows an
+ * email address could otherwise lock its owner (an administrator, say) out on purpose. In this process's memory.
+ */
+const lockouts = new Map<string, { fails: number; until: number }>();
+const lockKey = (userId: number, ip: string | undefined) => `${userId}|${ip ?? "-"}`;
+const lockedHere = (key: string) => (lockouts.get(key)?.until ?? 0) > Date.now();
+function failedHere(key: string) {
+  const now = Date.now();
+  const cur = lockouts.get(key);
+  const fails = (cur && cur.until <= now && cur.until > 0 ? 0 : (cur?.fails ?? 0)) + 1;
+  lockouts.set(key, fails >= MAX_FAILS ? { fails: 0, until: now + LOCK_MINUTES * 60_000 } : { fails, until: 0 });
+  // Keep the map small: forget entries whose lock ended long ago.
+  if (lockouts.size > 5000) for (const [k, v] of lockouts) if (v.until && v.until < now - 3_600_000) lockouts.delete(k);
+}
+
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password-0", 12);
 const MAX_FAILS = 5;
 const LOCK_MINUTES = 15;
 
-authRouter.post("/login", loginLimiter, accountLimiter, async (req, res) => {
+authRouter.post("/login", loginLimiter, accountLimiter, accountCeiling, async (req, res) => {
   const body = parse(z.object({ email: z.string().email(), password: z.string().min(1).max(200) }), req.body);
   const user = await one("SELECT * FROM users WHERE email=$1", [body.email.toLowerCase()]);
   // One answer for unknown email, wrong password and turned-off account, so the form can't be used to find accounts.
@@ -45,18 +85,12 @@ authRouter.post("/login", loginLimiter, accountLimiter, async (req, res) => {
     throw generic;
   }
   const ok = await bcrypt.compare(body.password, user.password_hash);
-  const locked = !!user.locked_until && new Date(user.locked_until) > new Date();
+  const key = lockKey(user.id, req.ip);
+  const locked = lockedHere(key);
   if (!ok) {
-    if (user.is_active && !locked) {
-      // Atomic: two parallel wrong guesses can't both read the same old count.
-      await q(
-        `UPDATE users SET
-           failed_logins = CASE WHEN failed_logins + 1 >= $2 THEN 0 ELSE failed_logins + 1 END,
-           locked_until  = CASE WHEN failed_logins + 1 >= $2 THEN now() + make_interval(mins => $3) ELSE locked_until END
-         WHERE id=$1 RETURNING failed_logins, locked_until`,
-        [user.id, MAX_FAILS, LOCK_MINUTES],
-      );
-    }
+    if (user.is_active && !locked) failedHere(key);
+    // Counted for the record (shown nowhere as a lock): the lock itself is per address, above.
+    await q("UPDATE users SET failed_logins = failed_logins + 1 WHERE id=$1", [user.id]);
     await audit(req, "auth.login_failed", "user", user.id);
     throw generic;
   }
@@ -65,7 +99,14 @@ authRouter.post("/login", loginLimiter, accountLimiter, async (req, res) => {
     throw generic;
   }
   // Only someone who knows the password learns the account is locked.
-  if (locked) throw new HttpError(429, "Too many wrong passwords on this account. Try again in a few minutes.");
+  if (locked) throw new HttpError(429, "Too many wrong passwords from here. Try again in a few minutes.");
+  lockouts.delete(key);
+  // Remember this address as one they sign in from (only its keyed hash).
+  if (req.ip)
+    await q(
+      `INSERT INTO login_known (user_id, ip_hash) VALUES ($1,$2) ON CONFLICT (user_id, ip_hash) DO UPDATE SET last_seen=now()`,
+      [user.id, hmac(req.ip)],
+    ).catch(() => undefined);
   await q("UPDATE users SET failed_logins=0, locked_until=NULL, last_login_at=now() WHERE id=$1", [user.id]);
   const session = { id: user.id, email: user.email, name: user.name, role: user.role as Role };
   res.cookie(SESSION_COOKIE, signSession(session, Number(user.token_version ?? 0)), sessionCookieOptions());

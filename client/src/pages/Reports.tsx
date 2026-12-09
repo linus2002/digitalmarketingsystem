@@ -4,6 +4,7 @@ import { api, useLoad } from "../lib/api";
 import { bizToday, BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtCompact, fmtNum, SOURCE_LABEL } from "../lib/format";
 import { BarChart } from "../components/Chart";
 import { Alert, Empty, KpiCard, LoadError, PageHead, Skeleton, StatusTag, TextField } from "../components/ui";
+import { ReportsNav } from "../components/ReportsNav";
 import { Icon } from "../components/Icons";
 
 interface Summary {
@@ -56,9 +57,9 @@ export function ReportsPage() {
         sub={`Published posts, reach and engagement by campaign, plus how reliably scheduled posts went out. Dates are ${BUSINESS_TZ_LABEL}; both days are included.`}
         actions={
           <>
-            <Link className="btn btn-primary" style={{ alignSelf: "flex-end" }} to="/reports/digest">
-              <Icon name="spark" />
-              Weekly digest
+            <Link className="btn btn-secondary" style={{ alignSelf: "flex-end" }} to="/reports/digest">
+              <Icon name="doc" />
+              Weekly digests
             </Link>
             <TextField label="From" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} error={rangeErr} />
             <TextField label="To (included)" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
@@ -76,6 +77,7 @@ export function ReportsPage() {
           </>
         }
       />
+      <ReportsNav />
       {error && !rangeErr && <LoadError error={error} retry={reload} />}
       {loading && !data && !rangeErr && <Skeleton rows={4} />}
       {data && (
@@ -116,6 +118,12 @@ export function ReportsPage() {
             </div>
           </div>
           {links.data && <LinkClicks r={links.data} />}
+          {/* The link-click section failed on its own: say so instead of the section just being missing. */}
+          {!links.data && links.error && !rangeErr && (
+            <div className="mt24">
+              <LoadError error={links.error} retry={links.reload} />
+            </div>
+          )}
           <div className="table-wrap mt24">
             {data.campaigns.length ? (
               <div className="table-scroll">

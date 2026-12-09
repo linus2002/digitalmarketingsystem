@@ -1,9 +1,11 @@
 import { useEffect, useRef, useState } from "react";
+import { reopenedNotice } from "../lib/reopened";
 import { api } from "../lib/api";
 import { fmtTime, frameFile, scanVideo, videoSize, type Scan } from "../lib/thumbnailBot";
 import { Icon } from "./Icons";
 import { mediaSrc, uploadMedia } from "./MediaUpload";
 import { Button } from "./ui";
+import { useToast } from "./Toast";
 
 // The Thumbnail Bot's corner of a video upload: the cover it picked, with "Change it" (choose another frame) and
 // "Upload your own". The cover is saved with the video right away and goes with it into every post that uses it.
@@ -27,6 +29,7 @@ export function VideoCover({ videoId, videoName, autoRun, disabled }: { videoId:
   const [scan, setScan] = useState<Scan | null>(null);
   const [choosing, setChoosing] = useState(false);
   const input = useRef<HTMLInputElement>(null);
+  const toast = useToast();
   const abort = useRef<AbortController | null>(null);
   const ran = useRef(false);
   const src = mediaSrc(videoId);
@@ -34,7 +37,8 @@ export function VideoCover({ videoId, videoName, autoRun, disabled }: { videoId:
   useEffect(() => () => abort.current?.abort(), []);
 
   async function save(next: Cover) {
-    const r = await api<{ cover: Cover }>(`/media/${videoId}/cover`, { method: "PUT", body: next });
+    const r = await api<{ cover: Cover; reopened?: number }>(`/media/${videoId}/cover`, { method: "PUT", body: next });
+    reopenedNotice(toast, r.reopened);
     setCover(r.cover);
   }
 
@@ -117,6 +121,10 @@ export function VideoCover({ videoId, videoName, autoRun, disabled }: { videoId:
   // Load the current cover; a freshly uploaded video without one gets the Thumbnail Bot's pick straight away.
   useEffect(() => {
     let live = true;
+    // A scan still running for the previous video must not land its frames on this one.
+    abort.current?.abort();
+    abort.current = null;
+    setBusy(null);
     setCover(null);
     setScan(null);
     setChoosing(false);

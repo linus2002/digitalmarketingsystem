@@ -33,6 +33,8 @@ interface Opened {
 
 function open(src: string, signal?: AbortSignal): Promise<Opened> {
   return new Promise((resolve, reject) => {
+    // Stopped before it started: don't load the video at all.
+    if (signal?.aborted) return reject(new Error("Stopped."));
     const video = document.createElement("video");
     video.muted = true;
     video.playsInline = true;
@@ -69,16 +71,26 @@ function open(src: string, signal?: AbortSignal): Promise<Opened> {
 
 function seek(video: HTMLVideoElement, sec: number): Promise<void> {
   return new Promise((resolve, reject) => {
-    const done = () => {
+    const stop = () => {
       window.clearTimeout(timer);
       video.removeEventListener("seeked", done);
+      video.removeEventListener("error", broke);
+    };
+    const done = () => {
+      stop();
       resolve();
     };
+    // The video can't be decoded at this point: say so straight away instead of waiting out the timeout.
+    const broke = () => {
+      stop();
+      reject(new Error(UNREADABLE));
+    };
     const timer = window.setTimeout(() => {
-      video.removeEventListener("seeked", done);
+      stop();
       reject(new Error("The video stopped responding while looking for a cover. Try again."));
     }, SEEK_TIMEOUT);
     video.addEventListener("seeked", done);
+    video.addEventListener("error", broke);
     video.currentTime = sec;
   });
 }
@@ -141,12 +153,27 @@ export function scoreFrame(c: HTMLCanvasElement): number {
   return score;
 }
 
+/**
+ * The video's length. Some recordings (browser and screen recorders' WebM) report "Infinity" until the end has been
+ * read: jumping far past the end makes the browser find it, then the real length is known.
+ */
+async function realDuration(video: HTMLVideoElement): Promise<number> {
+  if (Number.isFinite(video.duration) && video.duration > 0) return video.duration;
+  try {
+    await seek(video, 1e7);
+  } catch {
+    return 0;
+  }
+  const d = video.duration;
+  return Number.isFinite(d) && d > 0 ? d : 0;
+}
+
 /** Looks at `count` frames spread across the video and scores them. */
 export async function scanVideo(src: string, opts: { count?: number; signal?: AbortSignal; onProgress?: (done: number, total: number) => void } = {}): Promise<Scan> {
   const count = opts.count ?? 12;
   const { video, close } = await open(src, opts.signal);
   try {
-    const duration = Number.isFinite(video.duration) && video.duration > 0 ? video.duration : 0;
+    const duration = await realDuration(video);
     // Skip the very start and end: they are often black, titles or a fade.
     const times =
       duration <= 1

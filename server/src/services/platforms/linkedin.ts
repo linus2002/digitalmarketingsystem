@@ -1,4 +1,4 @@
-import { http, PlatformError, type Connector, type Creds } from "./core.js";
+import { http, n, PlatformError, type Connector, type Creds, type PostStats } from "./core.js";
 
 // LinkedIn Posts API. Sign-in with LinkedIn (OAuth). Posting as a person needs the "Share on LinkedIn" product;
 // posting as a company page needs LinkedIn's approval for the Community Management API.
@@ -61,7 +61,7 @@ export const linkedin: Connector = {
   oauth: {
     authorizeUrl(c, redirectUri, state) {
       const scopes = ["openid", "profile", "w_member_social"];
-      if (c.authorUrn?.startsWith("urn:li:organization:")) scopes.push("w_organization_social");
+      if (c.authorUrn?.startsWith("urn:li:organization:")) scopes.push("w_organization_social", "r_organization_social");
       const u = new URL("https://www.linkedin.com/oauth/v2/authorization");
       u.search = new URLSearchParams({ response_type: "code", client_id: c.clientId, redirect_uri: redirectUri, state, scope: scopes.join(" ") }).toString();
       return u.toString();
@@ -85,7 +85,8 @@ export const linkedin: Connector = {
       };
     },
   },
-  configured: (c) => !!(c.accessToken && author(c)),
+  // An expired sign-in (they last 60 days) isn't "connected": posts can't go out with it.
+  configured: (c) => !!(c.accessToken && author(c)) && !(c.expiresAt && Number(c.expiresAt) < Date.now()),
   async check(ctx) {
     const c = ctx.creds;
     const me = await http<{ name?: string }>("https://api.linkedin.com/v2/userinfo", { headers: { Authorization: headers(c).Authorization }, who: "LinkedIn", errorOf });
@@ -156,5 +157,21 @@ export const linkedin: Connector = {
     const id = r.headers.get("x-restli-id") ?? r.headers.get("x-linkedin-id") ?? "";
     // It's posted either way; without an id there's just no link to it.
     return { id: id || "posted (no id returned)", url: id ? `https://www.linkedin.com/feed/update/${id}` : null, raw: { id } };
+  },
+  async stats(ctx, ids) {
+    const c = ctx.creds;
+    // LinkedIn only shares likes and comments on company page posts (Community Management API), not personal ones.
+    if (!c.authorUrn?.startsWith("urn:li:organization:"))
+      throw new PlatformError("LinkedIn only shares numbers for company page posts, not personal ones.");
+    const out = new Map<string, PostStats>();
+    for (const id of ids) {
+      if (!id.startsWith("urn:li:")) continue;
+      const r = await http<{ likesSummary?: { totalLikes?: number }; commentsSummary?: { aggregatedTotalComments?: number; count?: number } }>(
+        `https://api.linkedin.com/rest/socialActions/${encodeURIComponent(id)}`,
+        { headers: headers(c), who: "LinkedIn", errorOf },
+      );
+      out.set(id, { likes: n(r.data.likesSummary?.totalLikes), comments: n(r.data.commentsSummary?.aggregatedTotalComments ?? r.data.commentsSummary?.count) });
+    }
+    return out;
   },
 };

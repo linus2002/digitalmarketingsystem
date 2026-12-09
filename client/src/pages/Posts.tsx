@@ -5,7 +5,7 @@ import { useAuth } from "../lib/auth";
 import { useToast } from "../components/Toast";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, POST_STATUS } from "../lib/format";
 import { ExportMenu, ImportModal, postsDoc, type ExportablePost } from "../components/ExportImport";
-import { Button, Empty, LinkButton, LoadError, PageHead, SearchInput, Skeleton, StatusTag, Tabs, Tag } from "../components/ui";
+import { Button, Empty, LinkButton, LoadError, Modal, PageHead, SearchInput, Skeleton, StatusTag, tabPanel, Tabs, Tag, TextField } from "../components/ui";
 import { PLATFORM, PlatformIcon, platformsOf, type Target } from "../components/Platforms";
 import "../styles/posts.css";
 
@@ -37,6 +37,8 @@ const VIEWS = {
 } as const;
 type View = keyof typeof VIEWS;
 const VIEW_KEYS = Object.keys(VIEWS) as View[];
+/** Posts with a planned time that aren't scheduled yet. */
+const PLANNED = ["draft", "changes_requested", "in_review", "approved"];
 /** Posts loaded at a time; "Show more" loads the next page. */
 const PAGE = 100;
 
@@ -66,6 +68,8 @@ export function PostsPage() {
   /** ?for=me (from the "waiting for your approval" badge): only posts this person may approve. */
   const forMe = params.get("for") === "me" ? "me" : undefined;
   const q = params.get("q") ?? "";
+  /** ?overdue=1: only posts whose planned time passed without being approved and scheduled. */
+  const overdue = params.get("overdue") === "1" ? "1" : undefined;
   const [search, setSearch] = useState(q);
 
   // Keep the box in sync with back/forward
@@ -104,11 +108,20 @@ export function PostsPage() {
       return n;
     });
 
-  const counts = useLoad(() => api<{ counts: Record<string, number> }>("/posts/counts"), []);
-  const filterKey = `${filter.statuses}|${q}|${forMe ?? ""}`;
+  const counts = useLoad(() => api<{ counts: Record<string, number>; overdue?: number }>("/posts/counts"), []);
+  const filterKey = `${filter.statuses}|${q}|${forMe ?? ""}|${overdue ?? ""}`;
+  const setOverdue = (on: boolean) =>
+    setParams((p) => {
+      const n = new URLSearchParams(p);
+      if (on) {
+        n.set("overdue", "1");
+        n.delete("status");
+      } else n.delete("overdue");
+      return n;
+    });
   const { data, error, loading, reload } = useLoad(
     () =>
-      api<{ posts: PostRow[]; hasMore?: boolean }>("/posts", { query: { status: filter.statuses, q, for: forMe, limit: PAGE } }).then((r) => ({
+      api<{ posts: PostRow[]; hasMore?: boolean }>("/posts", { query: { status: filter.statuses, q, for: forMe, overdue, limit: PAGE } }).then((r) => ({
         key: filterKey,
         posts: r.posts,
         hasMore: !!r.hasMore,
@@ -120,14 +133,14 @@ export function PostsPage() {
   const [moreBusy, setMoreBusy] = useState(false);
   const extra = more && more.base === data ? more : null;
   // Rows from a different tab are never shown while the new tab loads; a new search on the same tab just dims them.
-  const sameTab = data?.key.split("|")[0] === filter.statuses;
+  const sameTab = data?.key.split("|")[0] === filter.statuses && data?.key.split("|")[3] === (overdue ?? "");
   const rows = data && sameTab ? (extra ? [...data.posts, ...extra.posts] : data.posts) : null;
   const hasMore = extra ? extra.hasMore : !!data?.hasMore;
   const showMore = async () => {
     if (!data || !rows) return;
     setMoreBusy(true);
     try {
-      const r = await api<{ posts: PostRow[]; hasMore?: boolean }>("/posts", { query: { status: filter.statuses, q, for: forMe, limit: PAGE, offset: rows.length } });
+      const r = await api<{ posts: PostRow[]; hasMore?: boolean }>("/posts", { query: { status: filter.statuses, q, for: forMe, overdue, limit: PAGE, offset: rows.length } });
       // Skip any post already listed (the order can shift if someone edits a post meanwhile).
       const seen = new Set(rows.map((p) => p.id));
       setMore({ base: data, posts: [...(extra?.posts ?? []), ...r.posts.filter((p) => !seen.has(p.id))], hasMore: !!r.hasMore });
@@ -150,6 +163,47 @@ export function PostsPage() {
     const sub = `${viewLabel} posts${q ? ` matching "${q}"` : ""} · ${r.posts.length} post${r.posts.length === 1 ? "" : "s"} · exported ${fmtBiz(new Date().toISOString())} (${BUSINESS_TZ_LABEL})`;
     return postsDoc(r.posts, "Posts", sub, `posts-${(filter.view ?? "filtered").toLowerCase()}-${bizToday()}`);
   };
+  // ---- Several posts at once: move them by a number of days, or put approved ones in the queue.
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [shiftOpen, setShiftOpen] = useState(false);
+  const [shiftDays, setShiftDays] = useState("7");
+  const [bulkBusy, setBulkBusy] = useState<string | null>(null);
+  useEffect(() => setPicked(new Set()), [filterKey]);
+  const canBulk = can("posts.edit");
+  const pickedRows = (rows ?? []).filter((p) => picked.has(p.id));
+  const toggle = (id: number) =>
+    setPicked((cur) => {
+      const n = new Set(cur);
+      if (n.has(id)) n.delete(id);
+      else n.add(id);
+      return n;
+    });
+  const allPicked = !!rows?.length && rows.every((p) => picked.has(p.id));
+  async function bulk(kind: "shift" | "queue") {
+    setBulkBusy(kind);
+    try {
+      const ids = [...picked];
+      const r =
+        kind === "shift"
+          ? await api<{ moved: number[]; errors: { title: string; error: string }[] }>("/posts/bulk/shift", { body: { ids, days: Number(shiftDays) } })
+          : await api<{ queued: { id: number }[]; errors: { title: string; error: string }[] }>("/posts/bulk/queue", { body: { ids: pickedRows.filter((p) => p.status === "approved").map((p) => p.id) } });
+      const done = "moved" in r ? r.moved.length : r.queued.length;
+      const verb = kind === "shift" ? "moved" : "queued";
+      if (done) toast.ok(`${done} post${done === 1 ? "" : "s"} ${verb}`);
+      if (r.errors.length) toast.err(`${r.errors.length} couldn't be ${verb}`, r.errors.slice(0, 4).map((e) => `"${e.title}": ${e.error}`).join(" "));
+      setPicked(new Set());
+      setShiftOpen(false);
+      void reload();
+      void counts.reload();
+    } catch (e) {
+      toast.err("That didn't work", (e as Error).message);
+    } finally {
+      setBulkBusy(null);
+    }
+  }
+  const shiftN = Number(shiftDays);
+  const shiftOk = Number.isInteger(shiftN) && shiftN !== 0 && Math.abs(shiftN) <= 365;
+
   const customLabel = !filter.view || filter.statuses !== VIEWS[filter.view].statuses ? filter.statuses.split(",").map((s) => POST_STATUS[s]?.label ?? s).join(", ") : null;
 
   return (
@@ -173,7 +227,7 @@ export function PostsPage() {
           </>
         }
       />
-      <Tabs value={(filter.view ?? "") as View} onChange={setView} tabs={VIEW_KEYS.map((v) => ({ value: v, label: VIEWS[v].label, n: n(VIEWS[v].statuses) }))} />
+      <Tabs idBase="posts" value={(filter.view ?? "") as View} onChange={setView} tabs={VIEW_KEYS.map((v) => ({ value: v, label: VIEWS[v].label, n: n(VIEWS[v].statuses) }))} />
       {importOpen && (
         <ImportModal
           onClose={() => setImportOpen(false)}
@@ -183,7 +237,38 @@ export function PostsPage() {
           }}
         />
       )}
-      <div className="table-wrap mt16" ref={tableRef}>
+      {shiftOpen && (
+        <Modal
+          title={`Move ${picked.size} post${picked.size === 1 ? "" : "s"}`}
+          onClose={() => setShiftOpen(false)}
+          actions={
+            <>
+              <Button variant="quiet" onClick={() => setShiftOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant="primary" loading={bulkBusy === "shift"} disabled={!shiftOk} onClick={() => void bulk("shift")}>
+                Move {shiftOk ? `${Math.abs(shiftN)} day${Math.abs(shiftN) === 1 ? "" : "s"} ${shiftN > 0 ? "later" : "earlier"}` : ""}
+              </Button>
+            </>
+          }
+        >
+          <div className="stackv">
+            <TextField
+              label="Days to move them by"
+              value={shiftDays}
+              inputMode="numeric"
+              onChange={(e) => setShiftDays(e.target.value.replace(/[^\d-]/g, ""))}
+              hint="Use a minus sign to move them earlier (-3). Each post keeps its time of day."
+              autoFocus
+            />
+            <p className="note mt0">
+              Planned posts just move. Scheduled ones are rescheduled{can("posts.schedule") ? "" : " (only people who can schedule can move those)"}; ones that would land on a
+              no-post date or in the past are skipped and listed. Published posts don't move.
+            </p>
+          </div>
+        </Modal>
+      )}
+      <div className="table-wrap mt16" ref={tableRef} {...tabPanel("posts", filter.view ?? "all")}>
         <div className="toolbar">
           <SearchInput value={search} onChange={setSearch} placeholder="Search posts" />
           {customLabel && (
@@ -194,11 +279,42 @@ export function PostsPage() {
               </Button>
             </span>
           )}
+          {overdue ? (
+            <span className="row" style={{ gap: 6 }}>
+              <Tag tone="bad">Past their planned time</Tag>
+              <span className="note mt0">Tick them and use Move dates, or open each one to approve it and pick a new time.</span>
+              <Button size="sm" variant="quiet" onClick={() => setOverdue(false)}>
+                Show all
+              </Button>
+            </span>
+          ) : (
+            !!counts.data?.overdue && (
+              <button type="button" className="overdue-link" onClick={() => setOverdue(true)}>
+                {counts.data.overdue} post{counts.data.overdue === 1 ? " is" : "s are"} past {counts.data.overdue === 1 ? "its" : "their"} planned time and won't go out. Show them
+              </button>
+            )
+          )}
           {forMe && (
             <span className="row" style={{ gap: 6 }}>
               <Tag tone="outline">Only posts you can approve</Tag>
               <Button size="sm" variant="quiet" onClick={showAllInTab}>
                 Show everyone's
+              </Button>
+            </span>
+          )}
+          {picked.size > 0 && (
+            <span className="row bulk-bar" style={{ gap: 6 }}>
+              <b className="small">{picked.size} selected</b>
+              <Button size="sm" variant="secondary" icon="cal" onClick={() => setShiftOpen(true)}>
+                Move dates
+              </Button>
+              {can("posts.schedule") && (
+                <Button size="sm" variant="secondary" icon="list" loading={bulkBusy === "queue"} disabled={!pickedRows.some((p) => p.status === "approved")} onClick={() => void bulk("queue")}>
+                  Add approved to queue
+                </Button>
+              )}
+              <Button size="sm" variant="quiet" onClick={() => setPicked(new Set())}>
+                Clear
               </Button>
             </span>
           )}
@@ -219,16 +335,26 @@ export function PostsPage() {
             <table>
               <thead>
                 <tr>
+                  {canBulk && (
+                    <th className="pick">
+                      <input type="checkbox" aria-label="Select all posts shown" checked={allPicked} onChange={() => setPicked(allPicked ? new Set() : new Set(rows.map((p) => p.id)))} />
+                    </th>
+                  )}
                   <th>Post</th>
-                  <th>Campaign</th>
+                  <th className="hide-sm">Campaign</th>
                   <th>Status</th>
                   <th>When ({BUSINESS_TZ_LABEL})</th>
-                  <th>Author</th>
+                  <th className="hide-sm">Author</th>
                 </tr>
               </thead>
               <tbody>
                 {rows.map((p) => (
-                  <tr key={p.id}>
+                  <tr key={p.id} className={picked.has(p.id) ? "picked" : undefined}>
+                    {canBulk && (
+                      <td className="pick">
+                        <input type="checkbox" aria-label={`Select "${p.title}"`} checked={picked.has(p.id)} onChange={() => toggle(p.id)} />
+                      </td>
+                    )}
                     <td>
                       <Link className="name" to={`/posts/${p.id}`} state={linkState}>
                         {p.title}
@@ -240,7 +366,7 @@ export function PostsPage() {
                         ))}
                       </span>
                     </td>
-                    <td>{p.campaign_name ? <Tag tone="outline">{p.campaign_name}</Tag> : <span className="muted">—</span>}</td>
+                    <td className="hide-sm">{p.campaign_name ? <Tag tone="outline">{p.campaign_name}</Tag> : <span className="muted">—</span>}</td>
                     <td>
                       <StatusTag map={POST_STATUS} value={p.status} />
                       {p.status === "failed" && <div className="sub" style={{ color: "var(--bad)", maxWidth: 240 }}>{p.last_error}</div>}
@@ -248,9 +374,13 @@ export function PostsPage() {
                     </td>
                     <td className="nowrap">
                       {p.published_at ? fmtBiz(p.published_at) : p.scheduled_at ? fmtBiz(p.scheduled_at) : <span className="muted">Not scheduled</span>}
+                      {/* Planned for a time that has passed, still not approved and scheduled: it won't go out. */}
+                      {!p.published_at && p.scheduled_at && PLANNED.includes(p.status) && new Date(p.scheduled_at).getTime() < Date.now() && (
+                        <div className="sub" style={{ color: "var(--bad)" }}>Planned time has passed</div>
+                      )}
                       <div className="sub">Edited {ago(p.updated_at)}</div>
                     </td>
-                    <td className="nowrap">
+                    <td className="nowrap hide-sm">
                       {p.created_by_name ?? "—"}
                       {p.ai_generated && <div className="sub">AI draft</div>}
                     </td>

@@ -1,7 +1,8 @@
 import { env } from "../config/env.js";
 import { errMsg, log } from "../lib/logger.js";
 import { getMetaPage, getSetting } from "../lib/settings.js";
-import { syncAnalytics } from "./analyticsSync.js";
+import { exclusiveSync, syncAnalytics } from "./analyticsSync.js";
+import { syncPlatformStats } from "./platformStats.js";
 import { publishDuePosts } from "./publisher.js";
 import { reviewTeamPosts } from "./teamReview.js";
 import { runRetention } from "./retention.js";
@@ -9,6 +10,8 @@ import { warmUp } from "./ai.js";
 import { syncComments } from "./comments.js";
 import { maybeWeeklyDigest } from "./digest.js";
 import { maybeMorningBrief } from "./brief.js";
+import { schedulingTick } from "./schedule.js";
+import { processWebhookInbox } from "../routes/webhooks.js";
 import { isRefreshing, isSummarising, refreshTrends } from "./trends.js";
 import { one, q } from "../lib/db.js";
 
@@ -26,11 +29,17 @@ const later = (fn: () => unknown, ms: number) => {
 
 async function maybeSyncAnalytics() {
   if (!env.ANALYTICS_SYNC_HOURS) return;
+  const due = async (key: string) => {
+    const last = await getSetting<{ at?: string } | null>(key, null);
+    return !last?.at || Date.now() - new Date(last.at).getTime() >= env.ANALYTICS_SYNC_HOURS * 3_600_000;
+  };
   const page = await getMetaPage();
-  if (!page.token) return;
-  const last = await getSetting<{ at?: string } | null>("meta.lastSync", null);
-  if (last?.at && Date.now() - new Date(last.at).getTime() < env.ANALYTICS_SYNC_HOURS * 3_600_000) return;
-  await syncAnalytics();
+  // Never alongside a sync someone started with the button.
+  await exclusiveSync(async () => {
+    if (page.token && (await due("meta.lastSync"))) await syncAnalytics();
+    // Every other platform's post numbers (after Facebook's, which they reuse).
+    if (await due("stats.lastSync")) await syncPlatformStats();
+  });
 }
 
 /**
@@ -84,10 +93,15 @@ export function startJobs() {
   timers.push(setInterval(safe("morning brief", maybeMorningBrief), 5 * 60_000));
   later(safe("morning brief", maybeMorningBrief), 75_000);
   later(safe("publisher", publishDuePosts), 3000);
+  // Recurring series, approval deadlines, expiring posts and reminders before awareness dates.
+  timers.push(setInterval(safe("scheduling", schedulingTick), 5 * 60_000));
+  later(safe("scheduling", schedulingTick), 45_000);
   later(safe("retention", maybeRunRetention), 20_000);
   timers.push(setInterval(safe("comments", maybeSyncComments), 10 * 60_000));
   later(safe("comments", maybeSyncComments), 40_000);
   timers.push(setInterval(safe("stuck replies", releaseStuckReplies), 5 * 60_000));
+  // Messenger and comment deliveries the server didn't finish (it restarted mid-way): handled again.
+  timers.push(setInterval(safe("webhook inbox", processWebhookInbox), 60_000));
   later(safe("stuck replies", releaseStuckReplies), 25_000);
   later(safe("team post checks", reviewTeamPosts), 8000);
   if (env.TRENDS_AUTO_REFRESH_MINUTES) {

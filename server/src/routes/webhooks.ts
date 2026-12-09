@@ -1,7 +1,10 @@
 import { createHash } from "node:crypto";
 import { Router } from "express";
+import rateLimit from "express-rate-limit";
 import { env } from "../config/env.js";
 import { errMsg, log } from "../lib/logger.js";
+import { one, q } from "../lib/db.js";
+import { encrypt, safeDecrypt } from "../lib/crypto.js";
 import { getMetaPage } from "../lib/settings.js";
 import { verifyWebhookSignature } from "../services/meta.js";
 import { handleInbound, type ChatChannel, type InboundEvent } from "../services/bot.js";
@@ -46,26 +49,82 @@ function eventId(ev: MessagingEvent, psid: string): string | null {
   return `pb_${h}`;
 }
 
-metaWebhookRouter.post("/", (req, res) => {
+// Meta sends at most a few hundred deliveries a minute for one Page; anything above that per address is noise.
+const webhookLimiter = rateLimit({ windowMs: 60_000, limit: 600, standardHeaders: false, legacyHeaders: false });
+// Bad signatures are logged once a minute with a count, so junk requests can't flood the log.
+let badSigs = 0;
+let badSigLoggedAt = 0;
+
+metaWebhookRouter.post("/", webhookLimiter, (req, res) => {
   const raw = req.body as Buffer;
   if (!Buffer.isBuffer(raw) || !verifyWebhookSignature(raw, req.header("x-hub-signature-256"))) {
-    log.warn("Rejected webhook with a bad or missing signature");
+    badSigs++;
+    if (Date.now() - badSigLoggedAt > 60_000) {
+      log.warn("Rejected webhook deliveries with a bad or missing signature", { count: badSigs });
+      badSigs = 0;
+      badSigLoggedAt = Date.now();
+    }
     res.sendStatus(401);
     return;
   }
-  // Answer quickly; Meta retries if we take too long.
-  res.sendStatus(200);
+  // Saved first, then answered quickly (Meta retries if we take too long), then handled. If the server stops before it's
+  // handled, the background job picks it up again (processWebhookInbox), so no message is lost.
+  const text = raw.toString("utf8");
+  void (async () => {
+    let inboxId: number | null = null;
+    try {
+      // Encrypted like every other message body: it can hold what a patient wrote.
+      inboxId = (await one<{ id: number }>("INSERT INTO webhook_inbox (body) VALUES ($1) RETURNING id", [encrypt(text)]))?.id ?? null;
+    } catch (err) {
+      log.error("Couldn't save a webhook delivery; handling it straight away", { error: errMsg(err) });
+    }
+    res.sendStatus(200);
+    await handleDelivery(text, inboxId);
+  })();
+});
 
+/** Handles one saved delivery and marks it done (or records why it failed, for the next try). */
+async function handleDelivery(text: string, inboxId: number | null) {
+  try {
+    if (inboxId) await q("UPDATE webhook_inbox SET attempts=attempts+1 WHERE id=$1", [inboxId]);
+    await processWebhook(text);
+    // Handled: the copy isn't needed any more (the message itself is kept, encrypted, with the inquiry).
+    if (inboxId) await q("DELETE FROM webhook_inbox WHERE id=$1", [inboxId]);
+  } catch (err) {
+    log.error("Webhook processing failed", { error: errMsg(err) });
+    if (inboxId) await q("UPDATE webhook_inbox SET error=$2 WHERE id=$1", [inboxId, errMsg(err).slice(0, 500)]).catch(() => undefined);
+  }
+}
+
+/** Background job: deliveries not handled within 2 minutes (the server restarted, or it failed) are tried again, 5 times at most. */
+export async function processWebhookInbox() {
+  // Gave up after 5 tries (or left from before): not kept, so a message never lingers outside its inquiry.
+  const dropped = await q("DELETE FROM webhook_inbox WHERE attempts >= 5 OR processed_at IS NOT NULL OR received_at < now() - interval '1 day' RETURNING id");
+  if (dropped.length) log.warn("Webhook deliveries dropped after failing repeatedly", { count: dropped.length });
+  const rows = await q<{ id: number; body: string }>(
+    "SELECT id, body FROM webhook_inbox WHERE processed_at IS NULL AND attempts < 5 AND received_at < now() - interval '2 minutes' ORDER BY id LIMIT 20",
+  );
+  for (const r of rows) {
+    const text = safeDecrypt(r.body) ?? (r.body.startsWith("{") ? r.body : null);
+    if (text === null) {
+      await q("DELETE FROM webhook_inbox WHERE id=$1", [r.id]);
+      continue;
+    }
+    await handleDelivery(text, r.id);
+  }
+}
+
+async function processWebhook(text: string) {
   let body: { object?: string; entry?: { id?: string; messaging?: MessagingEvent[]; changes?: Change[] }[] };
   try {
-    body = JSON.parse(raw.toString("utf8"));
+    body = JSON.parse(text);
   } catch {
     return;
   }
   // "page": Messenger and Page comments. "instagram": Instagram direct messages and comments (the linked account).
   if (body.object !== "page" && body.object !== "instagram") return;
   const channel: ChatChannel = body.object === "instagram" ? "instagram" : "messenger";
-  void (async () => {
+  await (async () => {
     const page = await getMetaPage();
     if (!page.pageId && !env.MESSENGER_DRY_RUN) {
       log.warn("Ignored webhook: no Facebook Page is connected");
@@ -99,8 +158,8 @@ metaWebhookRouter.post("/", (req, res) => {
     // In order: handleInbound also queues per person, so one person's messages are never handled in parallel.
     events.sort((a, b) => a.timestamp - b.timestamp);
     for (const e of events) await handleInbound(e);
-  })().catch((err) => log.error("Webhook processing failed", { object: body.object, error: errMsg(err) }));
-});
+  })();
+}
 
 interface Change {
   field?: string;

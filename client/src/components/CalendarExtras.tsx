@@ -1,0 +1,717 @@
+import { useMemo, useState } from "react";
+import { useNavigate } from "react-router-dom";
+import { api, useLoad } from "../lib/api";
+import { useAuth } from "../lib/auth";
+import { bizToday, BUSINESS_TZ_LABEL, fmtBiz, fromBizInput, toBizInput } from "../lib/format";
+import { DOW_SHORT, EVENT_KIND, fmtDay, fmtHHMM, fmtRange, type CalEvent, type Series, type Slot, type Upcoming } from "../lib/schedule";
+import { useToast } from "./Toast";
+import { Icon } from "./Icons";
+import { PLATFORM, PLATFORM_KEYS, PlatformIcon, type PlatformKey } from "./Platforms";
+import { Alert, Button, Check, IconButton, Modal, SelectField, Switch, Tag, TextArea, TextField } from "./ui";
+import "../styles/posts.css";
+
+const FROM = { from: { to: "/calendar", label: "Calendar" } };
+const addDays = (day: string, n: number) => {
+  const d = new Date(`${day}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+const plural = (n: number, w: string) => `${n} ${w}${n === 1 ? "" : "s"}`;
+const announcePause = () => window.dispatchEvent(new Event("publishing-pause-changed"));
+
+/** The little label for a date on a calendar day: kind colour, title. */
+export function EventTag({ ev, compact }: { ev: CalEvent; compact?: boolean }) {
+  return (
+    <span className={`cal-ev k-${ev.kind}`} title={`${ev.title} · ${EVENT_KIND[ev.kind].label}${ev.start !== ev.end ? ` · ${fmtRange(ev.start, ev.end)}` : ""}${ev.note ? `\n${ev.note}` : ""}`}>
+      {ev.kind === "blackout" && <Icon name="alert" size={11} />}
+      {compact && ev.kind === "payday" ? "Payday" : ev.title}
+    </span>
+  );
+}
+
+// ---------------------------------------------------------------- pause switch
+
+interface PauseState {
+  paused: boolean;
+  reason?: string | null;
+  byName?: string | null;
+  at?: string | null;
+  overdue: number;
+}
+
+/** "Pause all publishing" / "Resume publishing", for people who can schedule. Shows the state to everyone else. */
+export function PauseControl() {
+  const { can } = useAuth();
+  const toast = useToast();
+  const state = useLoad(() => api<PauseState>("/schedule/pause"), []);
+  const [open, setOpen] = useState(false);
+  const [reason, setReason] = useState("");
+  const [overdue, setOverdue] = useState<"hold" | "publish">("hold");
+  const [busy, setBusy] = useState(false);
+  const s = state.data;
+  if (!s || !can("posts.schedule")) return null;
+
+  async function act() {
+    setBusy(true);
+    try {
+      if (s!.paused) {
+        const r = await api<{ held: number }>("/schedule/resume", { body: { overdue } });
+        toast.ok("Publishing resumed", r.held ? `${plural(r.held, "post")} that were due are waiting for a new time.` : undefined);
+      } else {
+        await api("/schedule/pause", { body: { reason: reason.trim() } });
+        toast.ok("Publishing paused", "Nothing goes out until you resume it.");
+      }
+      setOpen(false);
+      setReason("");
+      announcePause();
+      await state.reload();
+    } catch (e) {
+      toast.err("That didn't work", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <>
+      <Button variant={s.paused ? "primary" : "secondary"} icon={s.paused ? "refresh" : "alert"} onClick={() => void state.reload().then(() => setOpen(true))}>
+        {s.paused ? "Resume publishing" : "Pause all publishing"}
+      </Button>
+      {open && (
+        <Modal
+          title={s.paused ? "Resume publishing?" : "Pause all publishing?"}
+          onClose={() => setOpen(false)}
+          actions={
+            <>
+              <Button variant="quiet" onClick={() => setOpen(false)}>
+                Cancel
+              </Button>
+              <Button variant={s.paused ? "primary" : "danger"} loading={busy} disabled={!s.paused && reason.trim().length < 3} onClick={() => void act()}>
+                {s.paused ? "Resume publishing" : "Pause everything"}
+              </Button>
+            </>
+          }
+        >
+          {s.paused ? (
+            <div className="stackv">
+              <p className="mt0">
+                Paused {s.byName ? `by ${s.byName}` : ""}
+                {s.at ? ` on ${fmtBiz(s.at)}` : ""}
+                {s.reason ? `: ${s.reason}` : ""}.
+              </p>
+              {s.overdue > 0 ? (
+                <>
+                  <Alert tone="warn" title={`${plural(s.overdue, "post")} came due while paused`}>
+                    Choose what happens to them.
+                  </Alert>
+                  <Check type="radio" name="overdue" checked={overdue === "hold"} onChange={() => setOverdue("hold")} label="Hold them: they go back to approved and wait for a new time (safer)" />
+                  <Check type="radio" name="overdue" checked={overdue === "publish"} onChange={() => setOverdue("publish")} label="Publish them now, one after another" />
+                </>
+              ) : (
+                <p className="muted mt0">No posts came due while paused. Everything else goes out at its time.</p>
+              )}
+            </div>
+          ) : (
+            <div className="stackv">
+              <p className="warn-line mt0">Nothing is published on any platform until someone resumes. Use it for a recall, a crisis or a national tragedy.</p>
+              <TextArea label="Why" value={reason} onChange={(e) => setReason(e.target.value)} rows={2} maxLength={300} autoFocus hint="Everyone who works with posts sees this on every page." />
+            </div>
+          )}
+        </Modal>
+      )}
+    </>
+  );
+}
+
+// ---------------------------------------------------------------- coming up
+
+/** Awareness dates and our own dates in the next 60 days, and whether anything is planned for them. */
+export function UpcomingPanel({ onOpenDay, version = 0 }: { onOpenDay: (day: string) => void; version?: number }) {
+  const { can } = useAuth();
+  const nav = useNavigate();
+  const { data } = useLoad(() => api<{ events: Upcoming[] }>("/schedule/upcoming", { query: { days: 60 } }), [version]);
+  const list = (data?.events ?? []).filter((e) => e.kind !== "season").slice(0, 8);
+  if (!list.length) return null;
+  return (
+    <section className="board cal-upcoming" aria-label="Coming up">
+      <div className="spread" style={{ marginBottom: 10 }}>
+        <h3 className="mt0" style={{ marginBottom: 0 }}>
+          Coming up
+        </h3>
+        <span className="note mt0">Next 60 days</span>
+      </div>
+      <ul>
+        {list.map((e) => (
+          <li key={e.key}>
+            <button type="button" className="cal-up-day" onClick={() => onOpenDay(e.start)}>
+              <b>{fmtDay(e.start)}</b>
+              <small>in {plural(e.inDays, "day")}</small>
+            </button>
+            <span className="grow">
+              <EventTag ev={e} />
+              {e.planned ? <Tag tone="good">{plural(e.planned, "post")} planned</Tag> : <Tag tone="warn">Nothing planned</Tag>}
+            </span>
+            {can("posts.edit") && !e.planned && (
+              <Button size="sm" variant="soft" icon="plus" onClick={() => nav(`/posts/new?date=${e.start}`, { state: FROM })}>
+                Plan a post
+              </Button>
+            )}
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------- our dates and no-post dates
+
+/** The team's own dates and no-post dates: list, add, remove. */
+export function DatesModal({ year, onClose, onChanged }: { year: number; onClose: () => void; onChanged: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const list = useLoad(() => api<{ events: CalEvent[] }>("/schedule/events", { query: { from: `${year}-01-01`, to: `${year}-12-31` } }), [year]);
+  const own = (list.data?.events ?? []).filter((e) => !e.builtIn);
+  const canBlackout = can("posts.approve");
+  const [f, setF] = useState({ title: "", kind: canBlackout ? "blackout" : "custom", start: "", end: "", yearly: false, note: "" });
+  const [busy, setBusy] = useState<string | null>(null);
+
+  async function run(label: string, fn: () => Promise<unknown>, ok: string) {
+    setBusy(label);
+    try {
+      await fn();
+      toast.ok(ok);
+      await list.reload();
+      onChanged();
+      return true;
+    } catch (e) {
+      toast.err("That didn't work", (e as Error).message);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+  const end = f.end || f.start;
+  const valid = f.title.trim() && /^\d{4}-\d{2}-\d{2}$/.test(f.start) && end >= f.start;
+
+  return (
+    <Modal title={`Our dates and no-post dates, ${year}`} onClose={onClose} wide guardInput={false}>
+      <div className="stackv" style={{ gap: 16 }}>
+        <p className="muted mt0">
+          Awareness days, Philippine holidays and paydays are built in. Add your own dates here (a launch, a sale), and <b>no-post dates</b>: nothing is published on
+          them unless someone who approves posts allows it for one post.
+        </p>
+        {own.length ? (
+          <ul className="cal-dates">
+            {own.map((e) => (
+              <li key={e.key}>
+                <EventTag ev={e} />
+                <span className="grow muted small">
+                  {fmtRange(e.start, e.end)}
+                  {e.yearly ? " · every year" : ""}
+                  {e.note ? ` · ${e.note}` : ""}
+                </span>
+                {can("campaigns.manage") && (e.kind !== "blackout" || canBlackout) && (
+                  <IconButton icon="trash" label={`Remove ${e.title}`} disabled={!!busy} onClick={() => void run(`del-${e.id}`, () => api(`/schedule/events/${e.id}`, { method: "DELETE" }), "Date removed")} />
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted mt0">{list.loading ? "Loading…" : "None yet."}</p>
+        )}
+        {can("campaigns.manage") && (
+          <div className="board soft stackv" style={{ gap: 12 }}>
+            <div className="spread">
+              <b>Add a date</b>
+              {canBlackout && (
+                <Button size="sm" variant="soft" loading={busy === "holy"} onClick={() => void run("holy", () => api("/schedule/events/holy-week", { body: { year } }), `Holy Week ${year} is now a no-post date`)}>
+                  Holy Week {year} as no-post dates
+                </Button>
+              )}
+            </div>
+            <div className="grid g2">
+              <TextField label="What" value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="Election day, Flu vaccine drive…" maxLength={150} />
+              <SelectField
+                label="Kind"
+                value={f.kind}
+                onChange={(e) => setF({ ...f, kind: e.target.value })}
+                options={[
+                  ...(canBlackout ? [{ value: "blackout", label: "No-post date" }] : []),
+                  { value: "custom", label: "Our date" },
+                  { value: "health", label: "Health awareness" },
+                  { value: "holiday", label: "Holiday" },
+                  { value: "season", label: "Season" },
+                ]}
+              />
+              <TextField label="From" type="date" value={f.start} onChange={(e) => setF({ ...f, start: e.target.value, end: f.end && f.end < e.target.value ? e.target.value : f.end })} />
+              <TextField label="To" optional type="date" value={f.end} min={f.start || undefined} onChange={(e) => setF({ ...f, end: e.target.value })} hint="Leave empty for one day." />
+            </div>
+            <TextField label="Note" optional value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={1000} />
+            <div className="spread">
+              <Switch label="Every year on these dates" checked={f.yearly} onChange={(v) => setF({ ...f, yearly: v })} />
+              <Button
+                variant="primary"
+                icon="plus"
+                disabled={!valid}
+                loading={busy === "add"}
+                onClick={async () => {
+                  const ok = await run(
+                    "add",
+                    () => api("/schedule/events", { body: { title: f.title.trim(), kind: f.kind, start_day: f.start, end_day: end, yearly: f.yearly, note: f.note.trim() || null } }),
+                    f.kind === "blackout" ? "No-post date added" : "Date added",
+                  );
+                  if (ok) setF({ ...f, title: "", start: "", end: "", note: "" });
+                }}
+              >
+                Add
+              </Button>
+            </div>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- recurring series
+
+interface SeriesForm {
+  name: string;
+  topic: string;
+  message: string;
+  hashtags: string;
+  platforms: PlatformKey[];
+  weekdays: number[];
+  time: string;
+  every: string;
+  start: string;
+  end: string;
+  campaign: string;
+}
+const blankSeries = (): SeriesForm => ({ name: "", topic: "", message: "", hashtags: "", platforms: ["facebook"], weekdays: [1], time: "09:00", every: "1", start: bizToday(), end: "", campaign: "" });
+
+/** Recurring series ("every Monday 9 AM: Medicine Myth Monday"): they reserve slots on the calendar to fill. */
+export function SeriesModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const list = useLoad(() => api<{ series: Series[] }>("/schedule/series"), []);
+  const campaigns = useLoad(() => api<{ campaigns: { id: number; name: string; status: string }[] }>("/campaigns"), []);
+  const [edit, setEdit] = useState<{ id: number | null; f: SeriesForm } | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const manage = can("campaigns.manage");
+
+  async function run(label: string, fn: () => Promise<unknown>, ok: string) {
+    setBusy(label);
+    try {
+      await fn();
+      toast.ok(ok);
+      await list.reload();
+      onChanged();
+      return true;
+    } catch (e) {
+      toast.err("That didn't work", (e as Error).message);
+      return false;
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const describe = (s: Series) =>
+    `${s.every_weeks > 1 ? `Every ${s.every_weeks} weeks on ` : "Every "}${s.weekdays.map((d) => DOW_SHORT[d]).join(", ")} at ${fmtHHMM(s.time_of_day)}${s.end_day ? `, until ${fmtDay(s.end_day, true)}` : ""}`;
+
+  if (edit) {
+    const f = edit.f;
+    const set = (patch: Partial<SeriesForm>) => setEdit({ ...edit, f: { ...f, ...patch } });
+    const valid = f.name.trim() && f.weekdays.length && /^\d{2}:\d{2}$/.test(f.time) && f.start && f.platforms.length && (!f.end || f.end >= f.start);
+    const body = {
+      name: f.name.trim(),
+      topic: f.topic.trim() || null,
+      message: f.message.trim() || null,
+      hashtags: f.hashtags.split(/[\s,]+/).filter(Boolean).map((h) => (h.startsWith("#") ? h : `#${h}`)),
+      platforms: f.platforms,
+      weekdays: f.weekdays,
+      time_of_day: f.time,
+      every_weeks: Number(f.every) || 1,
+      start_day: f.start,
+      end_day: f.end || null,
+      campaign_id: f.campaign ? Number(f.campaign) : null,
+    };
+    return (
+      <Modal
+        key={`edit-${edit.id ?? "new"}`}
+        title={edit.id ? "Change series" : "New recurring series"}
+        onClose={() => setEdit(null)}
+        wide
+        actions={
+          <>
+            <Button variant="quiet" onClick={() => setEdit(null)}>
+              Back
+            </Button>
+            <Button
+              variant="primary"
+              disabled={!valid}
+              loading={busy === "save"}
+              onClick={async () => {
+                const ok = await run(
+                  "save",
+                  () => (edit.id ? api(`/schedule/series/${edit.id}`, { method: "PATCH", body }) : api("/schedule/series", { body })),
+                  edit.id ? "Series changed: its open slots were redone" : "Series added: its slots are on the calendar",
+                );
+                if (ok) setEdit(null);
+              }}
+            >
+              {edit.id ? "Save series" : "Add series"}
+            </Button>
+          </>
+        }
+      >
+        <div className="stackv" style={{ gap: 14 }}>
+          <div className="grid g2">
+            <TextField label="Name" value={f.name} onChange={(e) => set({ name: e.target.value })} placeholder="Medicine Myth Monday" maxLength={150} />
+            <SelectField
+              label="Campaign"
+              optional
+              value={f.campaign}
+              onChange={(e) => set({ campaign: e.target.value })}
+              options={[{ value: "", label: "None" }, ...(campaigns.data?.campaigns ?? []).filter((c) => c.status !== "archived").map((c) => ({ value: c.id, label: c.name }))]}
+            />
+          </div>
+          <div>
+            <p className="label">Days</p>
+            <div className="seg sch-days" role="group" aria-label="Days of the week">
+              {[1, 2, 3, 4, 5, 6, 0].map((d) => (
+                <button key={d} type="button" aria-pressed={f.weekdays.includes(d)} onClick={() => set({ weekdays: f.weekdays.includes(d) ? f.weekdays.filter((x) => x !== d) : [...f.weekdays, d] })}>
+                  {DOW_SHORT[d]}
+                </button>
+              ))}
+            </div>
+          </div>
+          <div className="grid g2">
+            <TextField label={`Time (${BUSINESS_TZ_LABEL})`} type="time" value={f.time} onChange={(e) => set({ time: e.target.value })} />
+            <SelectField
+              label="How often"
+              value={f.every}
+              onChange={(e) => set({ every: e.target.value })}
+              options={[1, 2, 3, 4].map((n) => ({ value: String(n), label: n === 1 ? "Every week" : `Every ${n} weeks` }))}
+            />
+            <TextField label="Starts" type="date" value={f.start} onChange={(e) => set({ start: e.target.value })} />
+            <TextField label="Ends" optional type="date" value={f.end} min={f.start} onChange={(e) => set({ end: e.target.value })} hint="Leave empty to keep going until you stop it." />
+          </div>
+          <div>
+            <p className="label">Platforms</p>
+            <div className="row" style={{ gap: 14, flexWrap: "wrap" }}>
+              {PLATFORM_KEYS.map((p) => (
+                <Check key={p} label={PLATFORM[p].short} checked={f.platforms.includes(p)} onChange={(v) => set({ platforms: v ? [...f.platforms, p] : f.platforms.filter((x) => x !== p) })} />
+              ))}
+            </div>
+          </div>
+          <TextField label="What it's about" optional value={f.topic} onChange={(e) => set({ topic: e.target.value })} hint="Shown on each slot, as a reminder for the writer." maxLength={1000} />
+          <TextArea label="Starting text" optional rows={4} value={f.message} onChange={(e) => set({ message: e.target.value })} hint="Each post written for a slot starts with this text. It still goes through review." />
+          <TextField label="Hashtags" optional value={f.hashtags} onChange={(e) => set({ hashtags: e.target.value })} placeholder="#MythMonday #GetMeds" />
+        </div>
+      </Modal>
+    );
+  }
+
+  const fromSeries = (s: Series): SeriesForm => ({
+    name: s.name,
+    topic: s.topic ?? "",
+    message: s.message ?? "",
+    hashtags: s.hashtags.join(" "),
+    platforms: s.platforms as PlatformKey[],
+    weekdays: s.weekdays,
+    time: s.time_of_day,
+    every: String(s.every_weeks),
+    start: s.start_day,
+    end: s.end_day ?? "",
+    campaign: s.campaign_id ? String(s.campaign_id) : "",
+  });
+
+  return (
+    <Modal key="list" title="Recurring series" onClose={onClose} wide guardInput={false}>
+      <div className="stackv" style={{ gap: 14 }}>
+        <p className="muted mt0">A series reserves a slot on the calendar every time it comes round (8 weeks ahead). Open a slot to write that week's post.</p>
+        {(list.data?.series ?? []).length ? (
+          <ul className="cal-dates">
+            {list.data!.series.map((s) => (
+              <li key={s.id}>
+                <span className="grow">
+                  <b>{s.name}</b> {!s.active && <Tag tone="mute">Stopped</Tag>}
+                  <span className="small muted" style={{ display: "block" }}>
+                    {describe(s)}
+                    {s.active && s.next_at ? ` · next ${fmtBiz(s.next_at)}` : ""}
+                    {s.active ? ` · ${plural(s.open_slots ?? 0, "open slot")}` : ""}
+                  </span>
+                </span>
+                <span className="row" style={{ gap: 4 }}>
+                  {s.platforms.map((p) => (
+                    <PlatformIcon key={p} p={p as PlatformKey} size={16} />
+                  ))}
+                </span>
+                {manage && (
+                  <>
+                    <Button size="sm" variant="soft" disabled={!!busy} onClick={() => setEdit({ id: s.id, f: fromSeries(s) })}>
+                      Change
+                    </Button>
+                    <Button
+                      size="sm"
+                      variant="soft"
+                      loading={busy === `act-${s.id}`}
+                      onClick={() => void run(`act-${s.id}`, () => api(`/schedule/series/${s.id}`, { method: "PATCH", body: { active: !s.active } }), s.active ? "Series stopped" : "Series started again")}
+                    >
+                      {s.active ? "Stop" : "Start"}
+                    </Button>
+                    <IconButton
+                      icon="trash"
+                      label={`Delete ${s.name}`}
+                      disabled={!!busy}
+                      onClick={() => {
+                        if (window.confirm(`Delete "${s.name}" and its open slots? Posts already written stay.`))
+                          void run(`del-${s.id}`, () => api(`/schedule/series/${s.id}`, { method: "DELETE" }), "Series deleted");
+                      }}
+                    />
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        ) : (
+          <p className="muted mt0">{list.loading ? "Loading…" : "No series yet."}</p>
+        )}
+        {manage && (
+          <div>
+            <Button variant="primary" icon="plus" onClick={() => setEdit({ id: null, f: blankSeries() })}>
+              New series
+            </Button>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- slots
+
+/** Reserve a slot on a day: a topic and a time, filled with a post later. */
+/** 9 AM, or for today the next whole hour (so the default is never already past). */
+function defaultTime(day: string) {
+  if (day !== bizToday()) return "09:00";
+  const h = new Date(Date.now() + 8 * 3_600_000).getUTCHours() + 1;
+  return h > 23 ? "23:30" : `${String(h).padStart(2, "0")}:00`;
+}
+
+export function ReserveSlot({ day, onDone }: { day: string; onDone: () => void }) {
+  const toast = useToast();
+  const [topic, setTopic] = useState("");
+  const [time, setTime] = useState(() => defaultTime(day));
+  const [busy, setBusy] = useState(false);
+  const at = fromBizInput(`${day}T${time}`);
+  return (
+    <div className="board soft stackv" style={{ gap: 10 }}>
+      <b>Reserve a slot</b>
+      <div className="grid g2">
+        <TextField label="Topic" value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Oncology post" maxLength={200} />
+        <TextField label={`Time (${BUSINESS_TZ_LABEL})`} type="time" value={time} onChange={(e) => setTime(e.target.value)} />
+      </div>
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        <Button
+          variant="secondary"
+          icon="plus"
+          loading={busy}
+          disabled={!topic.trim() || !at}
+          onClick={async () => {
+            setBusy(true);
+            try {
+              await api("/schedule/slots", { body: { at, topic: topic.trim() } });
+              toast.ok("Slot reserved", "Open it from the calendar to write the post.");
+              setTopic("");
+              onDone();
+            } catch (e) {
+              toast.err("Couldn't reserve it", (e as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Reserve
+        </Button>
+      </div>
+    </div>
+  );
+}
+
+/** A reserved slot: write its post, move it, or remove it. */
+export function SlotModal({ slot, onClose, onChanged }: { slot: Slot; onClose: () => void; onChanged: () => void }) {
+  const { can } = useAuth();
+  const nav = useNavigate();
+  const toast = useToast();
+  const [when, setWhen] = useState(toBizInput(slot.at));
+  const [busy, setBusy] = useState<string | null>(null);
+  const iso = fromBizInput(when);
+  const edit = can("posts.edit");
+  async function run(label: string, fn: () => Promise<unknown>, ok: string) {
+    setBusy(label);
+    try {
+      await fn();
+      toast.ok(ok);
+      onChanged();
+      onClose();
+    } catch (e) {
+      toast.err("That didn't work", (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+  return (
+    <Modal
+      title={slot.topic}
+      onClose={onClose}
+      actions={
+        <>
+          {edit && (
+            <Button variant="quiet" icon="trash" loading={busy === "del"} onClick={() => void run("del", () => api(`/schedule/slots/${slot.id}`, { method: "DELETE" }), "Slot removed")}>
+              Remove slot
+            </Button>
+          )}
+          {edit && (
+            <Button variant="primary" icon="edit" onClick={() => nav(`/posts/new?slot=${slot.id}`, { state: FROM })}>
+              Write the post
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="stackv" style={{ gap: 12 }}>
+        <p className="mt0">
+          Reserved for <b>{fmtBiz(slot.at)}</b> ({BUSINESS_TZ_LABEL})
+          {slot.series_name ? ` · part of the series "${slot.series_name}"` : ""}
+          {slot.campaign_name ? ` · campaign ${slot.campaign_name}` : ""}.
+        </p>
+        {slot.note && <p className="muted mt0">{slot.note}</p>}
+        {!!slot.platforms.length && (
+          <div className="row" style={{ gap: 6 }}>
+            {slot.platforms.map((p) => (
+              <PlatformIcon key={p} p={p as PlatformKey} size={18} label={PLATFORM[p as PlatformKey]?.label} />
+            ))}
+          </div>
+        )}
+        {edit && (
+          <div className="row" style={{ gap: 8, alignItems: "flex-end" }}>
+            <TextField label="Move to" type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} />
+            <Button
+              variant="secondary"
+              disabled={!iso || iso === new Date(slot.at).toISOString()}
+              loading={busy === "move"}
+              onClick={() => void run("move", () => api(`/schedule/slots/${slot.id}`, { method: "PATCH", body: { at: iso } }), "Slot moved")}
+            >
+              Move
+            </Button>
+          </div>
+        )}
+      </div>
+    </Modal>
+  );
+}
+
+// ---------------------------------------------------------------- the year at a glance
+
+interface YearData {
+  year: number;
+  days: Record<string, { published: number; planned: number; slots: number }>;
+  campaigns: { id: number; name: string; status: string; start_date: string; end_date: string | null }[];
+  events: CalEvent[];
+}
+
+/** Twelve small months: how full each week is, campaigns as bars, awareness dates and no-post dates. */
+export function YearView({ year, onOpenDay }: { year: number; onOpenDay: (day: string) => void }) {
+  const { data, error, loading } = useLoad(() => api<YearData>("/schedule/year", { query: { year } }), [year]);
+  const today = bizToday();
+  const byDay = useMemo(() => {
+    const m = new Map<string, CalEvent[]>();
+    for (const e of data?.events ?? []) {
+      if (e.kind === "season") continue;
+      for (let d = e.start; d <= e.end; d = addDays(d, 1)) {
+        // Month-long awareness: marked on its first day only, so the month doesn't drown in dots.
+        if (e.kind === "health" && e.end > addDays(e.start, 7) && d !== e.start) continue;
+        m.set(d, [...(m.get(d) ?? []), e]);
+      }
+    }
+    return m;
+  }, [data]);
+  if (error) return <p className="note">{error}</p>;
+
+  return (
+    <div className={`cal-year ${loading ? "is-loading" : ""}`} aria-busy={loading || undefined}>
+      {MONTHS.map((name, m) => {
+        const first = `${year}-${String(m + 1).padStart(2, "0")}-01`;
+        const lead = (new Date(`${first}T00:00:00Z`).getUTCDay() + 6) % 7;
+        const len = new Date(Date.UTC(year, m + 1, 0)).getUTCDate();
+        const monthEnd = `${year}-${String(m + 1).padStart(2, "0")}-${String(len).padStart(2, "0")}`;
+        const camps = (data?.campaigns ?? []).filter((c) => c.start_date <= monthEnd && (c.end_date ?? c.start_date) >= first);
+        let total = 0;
+        let empty = 0;
+        const cells = Array.from({ length: len }, (_, i) => {
+          const day = addDays(first, i);
+          const c = data?.days[day];
+          const n = (c?.published ?? 0) + (c?.planned ?? 0) + (c?.slots ?? 0);
+          total += (c?.published ?? 0) + (c?.planned ?? 0);
+          if (!n && day >= today && day.slice(0, 7) <= addDays(today, 90).slice(0, 7)) empty++;
+          const evs = byDay.get(day) ?? [];
+          const blackout = evs.some((e) => e.kind === "blackout");
+          const level = n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : 3;
+          return (
+            <button
+              key={day}
+              type="button"
+              className={`cy-day l${level} ${blackout ? "blackout" : ""} ${day === today ? "today" : ""} ${day < today ? "past" : ""}`}
+              onClick={() => onOpenDay(day)}
+              title={[fmtDay(day, true), n ? `${plural((c?.published ?? 0) + (c?.planned ?? 0), "post")}${c?.slots ? `, ${plural(c.slots, "open slot")}` : ""}` : "Nothing planned", ...evs.map((e) => e.title)].join("\n")}
+              aria-label={`${fmtDay(day, true)}: ${n ? plural(n, "item") : "nothing planned"}${evs.length ? `, ${evs.map((e) => e.title).join(", ")}` : ""}`}
+            >
+              {Number(day.slice(8))}
+              {evs.some((e) => e.kind === "health" || e.kind === "custom") && <i className="cy-dot" aria-hidden="true" />}
+            </button>
+          );
+        });
+        return (
+          <section key={name} className="cy-month" aria-label={`${name} ${year}`}>
+            <header>
+              <b>{name}</b>
+              <small>
+                {plural(total, "post")}
+                {empty > 0 && first >= today.slice(0, 8) + "01" ? ` · ${empty} empty` : ""}
+              </small>
+            </header>
+            <div className="cy-grid">
+              {["M", "T", "W", "T", "F", "S", "S"].map((d, i) => (
+                <span key={i} className="cy-dow" aria-hidden="true">
+                  {d}
+                </span>
+              ))}
+              {Array.from({ length: lead }, (_, i) => (
+                <span key={`b${i}`} />
+              ))}
+              {cells}
+            </div>
+            {!!camps.length && (
+              <ul className="cy-camps">
+                {camps.slice(0, 3).map((c) => {
+                  const s = c.start_date < first ? 0 : Number(c.start_date.slice(8)) - 1;
+                  const e = (c.end_date ?? c.start_date) > monthEnd ? len : Number((c.end_date ?? c.start_date).slice(8));
+                  return (
+                    <li key={c.id} title={`${c.name}: ${fmtRange(c.start_date, c.end_date ?? c.start_date)}`}>
+                      <span className="cy-bar" style={{ marginLeft: `${(s / len) * 100}%`, width: `${Math.max(6, ((e - s) / len) * 100)}%` }} />
+                      <small>{c.name}</small>
+                    </li>
+                  );
+                })}
+                {camps.length > 3 && <li className="small muted">+ {camps.length - 3} more</li>}
+              </ul>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

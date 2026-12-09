@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import { http, PlatformError, type Connector, type Creds } from "./core.js";
+import { http, n, PlatformError, type Connector, type Creds, type PostStats } from "./core.js";
 
 // X (Twitter) API v2 with OAuth 1.0a user keys. All four keys come from the app's "Keys and tokens" page in the
 // X developer portal (set the app's permissions to "Read and write" before generating the access token).
@@ -86,5 +86,28 @@ export const twitter: Connector = {
       errorOf,
     });
     return { id: r.data.data.id, url: `https://x.com/i/web/status/${r.data.data.id}`, raw: r.data };
+  },
+  async stats(ctx, ids) {
+    need(ctx.creds);
+    const out = new Map<string, PostStats>();
+    for (let i = 0; i < ids.length; i += 100) {
+      const url = `${API}/tweets?ids=${ids.slice(i, i + 100).join(",")}&tweet.fields=public_metrics`;
+      const r = await http<{ data?: { id: string; public_metrics?: Record<string, number> }[] }>(url, {
+        headers: { Authorization: oauthHeader(ctx.creds, "GET", url) },
+        who: "X",
+        errorOf,
+      });
+      for (const t of r.data.data ?? []) {
+        const m = t.public_metrics ?? {};
+        out.set(t.id, {
+          views: n(m.impression_count),
+          likes: n(m.like_count),
+          comments: n(m.reply_count),
+          shares: (n(m.retweet_count) ?? 0) + (n(m.quote_count) ?? 0),
+          saves: n(m.bookmark_count),
+        });
+      }
+    }
+    return out;
   },
 };

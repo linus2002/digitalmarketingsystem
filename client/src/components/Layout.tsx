@@ -20,6 +20,8 @@ interface Item {
   countTo?: string;
   countLabel?: string;
   end?: boolean;
+  /** Other pages this entry stands for (it shows as current on them too). */
+  also?: string[];
 }
 
 export const BRAND = { name: "Digital Marketing", short: "GM", org: "Department" };
@@ -63,6 +65,32 @@ function sessionSet(key: string, v: string) {
 }
 
 type BadgeKind = "test" | "ai";
+
+interface PauseInfo {
+  paused: boolean;
+  reason?: string | null;
+  byName?: string | null;
+  at?: string | null;
+}
+
+/** Publishing is paused: shown on every page, and can't be hidden, until someone resumes it. */
+function PauseBanner({ pause, canResume }: { pause: PauseInfo | null; canResume: boolean }) {
+  if (!pause?.paused) return null;
+  return (
+    <div className="sys-banners">
+      <div className="sys-banner warn pause-banner" role="status">
+        <Icon name="alert" size={18} />
+        <span className="grow sys-body">
+          <strong className="sys-title">Publishing is paused</strong>
+          <span className="sys-text">
+            {pause.reason ? `${pause.reason}. ` : ""}Nothing goes out on any platform{pause.byName ? ` (paused by ${pause.byName})` : ""}.{" "}
+            {canResume ? <Link to="/calendar">Resume on the calendar</Link> : "A manager who schedules posts can resume it."}
+          </span>
+        </span>
+      </div>
+    </div>
+  );
+}
 
 /** A small outlined icon with overlapping colored dots (brand blue, green and a yellow-to-red blend) for the notices. */
 function BannerBadge({ kind }: { kind: BadgeKind }) {
@@ -153,11 +181,11 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
     status.publishTestMode && status.messengerTestMode
       ? "Posts aren't sent to any social platform, and Messenger replies aren't sent."
       : status.publishTestMode
-        ? "Posts aren't sent to any social platform."
-        : "Messenger replies aren't sent.";
+        ? "Posts aren't sent to any social platform. Messenger replies are sent for real."
+        : "Posts are published for real. Only Messenger replies are held back (logged, not sent).";
   const notices: { key: string; tone: "info" | "warn"; badge: BadgeKind; title: string; text: string; link?: { to: string; label: string } }[] = [];
   if (test && !hidden.test)
-    notices.push({ key: "test", tone: "info", badge: "test", title: "Test mode is on", text: testText, link: isAdmin ? { to: "/settings", label: "Settings" } : undefined });
+    notices.push({ key: "test", tone: "info", badge: "test", title: status.publishTestMode && status.messengerTestMode ? "Test mode is on" : status.publishTestMode ? "Posting is in test mode" : "Messenger is in test mode", text: testText, link: isAdmin ? { to: "/settings", label: "Settings" } : undefined });
   if (!status.ai.ready && !hidden.ai)
     notices.push({
       key: "ai",
@@ -218,16 +246,28 @@ export function Layout() {
     });
   const [counts, setCounts] = useState<{ review?: number; leads?: number; comments?: number }>({});
   const [status, setStatus] = useState<SystemStatus | null>(null);
+  const [pause, setPause] = useState<PauseInfo | null>(null);
   const sideRef = useRef<HTMLElement>(null);
   const menuBtn = useRef<HTMLButtonElement>(null);
   const mainRef = useRef<HTMLElement>(null);
   const firstRender = useRef(true);
 
+  const canPosts = can("posts.view");
   const loadBadges = useCallback(() => {
     api<{ review: number; leads: number; comments?: number }>("/status/badges")
       .then((r) => setCounts({ review: r.review, leads: r.leads, comments: r.comments }))
       .catch(() => undefined);
-  }, []);
+    // Whether publishing is paused: everyone who works with posts sees it on every page.
+    if (canPosts)
+      api<PauseInfo>("/schedule/pause")
+        .then((p) => setPause(p.paused ? p : null))
+        .catch(() => undefined);
+  }, [canPosts]);
+  // The calendar's pause switch tells the shell straight away.
+  useEffect(() => {
+    window.addEventListener("publishing-pause-changed", loadBadges);
+    return () => window.removeEventListener("publishing-pause-changed", loadBadges);
+  }, [loadBadges]);
 
   // System status (Test mode, AI): once per sign-in; it only changes when the server restarts or settings change.
   useEffect(() => {
@@ -304,7 +344,7 @@ export function Layout() {
         { to: "/bots", label: "AI bots", icon: "bot", perm: "content.generate" },
         {
           to: "/posts",
-          label: "Posts and approvals",
+          label: "Posts",
           icon: "doc",
           perm: "posts.view",
           count: counts.review,
@@ -316,15 +356,15 @@ export function Layout() {
     {
       title: "Measure",
       items: [
-        { to: "/analytics", label: "Page analytics", icon: "chart", perm: "analytics.view" },
-        { to: "/reports", label: "Reports", icon: "list", perm: "reports.view" },
-        { to: "/logs/publishing", label: "Publish log", icon: "clock", perm: "logs.view" },
+        { to: "/analytics", label: "Analytics", icon: "chart", perm: "analytics.view" },
+        // Reports covers the overview, the briefs, the digests and the publish log (tabs on each).
+        { to: "/reports", label: "Reports", icon: "list", perm: "reports.view", also: ["/reports", "/logs/publishing"] },
       ],
     },
     {
-      title: "Inquiries",
+      title: "Conversations",
       items: [
-        { to: "/leads", label: "Inquiries", icon: "inbox", perm: "leads.view", count: counts.leads, countTo: "/leads?filter=review", countLabel: "waiting on you" },
+        { to: "/leads", label: "Inquiries", icon: "inbox", perm: "leads.view", count: counts.leads, countTo: can("leads.review") ? "/leads?filter=review" : "/leads?filter=mine", countLabel: "waiting on you" },
         { to: "/comments", label: "Comments", icon: "msg", perm: "leads.view", count: counts.comments, countTo: "/comments", countLabel: "questions in comments" },
         { to: "/templates", label: "Reply templates", icon: "doc", perm: "templates.view" },
       ],
@@ -377,14 +417,14 @@ export function Layout() {
             to="/posts/new"
             className="btn btn-primary side-create"
             aria-current={loc.pathname === "/posts/new" ? "page" : undefined}
-            onMouseEnter={showTip("Create post")}
+            onMouseEnter={showTip("New post")}
             onMouseLeave={hideTip}
-            onFocus={showTip("Create post")}
+            onFocus={showTip("New post")}
             onBlur={hideTip}
             onClick={hideTip}
           >
             <Icon name="plus" />
-            <span>Create post</span>
+            <span>New post</span>
           </Link>
         )}
         <nav className="nav" aria-label="Main">
@@ -404,6 +444,7 @@ export function Layout() {
                     <NavLink
                       to={i.to}
                       end={i.end}
+                      className={i.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`)) ? "is-current" : undefined}
                       onMouseEnter={showTip(i.label)}
                       onMouseLeave={hideTip}
                       onFocus={showTip(i.label)}
@@ -460,6 +501,7 @@ export function Layout() {
         />
         <main className="main" id="main" ref={mainRef} tabIndex={-1}>
           <ConnectionBanner />
+          <PauseBanner pause={pause} canResume={can("posts.schedule")} />
           <StatusBanner status={status} isAdmin={user?.role === "admin"} />
           <Outlet />
         </main>

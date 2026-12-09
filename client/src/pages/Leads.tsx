@@ -79,8 +79,9 @@ export function LeadsPage() {
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [qInput]);
-  // Back/forward or a link changed the search: show it in the box.
-  useEffect(() => setQInput(q), [q]);
+  // Back/forward or a link changed the search: show it in the box. The address holds the trimmed search, so when it
+  // matches the box apart from spaces, leave the box alone (otherwise a space being typed at the end vanished).
+  useEffect(() => setQInput((cur) => (cur.trim() === q ? cur : q)), [q]);
 
   const stats = useLoad(() => api<Stats>("/leads/stats"), []);
   const { data, error, loading, reload } = useLoad(() => api<{ leads: LeadRow[] }>("/leads", { query: { view, q, category } }), [view, q, category]);

@@ -60,6 +60,10 @@ export interface PublishInput {
   link: string | null;
   hashtags: string[];
   media: PublishMedia | null;
+  /** More uploaded images after `media` (carousel). Instagram and Facebook use them; the others post the first image. */
+  gallery?: PublishMedia[];
+  /** Instagram: a normal post/Reel, or a Story. */
+  igFormat?: "feed" | "story";
 }
 
 export interface PublishResult {
@@ -101,7 +105,29 @@ export interface Connector {
   /** Checks the connection; returns the account name to show. */
   check(ctx: Ctx): Promise<string>;
   publish(ctx: Ctx, input: PublishInput): Promise<PublishResult>;
+  /**
+   * How posted items are doing (views, likes, ...), by the ids publish() returned. Ids the platform no longer
+   * knows are left out. Throws when the platform won't share numbers at all (missing permission, plan).
+   */
+  stats?(ctx: Ctx, ids: string[]): Promise<Map<string, PostStats>>;
 }
+
+/** Numbers for one posted item. A figure the platform doesn't give is left out (shown as "–"). */
+export interface PostStats {
+  views?: number;
+  reach?: number;
+  likes?: number;
+  comments?: number;
+  shares?: number;
+  saves?: number;
+  clicks?: number;
+}
+
+/** Turns a platform's numeric strings ("123") into numbers; anything else into undefined. */
+export const n = (v: unknown): number | undefined => {
+  const x = typeof v === "string" ? Number(v) : v;
+  return typeof x === "number" && Number.isFinite(x) ? x : undefined;
+};
 
 // ---------------------------------------------------------------- default platforms for new posts
 
@@ -137,10 +163,27 @@ export async function getCreds(id: PlatformId): Promise<Creds> {
   }
 }
 
+/**
+ * The saved credentials for changing them. Unlike getCreds, a set that can't be read (encrypted with a key that isn't
+ * configured, say after DATA_ENCRYPTION_KEY_OLD was removed too early) is an error: merging a change into "nothing"
+ * would replace the saved refresh token and secrets for good, when adding the old key back would have recovered them.
+ */
+async function credsForChange(id: PlatformId): Promise<Creds> {
+  const s = await getStored(id);
+  if (!s?.enc) return {};
+  try {
+    return JSON.parse(decrypt(s.enc) ?? "{}") as Creds;
+  } catch {
+    throw new PlatformError(
+      `The saved ${PLATFORM_LABEL[id]} sign-in can't be read with the configured encryption key. Add the previous key to DATA_ENCRYPTION_KEY_OLD and restart (nothing was changed).`,
+    );
+  }
+}
+
 /** Merges into what's saved. An empty string removes a value; undefined keeps it. */
 export async function saveCreds(id: PlatformId, patch: Record<string, string | undefined>, userId: number | null, account?: string | null) {
   const s = await getStored(id);
-  const creds = await getCreds(id);
+  const creds = await credsForChange(id);
   for (const [k, v] of Object.entries(patch)) {
     if (v === undefined) continue;
     if (v === "") delete creds[k];
@@ -201,6 +244,11 @@ export interface HttpOpts {
   who: string;
   /** Pulls a readable message out of an error body. */
   errorOf?: (body: unknown) => string | undefined;
+  /**
+   * This call can't make anything public (refreshing a sign-in, starting or uploading part of a file). A network error
+   * or 5xx is then simply worth retrying, never "it may have been posted".
+   */
+  notPublic?: boolean;
 }
 
 /**
@@ -225,7 +273,7 @@ export async function http<T = unknown>(url: string, o: HttpOpts): Promise<{ dat
     res = await fetch(url, { method, headers, body, signal: AbortSignal.timeout(o.timeoutMs ?? 30_000) });
   } catch (err) {
     const code = netCode(err);
-    if (method === "GET" || (code && PRE_SEND_CODES.has(code))) throw new PlatformError(`Couldn't reach ${o.who}: ${(err as Error).message}`, true);
+    if (method === "GET" || o.notPublic || (code && PRE_SEND_CODES.has(code))) throw new PlatformError(`Couldn't reach ${o.who}: ${(err as Error).message}`, true);
     throw new PlatformError(
       `No answer from ${o.who} (${(err as Error).name === "TimeoutError" ? "timed out" : (code ?? (err as Error).message)}). It may have been posted anyway. Check ${o.who} before retrying, to avoid a duplicate.`,
       false,
@@ -241,9 +289,9 @@ export async function http<T = unknown>(url: string, o: HttpOpts): Promise<{ dat
   }
   if (!res.ok) {
     const msg = o.errorOf?.(data) ?? (typeof data === "object" && data ? JSON.stringify(data).slice(0, 300) : String(text).slice(0, 300));
-    const transient = res.status === 429 || (res.status >= 500 && method === "GET");
-    // A 5xx on a write doesn't say whether it went through.
-    const uncertain = res.status >= 500 && method !== "GET";
+    const transient = res.status === 429 || (res.status >= 500 && (method === "GET" || !!o.notPublic));
+    // A 5xx on a write doesn't say whether it went through (unless the call can't make anything public).
+    const uncertain = res.status >= 500 && method !== "GET" && !o.notPublic;
     const hint = res.status === 401 ? ` Reconnect ${o.who} in Settings → Social accounts.` : "";
     throw new PlatformError(
       `${o.who} said: ${msg || `HTTP ${res.status}`}${hint}${uncertain ? ` It may have been posted anyway. Check ${o.who} before retrying.` : ""}`,

@@ -2,6 +2,22 @@
 // (1, 2, 4 … up to 30 seconds). Stopping it on purpose (Ctrl+C) stops both.
 // Usage (from server/): node ../scripts/supervise.mjs node dist/index.js
 import { spawn } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+
+// Crashes are written down (logs/supervisor.log) and left as a note (logs/.crashed) that the API turns into an alert
+// for the administrators when it's back, so a crash never goes unnoticed.
+const LOG_DIR = process.env.LOG_DIR || path.resolve(import.meta.dirname, "../logs");
+function noteCrash(reason) {
+  try {
+    fs.mkdirSync(LOG_DIR, { recursive: true });
+    fs.appendFileSync(path.join(LOG_DIR, "supervisor.log"), `${new Date().toISOString()} The API stopped unexpectedly (${reason}); restarting.
+`);
+    fs.writeFileSync(path.join(LOG_DIR, ".crashed"), JSON.stringify({ at: new Date().toISOString(), reason }));
+  } catch {
+    /* best effort */
+  }
+}
 
 const [cmd, ...args] = process.argv.slice(2);
 if (!cmd) {
@@ -19,13 +35,16 @@ const stamp = () => new Date().toISOString();
 function start() {
   startedAt = Date.now();
   // No shell (arguments are passed as they are); "node" means this same Node.js, so it's found on every system.
-  child = spawn(cmd === "node" ? process.execPath : cmd, args, { stdio: "inherit" });
+  // An IPC channel too: on Windows a signal can't reach the child (it would be killed outright), so stopping asks it
+  // over this channel and it shuts down cleanly (finishing the post being sent).
+  child = spawn(cmd === "node" ? process.execPath : cmd, args, { stdio: ["inherit", "inherit", "inherit", "ipc"] });
   child.on("exit", (code, signal) => {
     child = null;
     if (stopping) return process.exit(code ?? 0);
     // Ran fine for a while: the next restart is quick again.
     if (Date.now() - startedAt > 60_000) delay = 1000;
     console.error(`[${stamp()}] The API stopped (${signal ?? `exit code ${code}`}). Restarting in ${delay / 1000}s…`);
+    noteCrash(signal ?? `exit code ${code}`);
     setTimeout(start, delay);
     delay = Math.min(delay * 2, 30_000);
   });
@@ -33,9 +52,17 @@ function start() {
 
 for (const sig of ["SIGINT", "SIGTERM"]) {
   process.on(sig, () => {
+    if (stopping) return;
     stopping = true;
-    if (child) child.kill(sig);
-    else process.exit(0);
+    if (!child) return process.exit(0);
+    // Ask nicely first (the API finishes the upload in progress, up to 30 minutes); if it still hasn't stopped after
+    // 31 minutes, stop it.
+    try {
+      child.send({ type: "shutdown" });
+    } catch {
+      child.kill(sig);
+    }
+    setTimeout(() => child?.kill("SIGKILL"), 31 * 60_000).unref();
   });
 }
 

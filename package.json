@@ -8,8 +8,8 @@
     "client"
   ],
   "scripts": {
-    "dev": "concurrently -n api,web -c green,blue \"npm run dev -w server\" \"npm run dev -w client\"",
-    "dev:all": "concurrently -k -n db,api,web -c yellow,green,blue \"npm run db:local\" \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev": "concurrently --restart-tries 5 --restart-after 3000 -n api,web -c green,blue \"npm run dev -w server\" \"npm run dev -w client\"",
+    "dev:all": "concurrently --restart-tries 5 --restart-after 3000 -n db,api,web -c yellow,green,blue \"npm run db:local\" \"npm run dev -w server\" \"npm run dev -w client\"",
     "build": "npm run build -w server && npm run build -w client",
     "start": "npm run start -w server",
     "db:local": "node scripts/local-db.mjs",
@@ -17,6 +17,7 @@
     "db:migrate": "npm run db:migrate -w server",
     "db:seed": "npm run db:seed -w server",
     "gen:keys": "node scripts/gen-keys.mjs",
+    "whisper:model": "node scripts/get-whisper-model.mjs",
     "typecheck": "npm run typecheck -w server && npm run typecheck -w client"
   },
   "devDependencies": {

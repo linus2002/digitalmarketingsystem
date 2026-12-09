@@ -56,7 +56,8 @@ export const weekLabel = (start: string, end: string) => {
 export const change = (a: number, b: number) => (b ? `${a >= b ? "+" : ""}${Math.round(((a - b) / b) * 100)}%` : a ? "new" : "—");
 const n = (v: number | null | undefined) => (v == null ? "—" : new Intl.NumberFormat("en").format(v));
 // The built-in PDF font can't draw emoji or most symbols; leave them out.
-const plain = (s: string) => s.replace(/[^\u0000-ɏ‐-‧]/g, "").replace(/\s+/g, " ").trim();
+// The peso sign isn't in that font either, but amounts must survive: it's written as "PHP " instead.
+const plain = (s: string) => s.replace(/₱\s*/g, "PHP ").replace(/[^\u0000-ɏ‐-‧]/g, "").replace(/\s+/g, " ").trim();
 
 export async function digestPdf(d: DigestData, business: string) {
   const { jsPDF } = await import("jspdf");
@@ -95,7 +96,12 @@ export async function digestPdf(d: DigestData, business: string) {
       pdf.setFont("helvetica", "bold");
       pdf.setFontSize(10.5);
       pdf.setTextColor(31, 95, 214);
-      ensure(16);
+      // Room for the whole item before drawing its bullet, so the bullet and its text never land on different pages.
+      pdf.setFontSize(10.5);
+      pdf.setFont("helvetica", "normal");
+      const lines = pdf.splitTextToSize(plain(t), W - M * 2 - 18).length;
+      ensure(Math.max(16, lines * 10.5 * 1.35));
+      pdf.setFont("helvetica", "bold");
       pdf.text(numbered ? `${i + 1}.` : "•", M + 2, y);
       para(t, 10.5, 40, 18);
       y += 4;

@@ -15,7 +15,7 @@
 .studio-brief {
   background: var(--bench);
   border: 1px solid var(--rule);
-  border-radius: 14px;
+  border-radius: var(--r-card);
   padding: 12px 14px;
   max-height: 220px;
   overflow: auto;
@@ -27,9 +27,10 @@
 }
 
 /* ---- Trending topics banner: heading on the left of the picture ---- */
-.trends-hero { position: relative; overflow: hidden; border-radius: 14px; margin: 6px 0 24px; min-height: 240px; display: flex; align-items: center; background-color: #f25a5a; background-size: cover; background-position: right center; background-repeat: no-repeat; isolation: isolate; }
-/* A soft shade on the left keeps the white text readable on the lighter pink part of the picture */
-.trends-hero::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(150, 25, 35, .34) 0%, rgba(150, 25, 35, .18) 45%, rgba(150, 25, 35, 0) 68%); }
+.trends-hero { position: relative; overflow: hidden; border-radius: var(--r-card); margin: 6px 0 24px; min-height: 240px; display: flex; align-items: center; background-color: #f25a5a; background-size: cover; background-position: right center; background-repeat: no-repeat; isolation: isolate; }
+/* A shade on the left keeps the white text readable on the lighter pink part of the picture. It's strong enough
+   (and reaches far enough right, for the wider text on mid-size screens) for at least 4.5:1 on the palest pixels under the text. */
+.trends-hero::before { content: ""; position: absolute; inset: 0; z-index: -1; background: linear-gradient(90deg, rgba(150, 25, 35, .7) 0%, rgba(150, 25, 35, .7) 68%, rgba(150, 25, 35, 0) 90%); }
 .trends-hero-text { max-width: 56%; padding: 32px 36px; color: #fff; }
 .trends-hero h1 { margin: 0; font-size: 30px; font-weight: 600; letter-spacing: -.02em; line-height: 1.15; text-shadow: 0 1px 12px rgba(120, 15, 25, .25); }
 .trends-hero p { margin: 10px 0 0; font-size: 14.5px; line-height: 1.6; color: rgba(255, 255, 255, .95); text-shadow: 0 1px 8px rgba(120, 15, 25, .25); }
@@ -42,7 +43,7 @@
 /* Phones: the picture keeps the person on the right; a stronger shade covers it under the text */
 @media (max-width: 760px) {
   .trends-hero { min-height: 0; background-position: 82% center; }
-  .trends-hero::before { background: linear-gradient(90deg, rgba(150, 25, 35, .55) 0%, rgba(150, 25, 35, .4) 70%, rgba(150, 25, 35, .25) 100%); }
+  .trends-hero::before { background: rgba(150, 25, 35, .76); }
   .trends-hero-text { max-width: 100%; padding: 24px 20px; }
   .trends-hero h1 { font-size: 24px; }
 }

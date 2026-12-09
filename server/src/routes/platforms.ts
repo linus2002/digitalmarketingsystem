@@ -142,14 +142,27 @@ platformsRouter.post("/:platform/connect", requirePerm("settings.manage"), async
   res.json({ url: c.oauth.authorizeUrl(creds, redirectUri(id), state), redirectUri: redirectUri(id) });
 });
 
+/** Why the last "Connect" failed (shown once on the Settings page, then forgotten). */
+platformsRouter.get("/:platform/oauth-result", requirePerm("settings.manage"), async (req, res) => {
+  const id = String(req.params.platform);
+  if (!isPlatform(id)) return void res.status(404).json({ error: "Not found" });
+  const r = await getSetting<{ error: string; at: number } | null>(`oauth.result.${id}`, null);
+  await setSetting(`oauth.result.${id}`, null, req.user!.id);
+  res.json({ error: r && Date.now() - r.at < 30 * 60_000 ? r.error : null });
+});
+
 // ---------------------------------------------------------------- public (no sign-in)
 
 /** Where Google, TikTok and LinkedIn send the browser back after sign-in. Checked against the one-time state. */
 export const oauthCallbackRouter = Router();
 
 oauthCallbackRouter.get("/:platform/callback", async (req, res) => {
-  const back = (id: string, error?: string) =>
-    res.redirect(`${env.CLIENT_ORIGIN.replace(/\/+$/, "")}/settings?tab=social&social=${encodeURIComponent(id)}${error ? `&error=${encodeURIComponent(error.slice(0, 300))}` : "&ok=1"}`);
+  // The reason a connection failed is kept on the server and fetched by the Settings page (GET /:platform/oauth-result):
+  // provider and token-exchange messages never go into the address bar, where they'd stay in history and logs.
+  const back = async (id: string, error?: string) => {
+    if (error) await setSetting(`oauth.result.${id}`, { error: error.slice(0, 300), at: Date.now() }, null).catch(() => undefined);
+    res.redirect(`${env.CLIENT_ORIGIN.replace(/\/+$/, "")}/settings?tab=social&social=${encodeURIComponent(id)}${error ? "&error=1" : "&ok=1"}`);
+  };
   const id = req.params.platform;
   if (!isPlatform(id) || !CONNECTORS[id].oauth) return void res.status(404).send("Not found");
   const pending = await getSetting<{ state: string; userId: number; at: number } | null>(`oauth.pending.${id}`, null);
@@ -189,9 +202,9 @@ publicMediaRouter.get("/:name", async (req, res) => {
   if (!/^[0-9a-f-]{36}\.(jpg|png|gif|mp4|mov)$/i.test(name)) return void res.status(404).end();
   // The original upload, or its Instagram-ready JPG copy.
   const row = await one(
-    `SELECT CASE WHEN m.ig_storage_name=$1 THEN 'image/jpeg' ELSE m.mime END AS mime FROM media m
-     WHERE (m.storage_name=$1 OR m.ig_storage_name=$1)
-       AND (EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id AND p.status IN ('scheduled','publishing','published'))
+    `SELECT CASE WHEN m.ig_storage_name=$1 THEN 'image/jpeg' WHEN m.subs_storage_name=$1 THEN 'video/mp4' ELSE m.mime END AS mime FROM media m
+     WHERE (m.storage_name=$1 OR m.ig_storage_name=$1 OR m.subs_storage_name=$1)
+       AND (EXISTS (SELECT 1 FROM posts p WHERE (p.media_id = m.id OR m.id = ANY(p.extra_media_ids)) AND p.status IN ('scheduled','publishing','published'))
          -- the cover of such a post's video (Thumbnail Bot)
          OR EXISTS (SELECT 1 FROM media v JOIN posts p ON p.media_id = v.id
                      WHERE v.cover_media_id = m.id AND p.status IN ('scheduled','publishing','published')))`,

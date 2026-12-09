@@ -4,16 +4,18 @@ import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago } from "../lib/format";
 import { useToast } from "../components/Toast";
-import { Alert, Button, ConfirmModal, Empty, IconButton, LoadError, PageHead, SelectField, Skeleton, Switch, Tabs, Tag, TextArea, TextField } from "../components/ui";
+import { Alert, Button, ConfirmModal, Empty, IconButton, LoadError, PageHead, SelectField, Skeleton, Switch, tabPanel, Tabs, Tag, TextArea, TextField } from "../components/ui";
 import { LeaveGuard } from "../components/LeaveGuard";
 import { SocialAccountsTab } from "../components/SocialAccounts";
+import { SchedulingTab } from "../components/SchedulingSettings";
 import "../styles/content.css";
 
-type Tab = "brand" | "facebook" | "social" | "sources" | "privacy" | "system";
+type Tab = "brand" | "scheduling" | "facebook" | "social" | "sources" | "privacy" | "system";
 
 // settings.brand (marketing managers) covers the brand guidelines and trend sources; settings.manage (administrators) covers everything.
 const TABS: { value: Tab; label: string; perm: "settings.brand" | "settings.manage" }[] = [
   { value: "brand", label: "Brand guidelines", perm: "settings.brand" },
+  { value: "scheduling", label: "Scheduling", perm: "settings.brand" },
   { value: "facebook", label: "Facebook connection", perm: "settings.manage" },
   { value: "social", label: "Social accounts", perm: "settings.manage" },
   { value: "sources", label: "Trend sources", perm: "settings.brand" },
@@ -54,9 +56,10 @@ export function SettingsPage() {
     <>
       <LeaveGuard when={dirty} message="Your changes in Settings haven't been saved. Leave without saving?" />
       <PageHead title="Settings" sub={sub} />
-      {allowed.length > 1 && <Tabs value={tab} onChange={go} tabs={allowed.map(({ value, label }) => ({ value, label }))} />}
-      <div className="mt24">
+      {allowed.length > 1 && <Tabs idBase="settings" value={tab} onChange={go} tabs={allowed.map(({ value, label }) => ({ value, label }))} />}
+      <div className="mt24" {...(allowed.length > 1 ? tabPanel("settings", tab) : {})}>
         {tab === "brand" && <BrandTab onDirty={setDirty} />}
+        {tab === "scheduling" && <SchedulingTab onDirty={setDirty} />}
         {tab === "facebook" && <FacebookTab onDirty={setDirty} />}
         {tab === "social" && <SocialAccountsTab />}
         {tab === "sources" && <SourcesTab />}
@@ -317,7 +320,8 @@ function FacebookTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
           onChange={(e) => setToken(e.target.value)}
           placeholder={data.hasToken ? "Saved. Paste a new one to replace it." : "Paste a long-lived Page access token"}
           hint="Stored encrypted. Needs pages_manage_posts, pages_read_engagement, read_insights and pages_messaging."
-          autoComplete="off"
+          // "new-password" stops the browser filling in the admin's own saved password ("off" is ignored for password boxes).
+          autoComplete="new-password"
         />
         <div className="row" style={{ justifyContent: "flex-end" }}>
           <Button variant="primary" loading={busy} disabled={!pageId || (!token && !data.hasToken)} onClick={save}>
@@ -437,7 +441,8 @@ function SourcesTab() {
                   </td>
                   <td>
                     <Switch
-                      label={<span className="sr-only">Enabled</span>}
+                      // Named after the source, so a screen reader doesn't hear a list of identical "Enabled" switches.
+                      label={<span className="sr-only">{s.name} enabled</span>}
                       checked={s.enabled}
                       onChange={async (v) => {
                         if (busyId) return;
@@ -561,7 +566,7 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   const [c, setC] = useState<{ version: string; text: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   /** The confirmation before a run or before lowering the limits, with what it would remove. */
-  const [confirm, setConfirm] = useState<{ kind: "run" | "save"; anonymize: number; deleteUnconsented: number } | null>(null);
+  const [confirm, setConfirm] = useState<{ kind: "run" | "save"; anonymize: number; deleteUnconsented: number; historyLowered?: boolean } | null>(null);
   useEffect(() => {
     if (ret.data) setR(Object.fromEntries(Object.entries(ret.data.retention).map(([k, v]) => [k, String(v)])));
   }, [ret.data]);
@@ -604,13 +609,18 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   /** Looks up what would be removed, then asks. Saving only asks when a limit gets shorter. */
   const ask = async (kind: "run" | "save") => {
     const lowered = values.leadDays < saved.leadDays || values.unconsentedDays < saved.unconsentedDays;
-    if (kind === "save" && !lowered) return void save();
+    // A shorter audit log or AI history limit deletes those older entries on the next run, so it's asked about too.
+    const historyLowered = values.auditDays < saved.auditDays || values.aiLogDays < saved.aiLogDays;
+    if (kind === "save" && !lowered && !historyLowered) return void save();
     setBusy(kind);
     try {
       const lim = kind === "save" ? { leadDays: values.leadDays, unconsentedDays: values.unconsentedDays } : {};
-      const { preview } = await api<{ preview: { anonymize: number; deleteUnconsented: number } }>("/settings/retention/preview", { query: lim });
-      if (kind === "save" && !preview.anonymize && !preview.deleteUnconsented) return void (await save());
-      setConfirm({ kind, ...preview });
+      const { preview } =
+        kind === "save" && !lowered
+          ? { preview: { anonymize: 0, deleteUnconsented: 0 } }
+          : await api<{ preview: { anonymize: number; deleteUnconsented: number } }>("/settings/retention/preview", { query: lim });
+      if (kind === "save" && !preview.anonymize && !preview.deleteUnconsented && !historyLowered) return void (await save());
+      setConfirm({ kind, ...preview, historyLowered: kind === "save" && historyLowered });
     } catch (e) {
       toast.err("Couldn't check what would be removed", (e as Error).message);
     } finally {
@@ -618,11 +628,14 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
     }
   };
   const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+  // Each consent record keeps the version agreed to, so new wording under the old version would misstate what people agreed to.
+  const consentVersionErr =
+    con.data && c.text !== con.data.consent.text && c.version.trim() === con.data.consent.version.trim() ? "The wording changed: give it a new version (e.g. v2)." : null;
   return (
     <div className="grid g2">
       {confirm && (
         <ConfirmModal
-          title={confirm.kind === "run" ? "Run data retention now?" : "Shorten how long inquiries are kept?"}
+          title={confirm.kind === "run" ? "Run data retention now?" : confirm.historyLowered ? "Shorten how long data is kept?" : "Shorten how long inquiries are kept?"}
           warning="Removed personal data can't be recovered."
           confirmLabel={confirm.kind === "run" ? "Run now" : "Save"}
           confirmWord={confirm.anonymize + confirm.deleteUnconsented > 0 ? "remove" : undefined}
@@ -636,11 +649,28 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
           <p>
             {confirm.kind === "run" ? "This run will" : "With the new limits, the next daily run will"}:
           </p>
+          {/* Only the history limits went down: nothing to say about inquiries. */}
+          {!(confirm.historyLowered && !confirm.anonymize && !confirm.deleteUnconsented) && (
           <ul>
             <li>anonymise {plural(confirm.anonymize, "inquiry", "inquiries")} (names, contact details and messages are removed)</li>
             <li>delete {plural(confirm.deleteUnconsented, "conversation", "conversations")} where the person never agreed</li>
           </ul>
+          )}
           {confirm.kind === "run" && <p className="note">Old audit log and AI history entries past their limits are also removed.</p>}
+          {confirm.historyLowered && (
+            <ul>
+              {values.auditDays < saved.auditDays && (
+                <li>
+                  delete audit log entries older than {values.auditDays} days (now kept {saved.auditDays} days)
+                </li>
+              )}
+              {values.aiLogDays < saved.aiLogDays && (
+                <li>
+                  delete AI generation history older than {values.aiLogDays} days (now kept {saved.aiLogDays} days)
+                </li>
+              )}
+            </ul>
+          )}
         </ConfirmModal>
       )}
       <div className="board stackv" style={{ gap: 16 }}>
@@ -666,10 +696,10 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
       <div className="board stackv" style={{ gap: 16 }}>
         <h2 className="section">Consent wording</h2>
         <p className="muted mt0 mb0">Shown on the website form and by the Messenger assistant before any details are collected. Change the version whenever you change the wording; each consent record keeps the version agreed to.</p>
-        <TextField label="Version" value={c.version} onChange={(e) => setC({ ...c, version: e.target.value })} />
+        <TextField label="Version" value={c.version} onChange={(e) => setC({ ...c, version: e.target.value })} error={consentVersionErr} />
         <TextArea label="Wording" value={c.text} onChange={(e) => setC({ ...c, text: e.target.value })} rows={6} hint="{{business}} is replaced with the business name." />
         <div className="row" style={{ justifyContent: "flex-end" }}>
-          <Button variant="primary" loading={busy === "consent"} onClick={() => go("consent", async () => { await api("/settings/consent", { method: "PUT", body: c }); await con.reload(); }, "Consent wording saved")}>
+          <Button variant="primary" loading={busy === "consent"} disabled={!!consentVersionErr} onClick={() => go("consent", async () => { await api("/settings/consent", { method: "PUT", body: c }); await con.reload(); }, "Consent wording saved")}>
             Save
           </Button>
         </div>

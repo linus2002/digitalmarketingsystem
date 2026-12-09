@@ -17,10 +17,23 @@ export function captionFor(p: PlatformKey, text: string, link: string | null, ha
   return `${text}\n\n${link}`;
 }
 
-/** Length as the platform counts it (X counts every link as 23 characters). */
+/**
+ * Length as the platform counts it. X counts every link as 23 characters (with or without https://: "getmeds.ph" is a
+ * link too) and weighs characters: Latin text and common punctuation count 1, everything else (emoji, CJK, most other
+ * scripts) counts 2, as X's own counter does.
+ */
 export function lengthFor(p: PlatformKey, s: string): number {
-  if (p === "twitter") return [...s.replace(/https?:\/\/\S+/g, "x".repeat(23))].length;
-  return [...s].length;
+  if (p !== "twitter") return [...s].length;
+  const linked = s
+    .replace(/https?:\/\/\S+/gi, "".repeat(23))
+    .replace(/(?<![\w@.-])(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+(?:com|net|org|ph|io|co|gov|edu|info|me|app|health|shop|store|biz|asia|ly|gl|tv|ai)(?:\/\S*)?(?![\w-])/gi, "".repeat(23));
+  let n = 0;
+  for (const ch of linked) {
+    const c = ch.codePointAt(0)!;
+    const light = c <= 0x10ff || (c >= 0x2000 && c <= 0x200d) || (c >= 0x2010 && c <= 0x201f) || (c >= 0x2032 && c <= 0x2037);
+    n += light ? 1 : 2;
+  }
+  return n;
 }
 
 /** Why this post can't go to this platform as it is, or null when it can. */

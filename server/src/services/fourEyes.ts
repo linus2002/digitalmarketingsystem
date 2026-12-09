@@ -1,0 +1,48 @@
+import { ROLES, can, type Permission } from "../auth/permissions.js";
+import { usersWithPerm } from "./notifications.js";
+
+// The two-person rule ("four eyes"): whoever wrote or last edited a post doesn't approve it or sign off its wording,
+// whatever their role, administrators included. The one exception is a team with nobody else who could do it (a
+// one-person team), so a post is never stuck for want of a second person.
+
+/** Roles that have a permission, for SQL (badges and filters). */
+export const rolesWith = (perm: Permission) => ROLES.filter((r) => can(r, perm));
+
+/** The people involved in the post's wording: its author and its last editor. */
+const authorsOf = (post: { created_by?: number | null; last_edited_by?: number | null }) =>
+  [post.created_by, post.last_edited_by].filter((u): u is number => typeof u === "number");
+
+/**
+ * Whether this person may approve (perm "posts.approve") or sign off (perm "posts.compliance_signoff") this post.
+ * Their own work only when no one else active could.
+ */
+export async function mayDecide(
+  post: { created_by?: number | null; last_edited_by?: number | null },
+  userId: number,
+  perm: "posts.approve" | "posts.compliance_signoff",
+): Promise<{ ok: boolean; reason: string | null; onlyOne: boolean }> {
+  const authors = authorsOf(post);
+  if (!authors.includes(userId)) return { ok: true, reason: null, onlyOne: false };
+  const others = await usersWithPerm(perm, authors);
+  if (!others.length) return { ok: true, reason: null, onlyOne: true };
+  const what = perm === "posts.approve" ? "approve this post" : "sign off this wording";
+  return {
+    ok: false,
+    onlyOne: false,
+    reason:
+      post.created_by === userId
+        ? `You wrote this post, so someone else needs to ${what}.`
+        : `You made the latest changes to this post, so someone else needs to ${what}.`,
+  };
+}
+
+/**
+ * SQL condition: the post isn't this person's own work, or nobody else active could decide on it. $user is the
+ * placeholder for their id.
+ */
+export function notOwnWorkSql(user: string, perm: Permission, alias = "p") {
+  const roles = rolesWith(perm).map((r) => `'${r}'`).join(",");
+  return `((${alias}.created_by IS DISTINCT FROM ${user} AND ${alias}.last_edited_by IS DISTINCT FROM ${user})
+    OR NOT EXISTS (SELECT 1 FROM users x WHERE x.is_active AND x.role IN (${roles})
+                   AND x.id IS DISTINCT FROM ${alias}.created_by AND x.id IS DISTINCT FROM ${alias}.last_edited_by))`;
+}

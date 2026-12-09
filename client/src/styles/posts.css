@@ -1,8 +1,8 @@
 /* Posts, editor and calendar. Uses the tokens defined in app.css. */
 
 /* ---- Editor preview ---- */
-.pe-video { width: 100%; border-radius: 12px; border: 1px solid var(--rule); background: #000; display: block; max-height: 360px; }
-.pe-video-ph { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border-radius: 12px; border: 1px dashed var(--rule); background: var(--soft); font-size: 13px; }
+.pe-video { width: 100%; border-radius: var(--r-card); border: 1px solid var(--rule); background: #000; display: block; max-height: 360px; }
+.pe-video-ph { display: flex; gap: 12px; align-items: flex-start; padding: 14px; border-radius: var(--r-card); border: 1px dashed var(--rule); background: var(--soft); font-size: 13px; }
 .pe-video-ph > svg { width: 18px; height: 18px; flex: none; color: var(--ink-3); margin-top: 2px; }
 .pe-video-ph b { display: block; }
 .pe-video-ph span { display: block; color: var(--ink-3); margin: 2px 0 6px; }
@@ -110,7 +110,7 @@
 .pcal-whead b { color: var(--ink); font-weight: 600; }
 .pcal-whead:hover { background: var(--soft); }
 .pcal-wcol.today .pcal-whead { background: var(--mint); color: var(--deep); }
-.pcal-card { position: relative; display: grid; gap: 6px; padding: 8px; border-radius: 12px; background: var(--tint); color: var(--tint-ink); text-decoration: none; border: 1px dashed var(--tint-edge); }
+.pcal-card { position: relative; display: grid; gap: 6px; padding: 8px; border-radius: var(--r-card); background: var(--tint); color: var(--tint-ink); text-decoration: none; border: 1px dashed var(--tint-edge); }
 .pcal-card:hover { filter: brightness(.97); }
 .pcal-card-top { display: flex; align-items: center; gap: 5px; font-size: 11.5px; }
 .pcal-card-top b { color: var(--ink); font-weight: 600; }
@@ -120,19 +120,19 @@
 .pcal-thumb-kind { position: absolute; left: 6px; bottom: 6px; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; background: rgba(0,0,0,.6); color: #fff; }
 .pcal-card-pf { position: absolute; right: 12px; bottom: 12px; display: grid; place-items: center; border-radius: 50%; box-shadow: 0 0 0 2px var(--canvas); background: var(--canvas); }
 .pcal-card:has(.pcal-thumb.text) .pcal-card-pf { position: static; justify-self: end; box-shadow: none; }
-.pcal-wplan { height: 40px; border: 1px dashed var(--rule); border-radius: 12px; background: transparent; color: var(--ink-3); cursor: pointer; display: grid; place-items: center; }
+.pcal-wplan { height: 40px; border: 1px dashed var(--rule); border-radius: var(--r-card); background: transparent; color: var(--ink-3); cursor: pointer; display: grid; place-items: center; }
 .pcal-wplan:hover { border-color: var(--primary); color: var(--primary); }
 
 /* Rows (day details and phone agenda) */
 .pcal-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
-.pcal-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; background: var(--tint); color: var(--ink); text-decoration: none; border: 1px dashed var(--tint-edge); }
+.pcal-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px; border-radius: var(--r-card); background: var(--tint); color: var(--ink); text-decoration: none; border: 1px dashed var(--tint-edge); }
 .pcal-row b { display: block; font-size: 13.5px; font-weight: 500; overflow-wrap: anywhere; }
 .pcal-row small { display: block; color: var(--tint-ink); font-size: 12px; }
 .pcal-row:hover { filter: brightness(.97); }
 
 /* Agenda (small screens) */
 .pcal-agenda { display: none; }
-.pcal-agenda > section { border: 1px solid var(--rule); border-radius: 16px; padding: 12px 14px; margin-bottom: 10px; background: var(--canvas); }
+.pcal-agenda > section { border: 1px solid var(--rule); border-radius: var(--r-card); padding: 12px 14px; margin-bottom: 10px; background: var(--canvas); }
 .pcal-agenda > section.today { border-color: var(--primary); }
 .pcal-agenda h3 { font-size: 14px; margin: 0 0 8px; display: flex; justify-content: space-between; align-items: center; gap: 8px; }
 
@@ -148,3 +148,109 @@
 /* ---- Side panel: the smaller actions (unschedule, cancel) sit side by side under the main one ---- */
 .pe-minor-actions { display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px; }
 .pe-minor-actions .btn { width: 100%; justify-content: center; }
+
+/* ---- Scheduling: calendar dates, slots, drag and drop, year view ---- */
+.cal-evs { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; }
+.cal-ev {
+  --ev-bg: var(--soft); --ev-ink: var(--ink-2);
+  display: inline-flex; align-items: center; gap: 3px; max-width: 100%; min-width: 0; padding: 1px 7px; border-radius: var(--r-pill);
+  background: var(--ev-bg); color: var(--ev-ink); font-size: 10.5px; font-weight: 500; line-height: 1.5;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.cal-evs.big .cal-ev { font-size: 12px; padding: 2px 10px; white-space: normal; }
+.cal-ev.k-health { --ev-bg: #fde7f0; --ev-ink: #a3195b; }
+.cal-ev.k-holiday { --ev-bg: var(--warn-bg); --ev-ink: var(--warn); }
+.cal-ev.k-season { --ev-bg: var(--soft); --ev-ink: var(--ink-3); }
+.cal-ev.k-payday { --ev-bg: var(--good-bg); --ev-ink: var(--good); }
+.cal-ev.k-custom { --ev-bg: var(--info-bg); --ev-ink: var(--info); }
+.cal-ev.k-blackout { --ev-bg: var(--bad-bg); --ev-ink: var(--bad); }
+:root[data-theme="dark"] .cal-ev.k-health { --ev-bg: #3a1f2c; --ev-ink: #f5a3c7; }
+.cal-ev-more { font-size: 10.5px; color: var(--ink-3); padding: 1px 2px; }
+
+/* No-post days are hatched; a day being dragged over is outlined. */
+.pcal-day.blackout, .pcal-wcol.blackout { background-image: repeating-linear-gradient(135deg, transparent 0 7px, color-mix(in srgb, var(--bad-bg) 85%, transparent) 7px 9px); }
+.pcal-day.drop-here, .pcal-wcol.drop-here { outline: 2px dashed var(--primary); outline-offset: -3px; background-color: var(--mint); }
+.pcal-wcol.drop-here { border-radius: var(--r-card); }
+.can-drag { cursor: grab; }
+.can-drag:active { cursor: grabbing; }
+
+/* Reserved slots: dashed, waiting to be filled. */
+:is(.pcal-chip, .pcal-card, .pcal-row).s-slot { --tint: var(--canvas); --tint-ink: var(--primary); --tint-edge: var(--primary); }
+button.pcal-chip, button.pcal-card, button.pcal-row { font: inherit; text-align: left; cursor: pointer; width: 100%; }
+.pcal-chip.s-slot b { font-weight: 500; font-size: 12px; }
+.pcal-key .k-slot i { background: var(--canvas); box-shadow: none; border: 1.5px dashed var(--primary); }
+.pcal-key .k-blackout i { background: repeating-linear-gradient(135deg, var(--bad-bg) 0 3px, var(--bad) 3px 4px); box-shadow: none; }
+
+/* Coming up */
+.cal-upcoming { margin-top: 20px; }
+.cal-upcoming ul, .cal-dates { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.cal-upcoming li, .cal-dates li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border-radius: var(--r-card); background: var(--soft-2); }
+.cal-upcoming li .grow { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+.cal-upcoming li .cal-ev { font-size: 12px; padding: 2px 10px; }
+.cal-up-day { display: grid; min-width: 86px; padding: 2px 6px; border: 0; background: none; font: inherit; text-align: left; cursor: pointer; border-radius: 8px; }
+.cal-up-day:hover { background: var(--soft); }
+.cal-up-day b { font-size: 13px; font-weight: 500; }
+.cal-up-day small { font-size: 11.5px; color: var(--ink-3); }
+.cal-dates li .cal-ev { font-size: 12px; padding: 2px 10px; flex: none; }
+
+/* Year view: twelve small months */
+.cal-year { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+.cal-year.is-loading { opacity: .6; }
+.cy-month { border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--canvas); padding: 12px; min-width: 0; }
+.cy-month header { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin-bottom: 8px; }
+.cy-month header b { font-size: 14px; font-weight: 600; }
+.cy-month header small { font-size: 11.5px; color: var(--ink-3); }
+.cy-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
+.cy-dow { font-size: 10px; color: var(--ink-3); text-align: center; }
+.cy-day {
+  position: relative; aspect-ratio: 1; min-width: 0; display: grid; place-items: center; padding: 0; border: 0; border-radius: 6px;
+  font: inherit; font-size: 10.5px; color: var(--ink-2); background: var(--soft-2); cursor: pointer;
+}
+.cy-day:hover { outline: 1.5px solid var(--primary); }
+.cy-day:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.cy-day.l1 { background: color-mix(in srgb, var(--primary) 18%, var(--canvas)); }
+.cy-day.l2 { background: color-mix(in srgb, var(--primary) 38%, var(--canvas)); color: var(--ink); }
+.cy-day.l3 { background: color-mix(in srgb, var(--primary) 62%, var(--canvas)); color: #fff; }
+.cy-day.past { opacity: .55; }
+.cy-day.today { box-shadow: inset 0 0 0 2px var(--ink); }
+.cy-day.blackout { background-image: repeating-linear-gradient(135deg, transparent 0 3px, var(--bad) 3px 4px); }
+.cy-dot { position: absolute; right: 2px; top: 2px; width: 5px; height: 5px; border-radius: 50%; background: #d63384; }
+.cy-camps { list-style: none; margin: 10px 0 0; padding: 0; display: grid; gap: 4px; }
+.cy-camps li { display: grid; gap: 1px; min-width: 0; }
+.cy-bar { display: block; height: 5px; border-radius: var(--r-pill); background: var(--deep); }
+.cy-camps small { font-size: 11px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 1200px) { .cal-year { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
+@media (max-width: 860px) { .cal-year { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 520px) { .cal-year { grid-template-columns: minmax(0, 1fr); } }
+
+/* Settings → Scheduling */
+.sch-slots { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.sch-slots li { display: inline-flex; align-items: center; gap: 4px; padding: 2px 4px 2px 12px; border-radius: var(--r-pill); background: var(--mint); font-size: 13px; }
+.sch-slots li b { font-weight: 600; }
+.sch-slots .btn-icon { width: 26px; height: 26px; }
+.sch-add > * { flex: 0 1 200px; }
+.sch-days { width: fit-content; }
+
+/* Post editor: scheduling tools */
+.pe-sched { display: grid; gap: 10px; }
+.pe-sched-warn { margin: 0; padding-left: 18px; font-size: 13px; color: var(--warn); }
+.pe-pf-times { display: grid; gap: 8px; }
+.pe-pf-times label.pf-time { display: grid; grid-template-columns: 22px 1fr; align-items: center; gap: 8px; }
+
+/* Posts list: picking several */
+th.pick, td.pick { width: 36px; padding-right: 0; }
+th.pick input, td.pick input { width: 16px; height: 16px; accent-color: var(--primary); cursor: pointer; }
+tr.picked td { background: var(--mint); }
+.bulk-bar { margin-left: auto; flex-wrap: wrap; }
+
+/* Phones: platform cards scroll sideways in one row; the posts table keeps only what matters. */
+@media (max-width: 640px) {
+  .pcal-pfs { display: flex; overflow-x: auto; scroll-snap-type: x proximity; padding-bottom: 4px; margin-bottom: 12px; }
+  .pcal-pf { flex: 0 0 auto; scroll-snap-align: start; padding-right: 14px; }
+  .pcal-key { display: none; }
+  .hide-sm { display: none; }
+}
+.cal-upcoming li { flex-wrap: wrap; }
+.cal-upcoming li .grow { flex: 1 1 160px; }
+.overdue-link { border: 0; background: var(--bad-bg); color: var(--bad); font: inherit; font-size: 13px; font-weight: 500; padding: 6px 12px; border-radius: var(--r-pill); cursor: pointer; }
+.overdue-link:hover { text-decoration: underline; }

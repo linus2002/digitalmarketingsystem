@@ -1,5 +1,5 @@
 import { log } from "../../lib/logger.js";
-import { freshToken, http, PlatformError, type Connector, type Creds, type Ctx } from "./core.js";
+import { freshToken, http, n, PlatformError, type Connector, type Creds, type Ctx, type PostStats } from "./core.js";
 
 // YouTube Data API v3. Sign-in with Google (OAuth) gives a refresh token, so the connection keeps working.
 // Until Google verifies the app, videos uploaded through the API are locked to private.
@@ -22,6 +22,97 @@ async function refresh(c: Creds) {
   return r.data;
 }
 const token = (ctx: Ctx) => freshToken(ctx, () => refresh(ctx.creds));
+
+// ---------------------------------------------------------------- comments (Comments inbox)
+
+const YT = "https://www.googleapis.com/youtube/v3";
+const scopeHint = (e: unknown) =>
+  e instanceof PlatformError && /insufficient|permission|scope/i.test(e.message)
+    ? new PlatformError("YouTube needs permission to read and answer comments: press Connect again in Settings → Social accounts → YouTube.")
+    : e;
+
+export interface YoutubeComment {
+  id: string;
+  videoId: string;
+  parentId: string | null;
+  authorId: string | null;
+  authorName: string | null;
+  text: string;
+  at: string;
+}
+
+/** The newest comments (and replies) on the channel's videos, newest first. 1 unit of the daily quota per page. */
+export async function youtubeComments(ctx: Ctx): Promise<YoutubeComment[]> {
+  const t = await token(ctx);
+  const auth = { Authorization: `Bearer ${t}` };
+  try {
+    const ch = await http<{ items?: { id: string }[] }>(`${YT}/channels?part=id&mine=true`, { headers: auth, who: "YouTube", errorOf });
+    const channelId = ch.data.items?.[0]?.id;
+    if (!channelId) return [];
+    type Snip = { authorChannelId?: { value?: string }; authorDisplayName?: string; textOriginal?: string; textDisplay?: string; publishedAt?: string; videoId?: string; parentId?: string };
+    const r = await http<{ items?: { snippet?: { videoId?: string; topLevelComment?: { id: string; snippet?: Snip } }; replies?: { comments?: { id: string; snippet?: Snip }[] } }[] }>(
+      `${YT}/commentThreads?part=snippet,replies&allThreadsRelatedToChannelId=${channelId}&maxResults=50&order=time&textFormat=plainText`,
+      { headers: auth, who: "YouTube", errorOf },
+    );
+    const out: YoutubeComment[] = [];
+    const add = (id: string, s: Snip | undefined, videoId: string, parentId: string | null) => {
+      if (!s) return;
+      out.push({
+        id,
+        videoId,
+        parentId,
+        authorId: s.authorChannelId?.value ?? null,
+        authorName: s.authorDisplayName ?? null,
+        text: s.textOriginal ?? s.textDisplay ?? "",
+        at: s.publishedAt ?? new Date().toISOString(),
+      });
+    };
+    for (const th of r.data.items ?? []) {
+      const top = th.snippet?.topLevelComment;
+      const videoId = th.snippet?.videoId ?? top?.snippet?.videoId ?? "";
+      if (!top) continue;
+      add(top.id, top.snippet, videoId, null);
+      for (const rep of th.replies?.comments ?? []) add(rep.id, rep.snippet, videoId, top.id);
+    }
+    return out;
+  } catch (e) {
+    throw scopeHint(e);
+  }
+}
+
+/** The channel's own id, so our own replies aren't put in the inbox. */
+export async function youtubeChannelId(ctx: Ctx): Promise<string | null> {
+  const t = await token(ctx);
+  const ch = await http<{ items?: { id: string }[] }>(`${YT}/channels?part=id&mine=true`, { headers: { Authorization: `Bearer ${t}` }, who: "YouTube", errorOf });
+  return ch.data.items?.[0]?.id ?? null;
+}
+
+/** Answers under a comment (replies always go under the thread's top comment). */
+export async function youtubeReply(ctx: Ctx, parentId: string, text: string) {
+  const t = await token(ctx);
+  await http(`${YT}/comments?part=snippet`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${t}` },
+    json: { snippet: { parentId, textOriginal: text.slice(0, 10000) } },
+    who: "YouTube",
+    errorOf,
+  }).catch((e) => {
+    throw scopeHint(e);
+  });
+}
+
+/** Holds a comment for review: it disappears from the video until approved in YouTube Studio. */
+export async function youtubeHide(ctx: Ctx, commentId: string) {
+  const t = await token(ctx);
+  await http(`${YT}/comments/setModerationStatus?id=${encodeURIComponent(commentId)}&moderationStatus=heldForReview`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${t}` },
+    who: "YouTube",
+    errorOf,
+  }).catch((e) => {
+    throw scopeHint(e);
+  });
+}
 
 export const youtube: Connector = {
   id: "youtube",
@@ -49,7 +140,8 @@ export const youtube: Connector = {
         client_id: c.clientId,
         redirect_uri: redirectUri,
         response_type: "code",
-        scope: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly",
+        // force-ssl: reading and answering comments (the Comments inbox).
+        scope: "https://www.googleapis.com/auth/youtube.upload https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/youtube.force-ssl",
         access_type: "offline",
         prompt: "consent",
         include_granted_scopes: "true",
@@ -138,5 +230,24 @@ export const youtube: Connector = {
       }
     }
     return { id: r.data.id, url: `https://www.youtube.com/watch?v=${r.data.id}`, raw: cover ? { ...r.data, cover } : r.data };
+  },
+  async stats(ctx, ids) {
+    const t = await token(ctx);
+    const out = new Map<string, PostStats>();
+    // 50 videos per request, 1 unit of the daily quota each.
+    for (let i = 0; i < ids.length; i += 50) {
+      const u = new URL("https://www.googleapis.com/youtube/v3/videos");
+      u.search = new URLSearchParams({ part: "statistics", id: ids.slice(i, i + 50).join(","), maxResults: "50" }).toString();
+      const r = await http<{ items?: { id: string; statistics?: Record<string, string> }[] }>(u.toString(), {
+        headers: { Authorization: `Bearer ${t}` },
+        who: "YouTube",
+        errorOf,
+      });
+      for (const it of r.data.items ?? []) {
+        const s = it.statistics ?? {};
+        out.set(it.id, { views: n(s.viewCount), likes: n(s.likeCount), comments: n(s.commentCount) });
+      }
+    }
+    return out;
   },
 };

@@ -150,14 +150,16 @@ export async function aiStatus(): Promise<AiStatus> {
   return { provider: "ollama", label: "Local AI (Ollama)", model: o.model, ready: true, inquiriesAllowed };
 }
 
-async function claudeChat({ system, prompt, json, effort = "medium", timeoutMs, signal }: ChatOptions): Promise<string> {
+async function claudeChat({ system, prompt, json, effort = "medium", timeoutMs, signal, maxTokens }: ChatOptions): Promise<string> {
   if (!claude) throw new HttpError(503, "Claude isn't set up yet: add ANTHROPIC_API_KEY to .env and restart the app.");
   let response: Anthropic.Beta.BetaMessage;
   try {
     response = await claude.beta.messages.create(
       {
         model: env.CLAUDE_MODEL,
-        max_tokens: 16000,
+        // The caller's limit, with room to think (a few short answers ask for ~100 tokens, which would cut off the
+        // model's reasoning before it answers). 16 000 at most.
+        max_tokens: Math.min(16_000, Math.max(maxTokens ?? 16_000, 2_048)),
         // If a safety classifier declines, the API retries on a suitable model within the same call.
         betas: ["server-side-fallback-2026-07-01"],
         fallbacks: "default",
@@ -165,7 +167,9 @@ async function claudeChat({ system, prompt, json, effort = "medium", timeoutMs, 
         system: json ? `${system}\n\nRespond with a single JSON object only: no prose before or after it, no code fences.` : system,
         messages: [{ role: "user", content: prompt }],
       },
-      { timeout: timeoutMs ?? env.AI_TIMEOUT_MS, signal },
+      // One deadline for the whole call, retries included (the client retries up to twice; each retry used to get the
+      // full time again, so a call could hold an AI slot three times as long as asked).
+      { timeout: timeoutMs ?? env.AI_TIMEOUT_MS, signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs ?? env.AI_TIMEOUT_MS)]) : AbortSignal.timeout(timeoutMs ?? env.AI_TIMEOUT_MS) },
     );
   } catch (err) {
     if (err instanceof Anthropic.APIUserAbortError || signal?.aborted) throw cancelledError();

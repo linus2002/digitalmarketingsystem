@@ -12,7 +12,7 @@ dashboardRouter.get("/", async (req, res) => {
   if (userCan(req, "posts.view")) {
     out.posts = await one(
       `SELECT count(*) FILTER (WHERE status='scheduled' AND scheduled_at < now() + interval '7 days')::int AS scheduled_week,
-              count(*) FILTER (WHERE status='published' AND published_at >= date_trunc('month', now()))::int AS published_month,
+              count(*) FILTER (WHERE status='published' AND published_at >= (date_trunc('month', now() AT TIME ZONE 'Asia/Manila') AT TIME ZONE 'Asia/Manila'))::int AS published_month,
               count(*) FILTER (WHERE status='in_review')::int AS in_review,
               count(*) FILTER (WHERE status='failed')::int AS failed,
               count(*) FILTER (WHERE status IN ('draft','changes_requested') AND created_by=$1)::int AS my_drafts

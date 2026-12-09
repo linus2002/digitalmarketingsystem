@@ -1,12 +1,13 @@
 import { useEffect, useRef, useState } from "react";
-import { useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fmtNum, fromBizInput, POST_STATUS, toBizInput } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
-import { Alert, Avatar, Button, ConfirmModal, LoadError, Modal, PageHead, SelectField, Skeleton, StatusTag, Steps, Tag, TextArea, TextField } from "../components/ui";
+import { Alert, Avatar, Button, ConfirmModal, LoadError, Modal, PageHead, Seg, SelectField, Skeleton, StatusTag, Steps, Tag, TextArea, TextField } from "../components/ui";
 import { MediaPreview, MediaUpload, type UploadedMedia } from "../components/MediaUpload";
+import { GalleryPicker } from "../components/GalleryPicker";
 import { RevisionModal } from "../components/EditorBot";
 import { PostBotsCard } from "../components/BotWatch";
 import { BoldField } from "../components/TextFormat";
@@ -15,6 +16,8 @@ import { LeaveGuard } from "../components/LeaveGuard";
 import { PLATFORM, PLATFORM_KEYS, PlatformPicker, platformsOf, TargetList, type PlatformKey, type Target } from "../components/Platforms";
 import { platformProblem } from "../lib/platformRules";
 import { SuggestedTimes } from "../components/BestTimes";
+import { QueueButton, ScheduleCheckNote, ScheduleTools } from "../components/ScheduleTools";
+import { blackoutOf, type Slot } from "../lib/schedule";
 import "../styles/posts.css";
 
 // ---------------- Shared helpers for the posts pages ----------------
@@ -130,6 +133,8 @@ interface Post {
   media_mime?: string | null;
   media_name?: string | null;
   media_size?: number | null;
+  extra_media_ids?: number[];
+  ig_format?: "feed" | "story";
   image_prompt: string | null;
   link_url: string | null;
   campaign_id: number | null;
@@ -152,6 +157,14 @@ interface Post {
   approved_at: string | null;
   updated_at: string;
   targets?: Target[] | null;
+  expires_at?: string | null;
+  expired_at?: string | null;
+  deadline_missed_at?: string | null;
+}
+interface Decide {
+  ok: boolean;
+  reason: string | null;
+  onlyOne: boolean;
 }
 interface Detail {
   post: Post;
@@ -165,6 +178,8 @@ interface Detail {
     cleared: boolean;
     signoff: { byName: string; at: string; note: string; valid: boolean } | null;
   };
+  /** May this person approve / sign off this post under the two-person rule? onlyOne: allowed because nobody else could. */
+  decide?: { approve: Decide; signoff: Decide };
   links: { code: string; platform: PlatformKey; original_url: string; short_url: string; clicks: number; visitors: number; inquiries: number; last_click: string | null }[];
   preview: string;
 }
@@ -179,9 +194,24 @@ export interface ComplianceIssue {
 }
 type Check = { issues: ComplianceIssue[]; blocking: number; hasDisclaimer: boolean; disclaimer: string };
 
-type Form = { title: string; message: string; hashtags: string; image_url: string; video_url: string; media: UploadedMedia | null; image_prompt: string; link_url: string; campaign_id: string; planned: string; platforms: PlatformKey[] };
+type Form = {
+  title: string;
+  message: string;
+  hashtags: string;
+  image_url: string;
+  video_url: string;
+  media: UploadedMedia | null;
+  /** More uploaded images after the main one (carousel). */
+  extra: number[];
+  ig_format: "feed" | "story";
+  image_prompt: string;
+  link_url: string;
+  campaign_id: string;
+  planned: string;
+  platforms: PlatformKey[];
+};
 
-const EMPTY: Form = { title: "", message: "", hashtags: "", image_url: "", video_url: "", media: null, image_prompt: "", link_url: "", campaign_id: "", planned: "", platforms: ["facebook"] };
+const EMPTY: Form = { title: "", message: "", hashtags: "", image_url: "", video_url: "", media: null, extra: [], ig_format: "feed", image_prompt: "", link_url: "", campaign_id: "", planned: "", platforms: ["facebook"] };
 const EDITABLE = ["draft", "changes_requested", "in_review", "approved", "scheduled", "failed"];
 /** Statuses where a content change sends the post back for approval (matches the server). */
 const RESETS_APPROVAL = ["approved", "scheduled", "in_review", "failed"];
@@ -216,6 +246,8 @@ function formFrom(post: Post): Form {
     image_url: post.image_url ?? "",
     video_url: post.video_url ?? "",
     media: post.media_id && post.media_kind ? { id: post.media_id, kind: post.media_kind, name: post.media_name ?? "Uploaded file", size: post.media_size ?? undefined, mime: post.media_mime ?? null } : null,
+    extra: post.extra_media_ids ?? [],
+    ig_format: post.ig_format ?? "feed",
     image_prompt: post.image_prompt ?? "",
     link_url: post.link_url ?? "",
     campaign_id: post.campaign_id ? String(post.campaign_id) : "",
@@ -256,6 +288,14 @@ export function PostEditorPage() {
   const [comment, setComment] = useState("");
   const [confirm, setConfirm] = useState<null | "delete" | "publish" | "cancel" | "unschedule">(null);
   const [videoBroken, setVideoBroken] = useState(false);
+  /** Someone who approves allowed this post on a no-post date. */
+  const [allowBlackout, setAllowBlackout] = useState(false);
+  /** New post written for a reserved calendar slot (?slot=). */
+  const [slotId, setSlotId] = useState<number | null>(null);
+  const slotPlatforms = useRef(false);
+  /** The form as it is now, to tell whether it changed while a save was on its way. */
+  const formRef = useRef(form);
+  formRef.current = form;
 
   const post = detail.data?.post;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
@@ -290,13 +330,35 @@ export function PostEditorPage() {
     setForm({ ...EMPTY, planned: d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? defaultSlot(d) : "", campaign_id: params.get("campaign") ?? "" });
     setSchedAt(futureBizInput(null));
     setDirty(false);
+    // A reserved slot: its time, topic, platforms and campaign, and the series' starting text.
+    const sid = Number(params.get("slot"));
+    setSlotId(null);
+    if (sid > 0)
+      api<{ slot: Slot }>(`/schedule/slots/${sid}`)
+        .then(({ slot }) => {
+          if (slot.post_id) return toast.err("A post was already written for this slot", "Open it from the calendar.");
+          setSlotId(slot.id);
+          setForm((f) => ({
+            ...f,
+            title: slot.topic,
+            message: slot.series_message ?? f.message,
+            hashtags: (slot.series_hashtags ?? []).join(" ") || f.hashtags,
+            planned: toBizInput(slot.at),
+            campaign_id: slot.campaign_id ? String(slot.campaign_id) : f.campaign_id,
+            platforms: slot.platforms.length ? (slot.platforms as PlatformKey[]) : f.platforms,
+          }));
+          // The slot's own platforms win over the default ones, whichever answer arrives first.
+          if (slot.platforms.length) slotPlatforms.current = true;
+        })
+        .catch((e) => toast.err("Couldn't open the slot", (e as Error).message));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNew, params]);
 
   // A new post starts with the default platforms an admin chose (Settings → Social accounts), unless the
   // writer has already changed anything. Facebook if they can't be loaded.
   const defaults = useLoad(() => (isNew ? api<{ platforms: PlatformKey[] }>("/platforms/defaults") : Promise.resolve(null)), [isNew]);
   useEffect(() => {
-    if (!isNew || dirtyRef.current || !defaults.data?.platforms.length) return;
+    if (!isNew || dirtyRef.current || slotPlatforms.current || !defaults.data?.platforms.length) return;
     setForm((f) => ({ ...f, platforms: defaults.data!.platforms }));
   }, [isNew, defaults.data, params]);
 
@@ -330,20 +392,25 @@ export function PostEditorPage() {
     image_url: form.media ? null : form.image_url.trim() || null,
     video_url: form.media ? null : form.video_url.trim() || null,
     media_id: form.media?.id ?? null,
+    extra_media_ids: form.media?.kind === "image" ? form.extra : [],
+    ig_format: form.ig_format,
     image_prompt: form.image_prompt.trim() || null,
     link_url: form.link_url.trim() || null,
     campaign_id: form.campaign_id ? Number(form.campaign_id) : null,
     platforms: form.platforms,
     ...(post?.status !== "scheduled" ? { scheduled_at: fromBizInput(form.planned) } : {}),
+    ...(isNew && slotId ? { slot_id: slotId } : {}),
   });
 
   /** Runs an action; resolves true on success. The form is only marked saved when `saved` is set. */
   async function run(label: string, fn: () => Promise<unknown>, okMsg?: string, opts: { saved?: boolean; reload?: boolean } = {}): Promise<boolean> {
     setBusy(label);
+    const sent = formRef.current;
     try {
       await fn();
       ownChange.current = true;
-      if (opts.saved) setDirty(false);
+      // Anything typed while the save was on its way stays (and stays unsaved), instead of being replaced by the saved copy.
+      if (opts.saved && formRef.current === sent) setDirty(false);
       if (okMsg) toast.ok(okMsg);
       if (opts.reload !== false) await detail.reload();
       return true;
@@ -425,9 +492,11 @@ export function PostEditorPage() {
   const editable = can("posts.edit") && (isNew || EDITABLE.includes(status));
   const isAuthor = !!post && post.created_by === user?.id;
   const isLastEditor = !!post && post.last_edited_by === user?.id;
-  const isAdmin = user?.role === "admin";
-  const ownWork = (isAuthor || isLastEditor) && !isAdmin;
+  // The two-person rule comes from the server (administrators included; only waived when nobody else could decide).
+  const decide = detail.data?.decide;
+  const ownWork = decide ? !decide.approve.ok : isAuthor || isLastEditor;
   const canApproveThis = can("posts.approve") && !ownWork;
+  const canSignOffThis = can("posts.compliance_signoff") && (decide ? decide.signoff.ok : !(isAuthor || isLastEditor));
   const testMode = appStatus?.publishTestMode === true;
   const pageName = appStatus?.facebook?.pageName || appStatus?.businessName || "Your Page";
 
@@ -446,6 +515,8 @@ export function PostEditorPage() {
       (form.image_url.trim() || null) !== (post.image_url ?? null) ||
       (form.video_url.trim() || null) !== (post.video_url ?? null) ||
       (form.media?.id ?? null) !== (post.media_id ?? null) ||
+      JSON.stringify(form.media?.kind === "image" ? form.extra : []) !== JSON.stringify(post.extra_media_ids ?? []) ||
+      form.ig_format !== (post.ig_format ?? "feed") ||
       (form.link_url.trim() || null) !== (post.link_url ?? null) ||
       [...form.platforms].sort().join() !== [...platformsOf(post)].sort().join());
 
@@ -471,6 +542,8 @@ export function PostEditorPage() {
   const videoUrl = form.video_url.trim();
   const imageUrl = form.image_url.trim();
   const schedIso = fromBizInput(schedAt);
+  // "Now", fixed while the publish dialog is open so its check doesn't run again on every render.
+  const nowIso = confirm === "publish" ? new Date(Math.floor(Date.now() / 600_000) * 600_000).toISOString() : null;
   const compliance = detail.data?.compliance;
   /** Blocking compliance problems without a valid sign-off: approving and scheduling are refused. */
   const complianceBlocked = !!compliance && !compliance.cleared;
@@ -493,7 +566,15 @@ export function PostEditorPage() {
               </span>
             </span>
           ) : (
-            "Write the post, then send it for approval."
+            <>
+              Write the post yourself, then send it for approval.
+              {can("content.generate") && (
+                <>
+                  {" "}
+                  Want a first draft from your notes? <Link to="/studio">Draft it in the AI studio</Link>.
+                </>
+              )}
+            </>
           )
         }
         actions={
@@ -594,10 +675,43 @@ export function PostEditorPage() {
               disabled={!editable}
               onChange={(m) => {
                 // An upload replaces any image or video link.
-                setForm((f) => ({ ...f, media: m, ...(m ? { image_url: "", video_url: "" } : {}) }));
+                setForm((f) => ({ ...f, media: m, ...(m ? { image_url: "", video_url: "" } : {}), ...(m?.kind === "image" ? {} : { extra: [] }) }));
                 setDirty(true);
               }}
             />
+            {form.media?.kind === "image" && (form.platforms.includes("instagram") || form.platforms.includes("facebook") || form.extra.length > 0) && (
+              <GalleryPicker
+                ids={form.extra}
+                disabled={!editable}
+                onChange={(extra) => {
+                  setForm((f) => ({ ...f, extra }));
+                  setDirty(true);
+                }}
+              />
+            )}
+            {form.platforms.includes("instagram") && (form.media || form.image_url || form.video_url) && (
+              <div className="stackv" style={{ gap: 4 }}>
+                <span className="lab-sm">On Instagram, post it as</span>
+                <Seg
+                  label="Instagram format"
+                  value={form.ig_format}
+                  onChange={(v) => {
+                    setForm((f) => ({ ...f, ig_format: v }));
+                    setDirty(true);
+                  }}
+                  options={[
+                    { value: "feed", label: form.extra.length ? "Carousel post" : form.media?.kind === "video" || form.video_url ? "Reel" : "Feed post" },
+                    { value: "story", label: "Story (24 hours)" },
+                  ]}
+                />
+                {form.ig_format === "story" && (
+                  <span className="note mt0">
+                    Stories show the {form.media?.kind === "video" || form.video_url ? "video" : form.extra.length ? "first image" : "image"} only: no caption or hashtags.
+                    Put any text in the picture itself.
+                  </span>
+                )}
+              </div>
+            )}
             {!form.media && !showLinks && !form.image_url && !form.video_url && editable && (
               <button type="button" className="linkish link-toggle" onClick={() => setShowLinks(true)}>
                 Or use a link to an image or video that's already online
@@ -669,6 +783,9 @@ export function PostEditorPage() {
                 }}
               />
             )}
+            {editable && status !== "scheduled" && (
+              <ScheduleCheckNote at={fromBizInput(form.planned)} postId={post?.id} platforms={form.platforms} text={`${form.title}\n${preview}`} />
+            )}
           </div>
         </div>
 
@@ -722,6 +839,7 @@ export function PostEditorPage() {
               onStatus={() => void detail.reload()}
             />
           )}
+          {post && <ScheduleTools post={post} onChanged={() => void detail.reload()} />}
           {post && (
             <div className="board">
               <p className="label">Where it is</p>
@@ -741,7 +859,7 @@ export function PostEditorPage() {
                       </Alert>
                     )}
                     {!compliance.signoff?.valid &&
-                      can("posts.compliance_signoff") &&
+                      canSignOffThis &&
                       (signoffOpen ? (
                         <>
                           <TextArea
@@ -780,6 +898,9 @@ export function PostEditorPage() {
                       ))}
                   </div>
                 )}
+                {compliance && compliance.blocking > 0 && !compliance.signoff?.valid && can("posts.compliance_signoff") && !canSignOffThis && decide?.signoff.reason && (
+                  <p className="note mt0">{decide.signoff.reason}</p>
+                )}
                 {testMode && ["approved", "scheduled", "publishing", "failed"].includes(status) && (
                   <Alert tone="warn" title="Test mode is on">
                     It will be marked published but not sent to any platform.
@@ -793,19 +914,34 @@ export function PostEditorPage() {
                 {status === "in_review" &&
                   (canApproveThis ? (
                     <>
+                      {decide?.approve.onlyOne && (
+                        <p className="note mt0">You're approving your own post because nobody else on the team can approve. Add a second approver on the Users page.</p>
+                      )}
                       <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
                       <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
+                      <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
                       {can("posts.schedule") && (
                         <Button
                           variant="primary"
                           loading={busy === "approve"}
                           disabled={dirty || !schedIso || complianceBlocked}
-                          onClick={() => void run("approve", () => api(`/posts/${id}/approve`, { body: { scheduleAt: schedIso } }), "Approved and scheduled")}
+                          onClick={() => void run("approve", () => api(`/posts/${id}/approve`, { body: { scheduleAt: schedIso, override: allowBlackout } }), "Approved and scheduled")}
                         >
                           Approve and schedule
                         </Button>
                       )}
-                      <Button variant="secondary" loading={busy === "approve-only"} disabled={dirty || complianceBlocked} onClick={() => void run("approve-only", () => api(`/posts/${id}/approve`, { body: {} }), "Approved")}>
+                      <Button
+                        variant="secondary"
+                        loading={busy === "approve-only"}
+                        disabled={dirty || complianceBlocked}
+                        onClick={() =>
+                          void run("approve-only", async () => {
+                            const r = await api<{ queuedAt?: string | null; queueNote?: string | null }>(`/posts/${id}/approve`, { body: {} });
+                            if (r.queuedAt) toast.ok("Approved and queued", `It goes out ${fmtBiz(r.queuedAt)} (${BUSINESS_TZ_LABEL}).`);
+                            else if (r.queueNote) toast.err("Approved", r.queueNote);
+                          }, "Approved")
+                        }
+                      >
                         Approve only
                       </Button>
                       <Button variant="quiet" onClick={() => setChangesOpen(true)}>
@@ -816,7 +952,7 @@ export function PostEditorPage() {
                   ) : (
                     <Alert tone="info" title="Waiting for approval">
                       {can("posts.approve") && ownWork
-                        ? `Another manager has to approve this, because you ${isAuthor ? "wrote it" : "made the latest changes"}.`
+                        ? (decide?.approve.reason ?? `Someone else has to approve this, because you ${isAuthor ? "wrote it" : "made the latest changes"}.`)
                         : isAuthor
                           ? "A marketing manager will review it. You'll see their comments here."
                           : "Only marketing managers can approve posts."}
@@ -826,18 +962,21 @@ export function PostEditorPage() {
                   <>
                     <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
                       <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
+                    <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
                     <Button
                       variant="primary"
                       icon="cal"
                       loading={busy === "schedule"}
-                      disabled={!schedIso || complianceBlocked}
-                      onClick={() => void run("schedule", () => api(`/posts/${id}/schedule`, { body: { scheduledAt: schedIso } }), "Scheduled")}
+                      disabled={!schedIso || complianceBlocked || dirty}
+                      onClick={() => void run("schedule", () => api(`/posts/${id}/schedule`, { body: { scheduledAt: schedIso, override: allowBlackout } }), "Scheduled")}
                     >
                       Schedule
                     </Button>
-                    <Button variant="secondary" disabled={complianceBlocked} onClick={() => setConfirm("publish")}>
+                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onDone={() => void detail.reload()} />
+                    <Button variant="secondary" disabled={complianceBlocked || dirty} onClick={() => setConfirm("publish")}>
                       Publish now
                     </Button>
+                    {dirty && <p className="note mt0">Save your changes first: what's scheduled is the saved version.</p>}
                   </>
                 )}
                 {status === "scheduled" && post.scheduled_at && (
@@ -848,7 +987,7 @@ export function PostEditorPage() {
                         : `That's ${ago(post.scheduled_at)}. Approved by ${post.approved_by_name ?? "—"}.`}
                     </Alert>
                     {can("posts.schedule") && (
-                      <Button variant="secondary" icon="send" disabled={complianceBlocked} onClick={() => setConfirm("publish")}>
+                      <Button variant="secondary" icon="send" disabled={complianceBlocked || dirty} onClick={() => setConfirm("publish")}>
                         Publish now
                       </Button>
                     )}
@@ -881,7 +1020,22 @@ export function PostEditorPage() {
                     </Alert>
                     {can("posts.schedule") && (
                       <>
-                        <Button variant="primary" icon="refresh" loading={busy === "retry"} onClick={() => void run("retry", () => api(`/posts/${id}/retry`, { body: {} }), "Retrying now")}>
+                        <Button variant="primary" icon="refresh" loading={busy === "retry"} onClick={() =>
+                            void run(
+                              "retry",
+                              async () => {
+                                try {
+                                  await api(`/posts/${id}/retry`, { body: {} });
+                                } catch (e) {
+                                  // Today is a no-post date: someone who approves posts can still send it, after confirming.
+                                  const ev = blackoutOf(e);
+                                  if (!ev || !can("posts.approve") || !window.confirm(`Today is a no-post date (${ev.title}). Send it anyway?`)) throw e;
+                                  await api(`/posts/${id}/retry`, { body: { override: true } });
+                                }
+                              },
+                              "Retrying now",
+                            )
+                          }>
                           Try again
                         </Button>
                         <Button variant="quiet" icon="x" loading={busy === "cancel"} onClick={() => setConfirm("cancel")}>
@@ -1138,7 +1292,7 @@ export function PostEditorPage() {
                 variant="primary"
                 loading={busy === "publish-now"}
                 onClick={async () => {
-                  if (await run("publish-now", () => api(`/posts/${id}/publish-now`, { body: {} }), testMode ? "Will be marked published within a minute (Test mode)" : "Publishing within a minute")) setConfirm(null);
+                  if (await run("publish-now", () => api(`/posts/${id}/publish-now`, { body: { override: allowBlackout } }), testMode ? "Will be marked published within a minute (Test mode)" : "Publishing within a minute")) setConfirm(null);
                 }}
               >
                 Publish now
@@ -1146,6 +1300,7 @@ export function PostEditorPage() {
             </>
           }
         >
+          {post && <ScheduleCheckNote at={nowIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />}
           {testMode ? (
             <Alert tone="warn" title="Test mode is on">
               It will be marked published on {platformNames(form.platforms)}, but nothing is sent.

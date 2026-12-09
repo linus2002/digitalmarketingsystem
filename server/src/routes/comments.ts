@@ -7,6 +7,7 @@ import { one, q } from "../lib/db.js";
 import { forbidden, intParam, parse } from "../lib/http.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
 import { getComment, hideComment, privateReply, publicReply, setCommentStatus, syncComments } from "../services/comments.js";
+import { createRule, deleteRule, listRules, matchesRule, RULE_PLATFORMS, updateRule } from "../services/commentRules.js";
 
 // Comments inbox: comments on the Facebook Page's and Instagram account's posts.
 // Seen by the inquiry team (leads.view); answered by people who can reply to inquiries (leads.reply).
@@ -16,7 +17,7 @@ export const commentsRouter = Router();
 
 const listSchema = z.object({
   show: z.enum(["inquiries", "open", "review", "done", "all"]).default("inquiries"),
-  platform: z.enum(["facebook", "instagram", "all"]).default("all"),
+  platform: z.enum(["facebook", "instagram", "youtube", "all"]).default("all"),
 });
 
 commentsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
@@ -53,6 +54,53 @@ commentsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
     canReply: userCan(req, "leads.reply"),
     canReview: userCan(req, "leads.review"),
   });
+});
+
+// ---------------------------------------------------------------- auto-replies
+// The wording goes out with nobody checking each answer, so rules are managed by people who approve wording.
+
+const ruleSchema = z.object({
+  name: z.string().trim().min(1).max(80),
+  keywords: z.array(z.string().trim().max(60)).min(1).max(40),
+  platforms: z.array(z.enum(RULE_PLATFORMS)).min(1),
+  public_reply: z.string().max(1000).nullable(),
+  private_reply: z.boolean(),
+  enabled: z.boolean().default(true),
+});
+
+commentsRouter.get("/rules", requirePerm("leads.view"), async (req, res) => {
+  res.json({ rules: await listRules(), canManage: userCan(req, "templates.approve") });
+});
+
+commentsRouter.post("/rules", requirePerm("templates.approve"), async (req, res) => {
+  const rule = await createRule(parse(ruleSchema, req.body), req.user!.id);
+  await audit(req, "comment_rule.created", "comment_rule", rule!.id, { name: rule!.name });
+  res.status(201).json({ rule });
+});
+
+commentsRouter.put("/rules/:id", requirePerm("templates.approve"), async (req, res) => {
+  const id = intParam(req.params.id);
+  const rule = await updateRule(id, parse(ruleSchema, req.body));
+  await audit(req, "comment_rule.updated", "comment_rule", id, { name: rule.name, enabled: rule.enabled });
+  res.json({ rule });
+});
+
+commentsRouter.delete("/rules/:id", requirePerm("templates.approve"), async (req, res) => {
+  const id = intParam(req.params.id);
+  await deleteRule(id);
+  await audit(req, "comment_rule.deleted", "comment_rule", id);
+  res.json({ ok: true });
+});
+
+/** Tries the rules on a sample comment, without answering anything. */
+commentsRouter.post("/rules/test", requirePerm("leads.view"), async (req, res) => {
+  const { text, platform } = parse(z.object({ text: z.string().max(2000), platform: z.enum(RULE_PLATFORMS).default("facebook") }), req.body);
+  const rules = (await listRules()).filter((r) => r.enabled && r.platforms.includes(platform));
+  for (const r of rules) {
+    const word = matchesRule(text, r.keywords);
+    if (word) return void res.json({ rule: { id: r.id, name: r.name }, word });
+  }
+  res.json({ rule: null });
 });
 
 commentsRouter.post("/sync", requirePerm("leads.view"), async (_req, res) => {

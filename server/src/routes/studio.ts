@@ -214,6 +214,63 @@ studioRouter.post("/generate", requirePerm("content.generate"), aiRateLimit(12, 
   }
 });
 
+// ---------------------------------------------------------------- one caption, rewritten for each platform
+
+const PLATFORM_STYLE: Record<string, string> = {
+  facebook: "Facebook: friendly and complete, 1-3 short paragraphs, up to 3 hashtags at the end.",
+  instagram: "Instagram: a strong first line (it's all people see before 'more'), short lines, emojis only if the brand allows, 5-8 hashtags at the end.",
+  twitter: "X: one or two punchy sentences, at most 250 characters including 1-2 hashtags.",
+  linkedin: "LinkedIn: professional and informative, a clear takeaway, 3-5 short lines, up to 3 hashtags.",
+  tiktok: "TikTok: casual and short, one hook line and a call to watch, 3-5 hashtags.",
+  youtube: "YouTube: a description: first sentence says what the video is about, then 2-3 sentences of detail, then 3 hashtags.",
+};
+
+/** Rewrites a post's caption in each platform's style (Post editor → "A different caption for each platform"). */
+studioRouter.post("/platform-captions", requirePerm("posts.edit"), aiRateLimit(12, 15), oneAtATime("studio"), async (req, res) => {
+  const b = parse(
+    z.object({
+      message: z.string().min(1).max(5000),
+      hashtags: z.array(z.string().max(60)).max(30).default([]),
+      platforms: z.array(z.enum(["facebook", "instagram", "twitter", "linkedin", "tiktok", "youtube"])).min(1).max(6),
+    }),
+    req.body,
+  );
+  const brand = await getBrand();
+  const signal = abortOnDisconnect(res);
+  const prompt = [
+    "Rewrite this social media post for each platform listed. Keep every fact, claim, price and disclaimer exactly as in the original; don't add new claims, medical advice or promises. Write in the same language as the original (English, Filipino or Taglish).",
+    ...b.platforms.map((p) => `- ${PLATFORM_STYLE[p]}`),
+    `Return JSON: {"captions": {${b.platforms.map((p) => `"${p}": "..."`).join(", ")}}}. Put the hashtags inside each caption.`,
+    "",
+    "<<<ORIGINAL>>>",
+    b.message,
+    b.hashtags.length ? `\nHashtags: ${b.hashtags.join(" ")}` : "",
+    "<<<END>>>",
+  ].join("\n");
+  try {
+    const out = await chatJson<{ captions?: Record<string, unknown> }>({
+      system: `${SAFETY}\n\n${brandBrief(brand)}`,
+      prompt,
+      temperature: 0.6,
+      effort: "medium",
+      maxTokens: 300 + b.platforms.length * 320,
+      signal,
+    });
+    const captions: Record<string, { text: string; issues: string[] }> = {};
+    for (const p of b.platforms) {
+      const text = typeof out.captions?.[p] === "string" ? String(out.captions[p]).trim().slice(0, 5000) : "";
+      if (!text) continue;
+      captions[p] = { text, issues: checkCompliance(text, brand, { brandDisclaimer: false }).map((i) => i.text) };
+    }
+    if (!Object.keys(captions).length) throw new HttpError(502, "The AI didn't return any captions. Try again.");
+    res.json({ captions });
+  } catch (err) {
+    if (signal.aborted) return;
+    if (err instanceof HttpError) throw new HttpError(err.status, publicAiError(err.message, isAdmin(req)), err.details);
+    throw err;
+  }
+});
+
 /** Checks text against the brand and compliance rules (used live in the post editor, before saving). */
 studioRouter.post("/check", requirePerm("posts.view"), async (req, res) => {
   const { text } = parse(z.object({ text: z.string().max(10000) }), req.body);

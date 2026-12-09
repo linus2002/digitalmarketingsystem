@@ -305,8 +305,15 @@ leadsRouter.patch("/:id", requirePerm("leads.manage"), async (req, res) => {
   }
   if (changes.includes("needs_review") && b.needs_review === false) sets.push("review_reasons='{}'");
 
+  // Claiming an unassigned inquiry only works while it's still unassigned (two agents can't both take it).
+  const claiming = lead.assigned_to == null && b.assigned_to === req.user!.id;
   await tx(async (c) => {
-    await q(`UPDATE leads SET ${sets.join(", ")}, last_activity_at=now(), updated_at=now() WHERE id=$1`, params, c);
+    const updated = await q(
+      `UPDATE leads SET ${sets.join(", ")}, last_activity_at=now(), updated_at=now() WHERE id=$1${claiming ? " AND assigned_to IS NULL" : ""} RETURNING id`,
+      params,
+      c,
+    );
+    if (!updated.length) throw conflict("Someone else took this inquiry a moment ago. Reload to see who.");
     if (statusChanged && b.status === "opted_out") {
       await q("INSERT INTO consent_records (lead_id, action, consent_version, channel) VALUES ($1,'withdrawn',$2,'staff')", [id, lead.consent_version], c);
       // Drafts waiting for approval must never go out now.
@@ -469,7 +476,7 @@ leadsRouter.post("/", requirePerm("leads.manage"), async (req, res) => {
         destination_country: z.string().trim().min(1, "Enter the country").max(80),
         contact_preference: z.enum(["email", "phone", "whatsapp"]),
         inquiry: z.string().trim().max(3000).optional(),
-        consent_confirmed: z.literal(true, { errorMap: () => ({ message: "Confirm the person agreed to us keeping their details" }) }),
+        consent_confirmed: z.literal(true, { error: "Confirm the person agreed to us keeping their details" }),
       })
       .superRefine((v, ctx) => {
         if (v.contact_preference === "email" && !v.email) ctx.addIssue({ code: "custom", path: ["email"], message: "Enter the email address to reply to" });

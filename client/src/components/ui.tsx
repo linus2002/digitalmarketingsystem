@@ -158,18 +158,18 @@ export function SearchInput({ value, onChange, placeholder }: { value: string; o
   );
 }
 
-export function Check({ label, checked, onChange, type = "checkbox", name }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; type?: "checkbox" | "radio"; name?: string }) {
+export function Check({ label, checked, onChange, type = "checkbox", name, disabled }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; type?: "checkbox" | "radio"; name?: string; disabled?: boolean }) {
   return (
     <label className="check">
-      <input type={type} name={name} checked={checked} onChange={(e) => onChange(e.target.checked)} /> <span>{label}</span>
+      <input type={type} name={name} checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /> <span>{label}</span>
     </label>
   );
 }
 
-export function Switch({ label, checked, onChange }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void }) {
+export function Switch({ label, checked, onChange, disabled }: { label: ReactNode; checked: boolean; onChange: (v: boolean) => void; disabled?: boolean }) {
   return (
     <label className="switch">
-      <input type="checkbox" checked={checked} onChange={(e) => onChange(e.target.checked)} /> {label}
+      <input type="checkbox" checked={checked} disabled={disabled} onChange={(e) => onChange(e.target.checked)} /> {label}
     </label>
   );
 }
@@ -199,10 +199,38 @@ export function Seg<T extends string>({
   );
 }
 
-export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; onChange: (v: T) => void; tabs: { value: T; label: string; n?: number }[] }) {
+export function Tabs<T extends string>({
+  value,
+  onChange,
+  tabs,
+  filter,
+  idBase,
+}: {
+  value: T;
+  onChange: (v: T) => void;
+  tabs: { value: T; label: string; n?: number }[];
+  /** Set when the "tabs" only filter one list (no separate panels): they're then a group of pressed/unpressed
+   *  buttons, since role="tab" promises tab panels that aren't there. The value is the group's accessible name. */
+  filter?: string;
+  /** Ties the tabs to their panel: the content below is marked with tabPanel(idBase, value), so screen readers know
+   *  which tab it belongs to. */
+  idBase?: string;
+}) {
   const listRef = useRef<HTMLDivElement>(null);
-  const baseId = useId();
+  const autoId = useId();
+  const baseId = idBase ?? autoId;
   const current = tabs.some((t) => t.value === value) ? value : tabs[0]?.value;
+  if (filter)
+    return (
+      <div className="tabs" role="group" aria-label={filter}>
+        {tabs.map((t) => (
+          <button key={t.value} type="button" aria-pressed={current === t.value} onClick={() => onChange(t.value)}>
+            {t.label}
+            {t.n !== undefined && <span className="n">{t.n}</span>}
+          </button>
+        ))}
+      </div>
+    );
   // Arrow keys move between tabs (and select them); Home/End jump to the ends. Only the selected tab is in the Tab order.
   function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     const i = tabs.findIndex((t) => t.value === current);
@@ -225,6 +253,7 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
           role="tab"
           type="button"
           aria-selected={current === t.value}
+          aria-controls={idBase ? `${idBase}-panel` : undefined}
           tabIndex={current === t.value ? 0 : -1}
           onClick={() => onChange(t.value)}
         >
@@ -235,6 +264,14 @@ export function Tabs<T extends string>({ value, onChange, tabs }: { value: T; on
     </div>
   );
 }
+
+/** The props for the content under a <Tabs idBase=…>: the panel of the selected tab. */
+export const tabPanel = (idBase: string, value: string) => ({
+  role: "tabpanel" as const,
+  id: `${idBase}-panel`,
+  "aria-labelledby": `${idBase}-tab-${value}`,
+  tabIndex: 0,
+});
 
 // ---------------- Tags ----------------
 export function Tag({ tone = "mute", dot, children, title }: { tone?: Tone; dot?: boolean; children: ReactNode; title?: string }) {
@@ -368,7 +405,22 @@ export function Avatar({ name, white, size }: { name?: string | null; white?: bo
   return <span className={`av ${white ? "w" : ""} ${size ?? ""}`}>{initials(name)}</span>;
 }
 
-export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
+export function Empty({ title, children, action, art = "calendar" }: { title: string; children?: ReactNode; action?: ReactNode; art?: "calendar" | "lost" }) {
+  if (art === "lost")
+    return (
+      <div className="empty">
+        <svg width="120" height="92" viewBox="0 0 120 92" aria-hidden="true">
+          <ellipse cx="60" cy="84" rx="44" ry="5" fill="#d9e6fd" />
+          <circle cx="54" cy="42" r="24" fill="#fff" stroke="#1f5fd6" strokeWidth="2" />
+          <path d="M71 59l16 16" stroke="#1f5fd6" strokeWidth="5" strokeLinecap="round" />
+          <path d="M46 36c2-6 14-6 15 0 1 5-7 6-7 11" fill="none" stroke="#1f5fd6" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="54" cy="53" r="2" fill="#1f5fd6" />
+        </svg>
+        <h3>{title}</h3>
+        {children && <p>{children}</p>}
+        {action}
+      </div>
+    );
   return (
     <div className="empty">
       <svg width="120" height="92" viewBox="0 0 120 92" aria-hidden="true">

@@ -1,4 +1,4 @@
-import { useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useState, type FormEvent, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
@@ -6,26 +6,31 @@ import { Alert, Button, Empty, LinkButton, Modal, Skeleton, TextField, useDocTit
 import { LoginPage } from "./pages/Login";
 import { LandingPage } from "./pages/Landing";
 import { HomePage } from "./pages/Home";
-import { TrendsPage } from "./pages/Trends";
-import { StudioPage } from "./pages/Studio";
 import { PostsPage } from "./pages/Posts";
-import { PostEditorPage } from "./pages/PostEditor";
-import { CalendarPage } from "./pages/Calendar";
 import { CampaignsPage, CampaignDetailPage } from "./pages/Campaigns";
-import { AnalyticsPage } from "./pages/Analytics";
 import { ReportsPage } from "./pages/Reports";
-import { DigestPage } from "./pages/Digest";
 import { BriefPage } from "./pages/Brief";
 import { PublishLogPage, AuditLogPage } from "./pages/Logs";
 import { LeadsPage } from "./pages/Leads";
-import { LeadDetailPage } from "./pages/LeadDetail";
 import { TemplatesPage } from "./pages/Templates";
-import { SettingsPage } from "./pages/Settings";
 import { UsersPage } from "./pages/Users";
 import { PublicInquiryPage } from "./pages/PublicInquiry";
-import { BotsPage } from "./pages/Bots";
 import { AccountPage } from "./pages/Account";
 import { CommentsPage } from "./pages/Comments";
+
+// The biggest pages load only when first opened, so the first screen doesn't wait for all of them.
+const TrendsPage = lazy(() => import("./pages/Trends").then((m) => ({ default: m.TrendsPage })));
+const StudioPage = lazy(() => import("./pages/Studio").then((m) => ({ default: m.StudioPage })));
+const BotsPage = lazy(() => import("./pages/Bots").then((m) => ({ default: m.BotsPage })));
+const PostEditorPage = lazy(() => import("./pages/PostEditor").then((m) => ({ default: m.PostEditorPage })));
+const CalendarPage = lazy(() => import("./pages/Calendar").then((m) => ({ default: m.CalendarPage })));
+const AnalyticsPage = lazy(() => import("./pages/Analytics").then((m) => ({ default: m.AnalyticsPage })));
+const DigestPage = lazy(() => import("./pages/Digest").then((m) => ({ default: m.DigestPage })));
+const LeadDetailPage = lazy(() => import("./pages/LeadDetail").then((m) => ({ default: m.LeadDetailPage })));
+const SettingsPage = lazy(() => import("./pages/Settings").then((m) => ({ default: m.SettingsPage })));
+
+/** The loading placeholder while a page's code arrives (inside the layout, so the menu stays put). */
+const page = (el: ReactNode) => <Suspense fallback={<Skeleton rows={4} />}>{el}</Suspense>;
 
 function NoAccess() {
   useDocTitle("No access");
@@ -42,7 +47,9 @@ function NotFound() {
   useDocTitle("Page not found");
   return (
     <div className="board">
-      <Empty title="There's no page here" action={<LinkButton to="/">Back to home</LinkButton>} />
+      <Empty art="lost" title="There's no page here" action={<LinkButton to="/">Back to home</LinkButton>}>
+        The link may be old, or the page was moved. Use the menu, or go back home.
+      </Empty>
     </div>
   );
 }
@@ -137,28 +144,28 @@ export function App() {
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<HomePage />} />
-        <Route path="trends" element={<Guard perm="trends.view"><TrendsPage /></Guard>} />
-        <Route path="studio" element={<Guard perm="content.generate"><StudioPage /></Guard>} />
-        <Route path="bots" element={<Guard perm="content.generate"><BotsPage /></Guard>} />
+        <Route path="trends" element={<Guard perm="trends.view">{page(<TrendsPage />)}</Guard>} />
+        <Route path="studio" element={<Guard perm="content.generate">{page(<StudioPage />)}</Guard>} />
+        <Route path="bots" element={<Guard perm="content.generate">{page(<BotsPage />)}</Guard>} />
         <Route path="posts" element={<Guard perm="posts.view"><PostsPage /></Guard>} />
-        <Route path="posts/new" element={<Guard perm="posts.edit"><PostEditorPage /></Guard>} />
-        <Route path="posts/:id" element={<Guard perm="posts.view"><PostEditorPage /></Guard>} />
-        <Route path="calendar" element={<Guard perm="posts.view"><CalendarPage /></Guard>} />
+        <Route path="posts/new" element={<Guard perm="posts.edit"><PerRecord>{page(<PostEditorPage />)}</PerRecord></Guard>} />
+        <Route path="posts/:id" element={<Guard perm="posts.view"><PerRecord>{page(<PostEditorPage />)}</PerRecord></Guard>} />
+        <Route path="calendar" element={<Guard perm="posts.view">{page(<CalendarPage />)}</Guard>} />
         <Route path="campaigns" element={<Guard perm="posts.view"><CampaignsPage /></Guard>} />
-        <Route path="campaigns/:id" element={<Guard perm="posts.view"><CampaignDetailPage /></Guard>} />
-        <Route path="analytics" element={<Guard perm="analytics.view"><AnalyticsPage /></Guard>} />
+        <Route path="campaigns/:id" element={<Guard perm="posts.view"><PerRecord><CampaignDetailPage /></PerRecord></Guard>} />
+        <Route path="analytics" element={<Guard perm="analytics.view">{page(<AnalyticsPage />)}</Guard>} />
         <Route path="reports" element={<Guard perm="reports.view"><ReportsPage /></Guard>} />
         <Route path="brief" element={<Guard perm="reports.view"><BriefPage /></Guard>} />
         <Route path="brief/:id" element={<Guard perm="reports.view"><BriefPage /></Guard>} />
-        <Route path="reports/digest" element={<Guard perm="reports.view"><DigestPage /></Guard>} />
-        <Route path="reports/digest/:id" element={<Guard perm="reports.view"><DigestPage /></Guard>} />
+        <Route path="reports/digest" element={<Guard perm="reports.view">{page(<DigestPage />)}</Guard>} />
+        <Route path="reports/digest/:id" element={<Guard perm="reports.view">{page(<DigestPage />)}</Guard>} />
         <Route path="logs/publishing" element={<Guard perm="logs.view"><PublishLogPage /></Guard>} />
         <Route path="logs/audit" element={<Guard perm="audit.view"><AuditLogPage /></Guard>} />
         <Route path="leads" element={<Guard perm="leads.view"><LeadsPage /></Guard>} />
-        <Route path="leads/:id" element={<Guard perm="leads.view"><LeadDetailPage /></Guard>} />
+        <Route path="leads/:id" element={<Guard perm="leads.view"><PerRecord>{page(<LeadDetailPage />)}</PerRecord></Guard>} />
         <Route path="comments" element={<Guard perm="leads.view"><CommentsPage /></Guard>} />
         <Route path="templates" element={<Guard perm="templates.view"><TemplatesPage /></Guard>} />
-        <Route path="settings" element={<Guard anyOf={["settings.manage", "settings.brand"]}><SettingsPage /></Guard>} />
+        <Route path="settings" element={<Guard anyOf={["settings.manage", "settings.brand"]}>{page(<SettingsPage />)}</Guard>} />
         <Route path="users" element={<Guard perm="users.manage"><UsersPage /></Guard>} />
         <Route path="account" element={<AccountPage />} />
         <Route path="login" element={<Navigate to="/" replace />} />
@@ -168,4 +175,13 @@ export function App() {
     {sessionExpired && <SessionExpiredDialog />}
     </>
   );
+}
+
+/**
+ * A fresh page for every record. Going from one post (or inquiry) straight to another reuses the same route, and
+ * without this, half-typed text and open dialogs from the first would carry over to the second.
+ */
+function PerRecord({ children }: { children: ReactNode }) {
+  const { pathname } = useLocation();
+  return <Fragment key={pathname}>{children}</Fragment>;
 }

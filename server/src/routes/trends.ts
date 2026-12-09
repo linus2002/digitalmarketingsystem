@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { one, q } from "../lib/db.js";
-import { badRequest, intParam, notFound, parse } from "../lib/http.js";
+import { badRequest, intParam, notFound, parse, patchOf } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { requirePerm } from "../middleware/auth.js";
 import { env } from "../config/env.js";
@@ -87,7 +87,7 @@ trendsRouter.patch("/sources/:id", requirePerm("settings.brand"), async (req, re
   const current = await one<{ kind: string; query: string | null; url: string | null }>("SELECT kind, query, url FROM trend_sources WHERE id=$1", [id]);
   if (!current) throw notFound("Source");
   const kind = req.body?.kind ?? current.kind;
-  const b = parse(sourceFields.partial(), { ...req.body, ...(req.body?.query !== undefined ? { query: normaliseQuery(req.body, kind) } : {}) });
+  const b = parse(patchOf(sourceFields), { ...req.body, ...(req.body?.query !== undefined ? { query: normaliseQuery(req.body, kind) } : {}) });
   // The same rules as when adding: Google Trends needs a country code (checked against the resulting row), feeds need a public address.
   if (!geoOk({ kind, query: b.query ?? current.query })) throw badRequest(`query: ${geoMsg.message}`);
   // A new address is always checked; switching a source back on re-checks the saved one.

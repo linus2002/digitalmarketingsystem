@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { one, q, tx } from "../lib/db.js";
-import { conflict, forbidden, intParam, notFound, parse } from "../lib/http.js";
+import { conflict, forbidden, intParam, notFound, parse, patchOf } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { requirePerm } from "../middleware/auth.js";
 import { CATEGORY_LABELS, INQUIRY_CATEGORIES } from "../services/guardrails.js";
@@ -35,7 +35,7 @@ templatesRouter.post("/", requirePerm("templates.manage"), async (req, res) => {
 /** A wording change returns the template to draft: only approved wording is ever sent. Renaming doesn't. */
 templatesRouter.patch("/:id", requirePerm("templates.manage"), async (req, res) => {
   const id = intParam(req.params.id);
-  const b = parse(body.partial(), req.body);
+  const b = parse(patchOf(body), req.body);
   const before = await one("SELECT body, status FROM response_templates WHERE id=$1", [id]);
   if (!before) throw notFound("Template");
   if (before.status === "retired") throw conflict("This template is retired. Create a new one instead.");
@@ -59,7 +59,7 @@ templatesRouter.patch("/:id", requirePerm("templates.manage"), async (req, res) 
 
 templatesRouter.post("/:id/approve", requirePerm("templates.approve"), async (req, res) => {
   const id = intParam(req.params.id);
-  const current = await one("SELECT status, updated_by, created_by FROM response_templates WHERE id=$1", [id]);
+  const current = await one("SELECT status, updated_by, created_by, updated_at FROM response_templates WHERE id=$1", [id]);
   if (!current) throw notFound("Template");
   if (current.status === "retired") throw conflict("This template is retired, so it can't be approved.");
   if (current.status !== "draft") throw conflict("This template is already approved.");
@@ -68,8 +68,11 @@ templatesRouter.post("/:id/approve", requirePerm("templates.approve"), async (re
   const t = await tx(async (c) => {
     const row = await one(
       `UPDATE response_templates SET status='approved', approved_by=$2, approved_at=now(), approved_body=body, updated_at=now()
-       WHERE id=$1 AND status='draft' RETURNING *`,
-      [id, req.user!.id],
+       WHERE id=$1 AND status='draft' AND COALESCE(updated_by, created_by) IS DISTINCT FROM $2
+         AND updated_at BETWEEN $3::timestamptz - interval '2 milliseconds' AND $3::timestamptz + interval '2 milliseconds' RETURNING *`,
+      // The four-eyes rule is part of the update itself, and only the version checked above is approved: an edit made
+      // at the same moment (even by the approver) can't slip through.
+      [id, req.user!.id, current.updated_at],
       c,
     );
     if (!row) throw conflict("This template changed while you were approving it. Reload and try again.");

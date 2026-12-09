@@ -5,6 +5,10 @@ dist/
 *.log
 .DS_Store
 uploads/
+server/models/
 
 # Claude plugin local data (databases, caches)
 .claude/data/
+
+# App and supervisor logs (lib/logger.ts, scripts/supervise.mjs)
+logs/

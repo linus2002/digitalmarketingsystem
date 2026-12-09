@@ -48,7 +48,8 @@ redirectRouter.get("/:code", limiter, async (req, res) => {
   }
   const ua = String(req.headers["user-agent"] ?? "");
   if (!isBot(ua)) {
-    const day = new Date().toISOString().slice(0, 10);
+    // A Philippine day (a visitor counts once a day): with the UTC day, one person's clicks at 7 and 9 AM split in two.
+    const day = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
     let referrer: string | null = null;
     try {
       referrer = req.headers.referer ? new URL(String(req.headers.referer)).host.slice(0, 120) : null;

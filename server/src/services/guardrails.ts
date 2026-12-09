@@ -39,13 +39,27 @@ const RULES: { category: InquiryCategory; pattern: RegExp }[] = [
     pattern:
       /\b(dose|dosage|dosing|how (much|many) (should|to) take|side ?effects?|symptoms?|diagnos\w*|is it safe|interact\w*|pregnan\w*|stage [1-4iv]+|my (doctor|oncologist) said|should i (take|stop|start)|treatment plan|chemo cycle|instead of)\b/i,
   },
+  // Filipino and Taglish: medicine, dose, side effects, pregnancy, symptoms, "can I take it", sickness.
+  {
+    category: "medical_question",
+    pattern:
+      /\b(gamot|dosis|ilang (beses|tablet|tableta|mg)|epekto|side effect|buntis|nagpapasuso|sintomas|pwede (ba|po ba)( ko)? (inumin|uminom|itake)|iinumin|masama ba|sakit (ko|ng)|may sakit)\b/i,
+  },
+  // Medicine names by their usual endings (metformin, atorvastatin, losartan, amoxicillin, omeprazole, ...): a comment
+  // naming a medicine is for the pharmaceutical team, whatever else it asks.
+  {
+    category: "medical_question",
+    pattern:
+      /\b\w{2,}(formin|statin|pril|sartan|olol|dipine|cillin|mycin|floxacin|cycline|prazole|tidine|azepam|zolam|oxetine|pramine|gliptin|glitazone|mab|nib|vir|semide|thiazide|parin|xaban|profen|coxib|tadine|lukast|sone|olone|nazole)\b/i,
+  },
+  { category: "prescription", pattern: /\b(reseta|resita|nireseta|niresetahan|may reseta|walang reseta|doktor|duktor)\b/i },
   { category: "prescription", pattern: /\b(prescription|prescribed|rx\b|doctor'?s? (note|order)|without (a )?prescription|refill)\b/i },
   {
     category: "regulatory_import",
     pattern: /\b(import|customs|permit|fda|ema|regulator\w*|registered|registration|approv\w+ in|legal (to|in)|license|licence|compassionate use|named patient)\b/i,
   },
-  { category: "product_availability", pattern: /\b(available|availability|in stock|stock|supply|source|do you (have|carry|sell)|can you get|where (can|to) (i )?(buy|get))\b/i },
-  { category: "pricing_quote", pattern: /\b(price|cost|how much|quote|quotation|discount|payment|pay)\b/i },
+  { category: "product_availability", pattern: /\b(available|availability|in stock|stock|supply|source|do you (have|carry|sell)|can you get|where (can|to) (i )?(buy|get)|meron (ba|po ba|kayo)|mayroon (ba|po ba|kayo)|may stock|saan (makakabili|mabibili|bibili))\b/i },
+  { category: "pricing_quote", pattern: /\b(price|cost|how much|hm|magkano|presyo|quote|quotation|discount|payment|pay)\b/i },
   { category: "shipping_logistics", pattern: /\b(ship|shipping|deliver\w*|courier|cold chain|tracking)\b/i },
   { category: "order_status", pattern: /\b(order (status|number)|my order|where is my)\b/i },
 ];
@@ -191,10 +205,12 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
 }
 
 /** Fingerprint of the wording a compliance sign-off covers. Any change to it needs a new sign-off. */
-export function complianceSig(post: { title?: unknown; message?: unknown; hashtags?: unknown; link_url?: unknown }): string {
-  return createHash("sha256")
-    .update(JSON.stringify([post.title ?? "", post.message ?? "", post.hashtags ?? [], post.link_url ?? null]))
-    .digest("hex");
+export function complianceSig(post: { title?: unknown; message?: unknown; hashtags?: unknown; link_url?: unknown; captions?: unknown }): string {
+  const parts: unknown[] = [post.title ?? "", post.message ?? "", post.hashtags ?? [], post.link_url ?? null];
+  // Each platform's own caption is signed off too (left out when there are none, so older sign-offs stay valid).
+  const own = post.captions && typeof post.captions === "object" ? Object.entries(post.captions as Record<string, string>).filter(([, v]) => v?.trim()).sort() : [];
+  if (own.length) parts.push(own);
+  return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 
 // Opt-out: a short whole-message keyword ("STOP", "unsubscribe", "please stop"), or a clear phrase anywhere in the
@@ -309,7 +325,8 @@ export function fixBrandName(text: string, brandName: string): string {
   const wrong = brandMisspellings(text, brandName);
   if (!wrong.length || /\s/.test(brandName.trim())) return text;
   const name = brandName.trim();
-  return wrong.reduce((t, w) => t.replace(new RegExp(`(?<![\p{L}\p{N}])${escapeRe(w)}(?![\p{L}\p{N}])`, "gu"), name), text);
+  // "\\p" in a template string, so the RegExp gets \p{L} (a plain "\p" would become just "p" and lose the word edges).
+  return wrong.reduce((t, w) => t.replace(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(w)}(?![\\p{L}\\p{N}])`, "gu"), name), text);
 }
 
 /**

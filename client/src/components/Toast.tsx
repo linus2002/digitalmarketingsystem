@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icons";
 
 interface ToastItem {
@@ -16,15 +16,78 @@ const Ctx = createContext<(t: Omit<ToastItem, "id">) => void>(() => undefined);
 
 export function ToastProvider({ children }: { children: ReactNode }) {
   const [items, setItems] = useState<ToastItem[]>([]);
-  const push = useCallback((t: Omit<ToastItem, "id">) => {
-    const id = Date.now() + Math.random();
-    setItems((xs) => [...xs.slice(-3), { ...t, id }]);
-    setTimeout(() => setItems((xs) => xs.filter((x) => x.id !== id)), t.ms ?? (t.bad ? 8000 : 4500));
+  // Each toast's timer, and the time it has left. While the pointer is over the toasts or focus is in one (e.g. on
+  // Undo), the timers stop, so nobody loses a message or its Undo while reading or reaching for it.
+  const timers = useRef(new Map<number, { timer?: number; due: number; left: number }>());
+  const paused = useRef(false);
+  const hover = useRef(false);
+  const focus = useRef(false);
+  const remove = useCallback((id: number) => {
+    window.clearTimeout(timers.current.get(id)?.timer);
+    timers.current.delete(id);
+    setItems((xs) => xs.filter((x) => x.id !== id));
   }, []);
+  const push = useCallback(
+    (t: Omit<ToastItem, "id">) => {
+      const id = Date.now() + Math.random();
+      setItems((xs) => [...xs.slice(-3), { ...t, id }]);
+      const ms = t.ms ?? (t.bad ? 8000 : 4500);
+      timers.current.set(id, { due: Date.now() + ms, left: ms, timer: paused.current ? undefined : window.setTimeout(() => remove(id), ms) });
+    },
+    [remove],
+  );
+  const pauseOrResume = () => {
+    const stop = hover.current || focus.current;
+    if (stop === paused.current) return;
+    paused.current = stop;
+    const now = Date.now();
+    timers.current.forEach((x, id) => {
+      if (stop) {
+        window.clearTimeout(x.timer);
+        x.timer = undefined;
+        x.left = Math.max(0, x.due - now);
+      } else {
+        // Back from a pause: at least a moment more, so a toast doesn't vanish the instant the pointer leaves.
+        const left = Math.max(x.left, 1500);
+        x.due = now + left;
+        x.timer = window.setTimeout(() => remove(id), left);
+      }
+    });
+  };
+  // A toast with focus in it was closed (Undo or ×): no blur event comes for a removed button, so check here.
+  const stack = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (focus.current && !stack.current?.contains(document.activeElement)) {
+      focus.current = false;
+      pauseOrResume();
+    }
+  });
   return (
     <Ctx.Provider value={push}>
       {children}
-      <div className="toast-stack" role="status" aria-live="polite">
+      <div
+        ref={stack}
+        className="toast-stack"
+        role="status"
+        aria-live="polite"
+        onMouseEnter={() => {
+          hover.current = true;
+          pauseOrResume();
+        }}
+        onMouseLeave={() => {
+          hover.current = false;
+          pauseOrResume();
+        }}
+        onFocus={() => {
+          focus.current = true;
+          pauseOrResume();
+        }}
+        onBlur={(e) => {
+          if (e.currentTarget.contains(e.relatedTarget as Node | null)) return;
+          focus.current = false;
+          pauseOrResume();
+        }}
+      >
         {items.map((t) => (
           <div key={t.id} className="toast">
             <span className={`tick ${t.bad ? "bad" : ""}`}>
@@ -40,13 +103,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 className="toast-action"
                 onClick={() => {
                   t.action!.onClick();
-                  setItems((xs) => xs.filter((x) => x.id !== t.id));
+                  remove(t.id);
                 }}
               >
                 {t.action.label}
               </button>
             )}
-            <button aria-label="Dismiss" onClick={() => setItems((xs) => xs.filter((x) => x.id !== t.id))}>
+            <button type="button" className="toast-close" aria-label="Dismiss" onClick={() => remove(t.id)}>
               ×
             </button>
           </div>

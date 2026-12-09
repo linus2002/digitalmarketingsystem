@@ -58,11 +58,12 @@ function parseRange(query: unknown): { from: string; to: string } {
 // SQL fragments: $1 = from date, $2 = to date (inclusive), both Philippine days.
 const START = `(($1::date)::timestamp AT TIME ZONE 'Asia/Manila')`;
 const END = `((($2::date) + 1)::timestamp AT TIME ZONE 'Asia/Manila')`;
+const WHEN_OUT = `COALESCE(p.published_at, (SELECT min(t.published_at) FROM post_targets t WHERE t.post_id=p.id AND t.status='published'), CASE WHEN p.status='failed' THEN p.scheduled_at END)`;
 
 async function campaignRows(from: string, to: string) {
   return q(
     `SELECT c.id, c.name, c.status, c.start_date, c.end_date,
-       count(p.id) FILTER (WHERE p.status='published')::int AS published,
+       count(p.id) FILTER (WHERE p.status='published' OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published'))::int AS published,
        count(p.id) FILTER (WHERE p.status='failed')::int AS failed,
        COALESCE(sum(f.reach),0)::int AS reach, COALESCE(sum(f.impressions),0)::int AS impressions,
        COALESCE(sum(f.reactions),0)::int AS reactions, COALESCE(sum(f.comments),0)::int AS comments,
@@ -72,7 +73,9 @@ async function campaignRows(from: string, to: string) {
        (SELECT count(*)::int FROM leads ld JOIN short_links sl ON sl.id=ld.link_id
         WHERE sl.campaign_id=c.id AND ld.created_at >= ${START} AND ld.created_at < ${END} AND ld.consent_given) AS inquiries
      FROM campaigns c
-     LEFT JOIN posts p ON p.campaign_id=c.id AND p.published_at >= ${START} AND p.published_at < ${END}
+     -- When the post went out (or, for one that failed, when it was due): failed posts have no published_at, and a
+     -- partly published one has it only on the platforms that worked.
+     LEFT JOIN posts p ON p.campaign_id=c.id AND ${WHEN_OUT} >= ${START} AND ${WHEN_OUT} < ${END}
      LEFT JOIN fb_page_posts f ON f.fb_post_id=p.fb_post_id
      GROUP BY c.id ORDER BY reach DESC, c.name`,
     [from, to],

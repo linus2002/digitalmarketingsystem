@@ -135,7 +135,8 @@ export async function gatherStats(weekStart: string): Promise<DigestStats> {
   const rank = (p: DigestPost) => (p.engagement ?? 0) * 1_000_000 + (p.reach ?? 0);
   const sorted = [...withStats].sort((a, b) => rank(b) - rank(a));
   const best = sorted[0] ?? null;
-  const worst = sorted.length > 1 ? sorted[sorted.length - 1] : null;
+  // The least engaging post only when it actually did worse than the best (all on 0 means there's no "worst").
+  const worst = sorted.length > 1 && rank(sorted[sorted.length - 1]) < rank(sorted[0]) ? sorted[sorted.length - 1] : null;
 
   const byFormat = ["video", "image", "link", "text"]
     .map((format) => {
@@ -211,7 +212,8 @@ export function rulesSummary(s: DigestStats): DigestSummary {
   if (t.inquiries > p.inquiries) worked.push(`Inquiries went up: ${t.inquiries} this week against ${p.inquiries} the week before.`);
   if (s.worst) flopped.push(`"${s.worst.title}" had the least engagement (${s.worst.engagement ?? 0}).`);
   if (t.failed) flopped.push(`${t.failed} post${t.failed === 1 ? "" : "s"} failed to publish.`);
-  if (s.measured && t.reach < p.reach) flopped.push(`Reach dropped ${pct(t.reach, p.reach)} from the week before.`);
+  // "Reach dropped 40%", not "dropped -40%".
+  if (s.measured && t.reach < p.reach) flopped.push(`Reach dropped ${pct(t.reach, p.reach).replace(/^-/, "")} from the week before.`);
   const suggestions: string[] = [];
   if (topFormat) suggestions.push(`Plan more ${topFormat.format} posts this week, since they did best.`);
   if (s.nextWeek.emptyDays.length) suggestions.push(`Fill the empty days this week: ${s.nextWeek.emptyDays.join(", ")}.`);

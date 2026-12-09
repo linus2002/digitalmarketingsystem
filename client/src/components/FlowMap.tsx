@@ -465,6 +465,7 @@ export function FlowMap({ stage, onPick, text }: { stage: number; onPick: (b: Bo
   const cards = useRef<(HTMLElement | null)[]>([]);
   const [lines, setLines] = useState<Line[]>([]);
   const [box, setBox] = useState({ w: 0, h: 0 });
+  const textKey = JSON.stringify(text);
 
   useLayoutEffect(() => {
     const el = wrap.current;
@@ -491,10 +492,18 @@ export function FlowMap({ stage, onPick, text }: { stage: number; onPick: (b: Bo
       );
     };
     measure();
+    // Re-measured when anything that moves the cards changes: the wrapper's size, each card's own size (new text, or
+    // the web font arriving late and reflowing it), not only when the stage changes.
     const ro = new ResizeObserver(measure);
     ro.observe(el);
-    return () => ro.disconnect();
-  }, [stage]);
+    for (const c of cards.current) if (c) ro.observe(c);
+    let live = true;
+    void document.fonts?.ready.then(() => live && measure());
+    return () => {
+      live = false;
+      ro.disconnect();
+    };
+  }, [stage, textKey]);
 
   return (
     <div className="jm-host">

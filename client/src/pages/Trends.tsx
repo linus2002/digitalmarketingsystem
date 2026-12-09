@@ -177,7 +177,8 @@ export function TrendsPage() {
               </Alert>
             </div>
           )}
-          {snap.google && snap.google.scanned > 0 && <GoogleNow google={snap.google} pending={pending} />}
+          {/* Shown when there are searches, or the health news that stands in for them (even if the searches feed failed). */}
+          {snap.google && (snap.google.scanned > 0 || snap.google.items.length > 0) && <GoogleNow google={snap.google} pending={pending} />}
           <h2 className="trend-h" style={{ marginBottom: 14 }}>
             In the news this week
           </h2>
@@ -257,10 +258,12 @@ export function TrendsPage() {
   );
 }
 
-function GoogleNow({ google, pending }: { google: { scanned: number; items: GoogleTrend[] }; pending: boolean }) {
+function GoogleNow({ google, pending }: { google: { scanned: number; items: GoogleTrend[]; health?: string[] }; pending: boolean }) {
   const { can } = useAuth();
   const nav = useNavigate();
-  const searches = google.items.filter((g) => g.matchedBy !== "news").length;
+  const shown = google.items.filter((g) => g.matchedBy !== "news").length;
+  // All the searches judged health-related, not just the few shown (older scans only know the shown ones).
+  const searches = Math.max(shown, google.health?.length ?? 0);
   const showingNews = google.items.length > 0 && searches === 0;
   return (
     <section style={{ marginBottom: 28 }}>

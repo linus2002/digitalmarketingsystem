@@ -7,7 +7,8 @@ import { change, digestPdf, weekLabel, type DigestData } from "../lib/digestPdf"
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
 import { Alert, Button, Empty, LoadError, PageHead, SelectField, Skeleton, Tag, useDocTitle } from "../components/ui";
-import { PlatformIcon, type PlatformKey } from "../components/Platforms";
+import { ReportsNav } from "../components/ReportsNav";
+import { PLATFORM, PlatformIcon, type PlatformKey } from "../components/Platforms";
 import { useAppStatus } from "./PostEditor";
 import "../styles/digest.css";
 
@@ -137,6 +138,7 @@ export function DigestPage() {
           </>
         }
       />
+      <ReportsNav />
       {list.error && <LoadError error={list.error} retry={list.reload} />}
       {writing.length > 0 && (
         <Alert tone="info" title="Writing a digest">
@@ -224,7 +226,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
               <p className="muted mt0">{best.excerpt}</p>
               <div className="row" style={{ gap: 6 }}>
                 {best.platforms.map((pf) => (
-                  <PlatformIcon key={pf} p={pf as PlatformKey} size={16} />
+                  <PlatformIcon key={pf} p={pf as PlatformKey} size={16} label={PLATFORM[pf as PlatformKey]?.label ?? pf} />
                 ))}
                 <Tag tone="outline">{best.format}</Tag>
                 <span className="note mt0">{best.published}</span>
@@ -314,7 +316,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
                     <td>
                       <span className="row" style={{ gap: 4 }}>
                         {x.platforms.map((pf) => (
-                          <PlatformIcon key={pf} p={pf as PlatformKey} size={16} />
+                          <PlatformIcon key={pf} p={pf as PlatformKey} size={16} label={PLATFORM[pf as PlatformKey]?.label ?? pf} />
                         ))}
                       </span>
                     </td>

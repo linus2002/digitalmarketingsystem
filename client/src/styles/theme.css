@@ -38,7 +38,7 @@
   --ink-2: #c3c5cb;
   --ink-3: #8f939c;
   --rule: #2a2d33;
-  --outline: #575b64;
+  --outline: #72767f;     /* field, checkbox and switch borders: at least 3:1 on the dark surfaces */
   --canvas: #17191d;
   --bench: #111316;
   --soft: #222429;
@@ -66,6 +66,16 @@
   --line-ink: #9fb7f3;
 }
 :root[data-theme="dark"] .side { border-right-color: var(--rule); }
+/* The main blue is too dark for text on the dark page (3:1); outline buttons use the lighter blue (6.4:1) */
+:root[data-theme="dark"] .btn-secondary { border-color: var(--blue-light); color: var(--blue-light); }
+/* The "working" purple is too dark to read on the dark page */
+:root[data-theme="dark"] .bot-chip.s-working small { color: #a08cff; }
+/* Blue text links on the dark page ("See all", "+ 2 more", the landing page's small headings): the lighter blue */
+:root[data-theme="dark"] :is(.attention-more, .pcal-more, .lp-eyebrow, .lp-foot-in a:not(.btn)) { color: var(--blue-light); }
+/* Each bot's role in its own colour, lightened so it reads on the dark page */
+:root[data-theme="dark"] .lp-bot-role { color: color-mix(in srgb, var(--bot) 55%, #fff); }
+/* Dark mode's status green is light, so the tick on it is dark */
+:root[data-theme="dark"] .step.done i { color: #0d2316; }
 
 /* Colors used as backgrounds behind white text: keep them strong in dark */
 :root[data-theme="dark"] .btn-danger,

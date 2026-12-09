@@ -784,23 +784,29 @@ export function BotOffice({ views, selected, onSelect, motion }: { views: Record
     let visible = true;
     const io = typeof IntersectionObserver !== "undefined" && wrapRef.current ? new IntersectionObserver(([e]) => (visible = e.isIntersecting)) : null;
     if (io && wrapRef.current) io.observe(wrapRef.current);
+    // While out of view the simulation doesn't run at all (a check twice a second instead of every frame); the time
+    // missed is caught up in one go when the office is seen again.
+    let idle = 0;
     const loop = (now: number) => {
+      if (!visible || document.visibilityState !== "visible") {
+        idle = window.setTimeout(() => (raf = requestAnimationFrame(loop)), 500);
+        return;
+      }
       const elapsed = now - last;
       last = now;
       if (elapsed > 100) catchUp(agents.current, viewsRef.current, now - elapsed, now);
       else step(agents.current, viewsRef.current, elapsed / 1000, now);
-      if (visible && document.visibilityState === "visible") {
-        // Up to 60 frames a second (not more on fast screens): each frame is cheap because still things are reused.
-        if (now - drawn > 15) {
-          drawn = now;
-          setT(now);
-        }
+      // Up to 60 frames a second (not more on fast screens): each frame is cheap because still things are reused.
+      if (now - drawn > 15) {
+        drawn = now;
+        setT(now);
       }
       raf = requestAnimationFrame(loop);
     };
     raf = requestAnimationFrame(loop);
     return () => {
       cancelAnimationFrame(raf);
+      window.clearTimeout(idle);
       io?.disconnect();
     };
   }, [motion]);

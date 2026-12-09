@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { env } from "../config/env.js";
-import { parse } from "../lib/http.js";
+import { badRequest, parse } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import {
   getBrand,
@@ -107,6 +107,11 @@ settingsRouter.get("/consent", requirePerm("settings.manage"), async (_req, res)
 
 settingsRouter.put("/consent", requirePerm("settings.manage"), async (req, res) => {
   const b = parse(z.object({ version: z.string().min(1).max(40), text: z.string().min(20).max(2000) }), req.body);
+  // Changed wording needs a new version: consent records name the version a person agreed to, and the public form
+  // only notices a change by its version, so the same version must always mean the same words.
+  const current = await getConsent();
+  if (b.text.trim() !== current.text.trim() && b.version.trim() === current.version.trim())
+    throw badRequest("version: The wording changed, so give it a new version (for example today's date). People who agreed to the old wording keep that record.");
   await setSetting("consent", b, req.user!.id);
   await audit(req, "settings.consent_updated", "settings", "consent", { version: b.version });
   res.json({ consent: b });

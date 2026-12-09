@@ -1,11 +1,13 @@
 import { Router } from "express";
 import { z } from "zod";
 import { q } from "../lib/db.js";
-import { parse } from "../lib/http.js";
+import { HttpError, parse } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { getMetaPage, getSetting } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
-import { syncAnalytics } from "../services/analyticsSync.js";
+import { exclusiveSync, isSyncing, syncAnalytics } from "../services/analyticsSync.js";
+import { syncPlatformStats } from "../services/platformStats.js";
+import { connectedPlatforms, PLATFORM_IDS, PLATFORM_LABEL } from "../services/platforms/index.js";
 import { bestTimes } from "../services/bestTimes.js";
 import { checkConnection } from "../services/meta.js";
 
@@ -78,10 +80,67 @@ analyticsRouter.get("/posts", requirePerm("analytics.view"), async (_req, res) =
   res.json({ posts });
 });
 
+/**
+ * Every platform side by side: totals per platform for posts published in the period, and the best posts across
+ * all of them. Numbers come from each platform (post_stats), refreshed by the sync.
+ */
+analyticsRouter.get("/platforms", requirePerm("analytics.view"), async (req, res) => {
+  const { days } = parse(z.object({ days: z.coerce.number().int().min(7).max(90).default(28) }), req.query);
+  const since = String(days);
+  const totals = await q(
+    `SELECT t.platform, count(*)::int AS posts, count(s.target_id)::int AS measured,
+            sum(s.views)::bigint AS views, sum(s.reach)::bigint AS reach, sum(s.likes)::bigint AS likes,
+            sum(s.comments)::bigint AS comments, sum(s.shares)::bigint AS shares, sum(s.saves)::bigint AS saves,
+            sum(s.clicks)::bigint AS clicks
+     FROM post_targets t LEFT JOIN post_stats s ON s.target_id = t.id
+     WHERE t.status='published' AND COALESCE(t.published_at, t.updated_at) >= now() - ($1 || ' days')::interval
+       AND (t.external_id IS NULL OR t.external_id NOT LIKE 'dryrun_%')
+     GROUP BY t.platform`,
+    [since],
+  );
+  const top = await q(
+    `SELECT t.platform, t.external_url, t.published_at, p.id AS post_id, p.title, s.views, s.reach, s.likes, s.comments,
+            s.shares, s.saves, s.clicks,
+            (COALESCE(s.likes,0) + COALESCE(s.comments,0) + COALESCE(s.shares,0) + COALESCE(s.saves,0)) AS engagement
+     FROM post_stats s JOIN post_targets t ON t.id = s.target_id JOIN posts p ON p.id = t.post_id
+     WHERE COALESCE(t.published_at, t.updated_at) >= now() - ($1 || ' days')::interval
+     ORDER BY engagement DESC, COALESCE(s.views,0) DESC LIMIT 15`,
+    [since],
+  );
+  const connected = await connectedPlatforms();
+  const lastSync = await getSetting("stats.lastSync", null);
+  const num = (v: unknown) => (v == null ? null : Number(v));
+  res.json({
+    days,
+    lastSync,
+    platforms: PLATFORM_IDS.map((id) => {
+      const t = totals.find((r) => r.platform === id);
+      return {
+        id,
+        label: PLATFORM_LABEL[id],
+        connected: connected[id],
+        posts: t?.posts ?? 0,
+        measured: t?.measured ?? 0,
+        views: num(t?.views), reach: num(t?.reach), likes: num(t?.likes), comments: num(t?.comments),
+        shares: num(t?.shares), saves: num(t?.saves), clicks: num(t?.clicks),
+      };
+    }),
+    top: top.map((r) => ({ ...r, views: num(r.views), reach: num(r.reach), likes: num(r.likes), comments: num(r.comments), shares: num(r.shares), saves: num(r.saves), clicks: num(r.clicks), engagement: Number(r.engagement) })),
+  });
+});
+
 analyticsRouter.post("/sync", requirePerm("analytics.sync"), async (req, res) => {
-  const result = await syncAnalytics();
-  await audit(req, "analytics.synced", undefined, undefined, { ok: result.ok });
-  res.json({ result });
+  if (isSyncing()) throw new HttpError(409, "A sync is already running. The numbers update when it finishes.");
+  // Pressed again within 5 minutes: the numbers can't have changed much, and each sync spends the Page's Graph allowance.
+  // (Only after a sync that worked: after a failure, trying again straight away is the point.)
+  const last = await getSetting<{ at?: string; ok?: boolean } | null>("meta.lastSync", null);
+  const since = last?.at && last.ok !== false ? Date.now() - new Date(last.at).getTime() : Infinity;
+  if (since < 5 * 60_000) throw new HttpError(429, `Synced ${Math.max(1, Math.round(since / 60_000))} min ago. Try again in a few minutes.`);
+  const both = await exclusiveSync(async () => ({ result: await syncAnalytics(), platforms: await syncPlatformStats() }));
+  if (!both) throw new HttpError(409, "A sync is already running. The numbers update when it finishes.");
+  const { result, platforms } = both;
+  await audit(req, "analytics.synced", undefined, undefined, { ok: result.ok, platforms: platforms.map((p) => ({ p: p.platform, ok: !p.error })) });
+  res.json({ result, platforms });
 });
 
 analyticsRouter.get("/connection", requirePerm("analytics.view"), async (_req, res) => {

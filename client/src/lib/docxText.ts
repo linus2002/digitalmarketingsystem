@@ -2,9 +2,30 @@
 // word/document.xml. The browser's own DecompressionStream unzips it. Paragraphs become lines; an empty
 // paragraph (a blank line in Word) becomes a blank line, so captions separated that way stay separate.
 
+/** The text of a caption file is small: anything that unpacks beyond this is refused (a "zip bomb" can't fill memory). */
+const MAX_XML = 20 * 1024 * 1024;
+
 async function inflateRaw(data: Uint8Array): Promise<Uint8Array> {
-  const stream = new Blob([new Uint8Array(data)]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-  return new Uint8Array(await new Response(stream).arrayBuffer());
+  const reader = new Blob([new Uint8Array(data)]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+  const parts: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > MAX_XML) {
+      await reader.cancel().catch(() => undefined);
+      throw new Error("This Word file is too large to read as text. Copy the captions into a smaller file.");
+    }
+    parts.push(value);
+  }
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const p of parts) {
+    out.set(p, at);
+    at += p.byteLength;
+  }
+  return out;
 }
 
 /** Finds one file in the zip using the central directory (sizes there are reliable). */
@@ -46,9 +67,17 @@ async function unzipEntry(buf: ArrayBuffer, wanted: string): Promise<Uint8Array 
 
 export async function docxText(file: File): Promise<string> {
   if (typeof DecompressionStream === "undefined") throw new Error("This browser can't read Word files. Use Chrome or Edge, or save it as .txt.");
-  const xml = await unzipEntry(await file.arrayBuffer(), "word/document.xml");
+  let xml: Uint8Array | null;
+  try {
+    xml = await unzipEntry(await file.arrayBuffer(), "word/document.xml");
+  } catch (err) {
+    // A damaged file points past its own end: say so plainly instead of a technical error.
+    if (err instanceof RangeError) throw new Error("This Word file is damaged. Open it in Word, save it again and retry.");
+    throw err;
+  }
   if (!xml) throw new Error("No text found in this Word file.");
   const doc = new DOMParser().parseFromString(new TextDecoder().decode(xml), "application/xml");
+  if (doc.getElementsByTagName("parsererror").length) throw new Error("This Word file is damaged. Open it in Word, save it again and retry.");
   const W = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
   // Text boxes are stored twice (a modern copy and an "mc:Fallback" copy for old Word) and their paragraphs sit
   // inside another paragraph: read each piece of text once.

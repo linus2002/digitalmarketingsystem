@@ -14,6 +14,15 @@ interface U {
   last_login_at: string | null;
 }
 
+const ROLE_HINT: Record<string, string> = {
+  admin: "Everything, including users and settings.",
+  marketing_manager: "Writes, approves (not their own) and schedules posts; campaigns and brand rules.",
+  marketer: "Writes posts and sends them for review. Can't approve or schedule.",
+  pharma_team: "Signs off medical wording and handles prescription and medical inquiries.",
+  lead_agent: "Answers the inquiries assigned to them.",
+  viewer: "Can look, not change.",
+};
+
 export function UsersPage() {
   const { user: me, refresh } = useAuth();
   const toast = useToast();
@@ -27,9 +36,9 @@ export function UsersPage() {
     setBusy(true);
     setErr(null);
     try {
-      // Everyone is an administrator: the role isn't chosen here any more (the server makes new users admins).
-      if (edit.id) await api(`/users/${edit.id}`, { method: "PATCH", body: { name: edit.name, is_active: edit.is_active, password: edit.password || undefined } });
-      else await api("/users", { body: { email: edit.email, name: edit.name, password: edit.password } });
+      const role = edit.role ?? "admin";
+      if (edit.id) await api(`/users/${edit.id}`, { method: "PATCH", body: { name: edit.name, role, is_active: edit.is_active, password: edit.password || undefined } });
+      else await api("/users", { body: { email: edit.email, name: edit.name, role, password: edit.password } });
       toast.ok(edit.id ? "User updated" : "User added", edit.id ? undefined : "Share the password with them privately.");
       const self = edit.id === me?.id;
       setEdit(null);
@@ -46,7 +55,16 @@ export function UsersPage() {
   const roleLabel = (r: string) => data?.roles.find((x) => x.value === r)?.label ?? r;
   return (
     <>
-      <PageHead title="Users" sub="Everyone you add is an administrator with full access to the system." actions={<Button variant="primary" icon="plus" onClick={() => { setErr(null); setEdit({ is_active: true }); }}>Add user</Button>} />
+      <PageHead
+        title="Users"
+        sub="The role decides what someone can do. Nobody approves or signs off a post they wrote or last edited, administrators included, unless they're the only one who could."
+        actions={<Button variant="primary" icon="plus" onClick={() => { setErr(null); setEdit({ is_active: true, role: "marketer" }); }}>Add user</Button>}
+      />
+      {data && data.users.filter((u) => u.is_active).every((u) => u.role === "admin") && (
+        <Alert tone="warn" title="Everyone is an administrator">
+          Everyone can do everything, including users and settings. Give writers the Marketer role, approvers Marketing manager and the pharmacists Pharmaceutical team, so each person only has what their job needs.
+        </Alert>
+      )}
       {error && <LoadError error={error} retry={reload} />}
       {loading && !data && <Skeleton />}
       {data && (
@@ -110,7 +128,14 @@ export function UsersPage() {
             {err && <Alert tone="bad">{err}</Alert>}
             {!edit.id && <TextField label="Email" type="email" value={edit.email ?? ""} onChange={(e) => setEdit({ ...edit, email: e.target.value })} autoFocus />}
             <TextField label="Name" value={edit.name ?? ""} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />
-            {!edit.id && <Alert tone="info">They'll be an administrator, with the same full access as you.</Alert>}
+            <SelectField
+              label="Role"
+              value={edit.role ?? "admin"}
+              disabled={edit.id === me?.id}
+              onChange={(e) => setEdit({ ...edit, role: e.target.value })}
+              options={data?.roles ?? [{ value: "admin", label: "Administrator" }]}
+              hint={edit.id === me?.id ? "You can't change your own role." : ROLE_HINT[edit.role ?? "admin"]}
+            />
             <TextField
               label={edit.id ? "New password" : "Password"}
               optional={!!edit.id}

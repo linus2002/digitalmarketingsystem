@@ -3,6 +3,8 @@ import { env } from "../config/env.js";
 import { one } from "../lib/db.js";
 import { getBrand, getMetaPage } from "../lib/settings.js";
 import { aiStatus } from "../services/ai.js";
+import { getPause } from "../services/schedule.js";
+import { notOwnWorkSql } from "../services/fourEyes.js";
 import { userCan } from "../middleware/auth.js";
 import { errMsg, log } from "../lib/logger.js";
 
@@ -12,7 +14,7 @@ export const statusRouter = Router();
 
 statusRouter.get("/", async (req, res) => {
   const isAdmin = req.user!.role === "admin";
-  const [ai, page, brand] = await Promise.all([
+  const [ai, page, brand, pause] = await Promise.all([
     aiStatus().catch((err) => {
       log.error("AI status check failed", { error: errMsg(err) });
       return { ready: false, label: "AI", model: "", problem: "The AI status couldn't be checked.", fix: "Check the server log." } as {
@@ -25,6 +27,7 @@ statusRouter.get("/", async (req, res) => {
     }),
     getMetaPage().catch(() => ({ pageId: "", token: "", pageName: undefined as string | undefined })),
     getBrand().catch(() => ({ name: env.BUSINESS_NAME })),
+    getPause().catch(() => ({ paused: false }) as Awaited<ReturnType<typeof getPause>>),
   ]);
   res.json({
     ai: {
@@ -35,6 +38,7 @@ statusRouter.get("/", async (req, res) => {
     },
     facebook: { connected: !!(page.pageId && page.token), ...(page.pageName ? { pageName: page.pageName } : {}) },
     publishTestMode: env.PUBLISH_DRY_RUN,
+    publishingPaused: pause.paused ? { reason: pause.reason ?? null, byName: pause.byName ?? null, at: pause.at ?? null } : null,
     messengerTestMode: env.MESSENGER_DRY_RUN,
     businessName: brand?.name || env.BUSINESS_NAME,
   });
@@ -47,11 +51,9 @@ statusRouter.get("/badges", async (req, res) => {
   let leads = 0;
 
   if (userCan(req, "posts.approve")) {
-    // Authors and last editors can't approve their own posts (admins can), so those aren't "waiting on you".
-    const r = await one<{ n: number }>(
-      "SELECT count(*)::int AS n FROM posts WHERE status='in_review' AND ($1 OR (created_by IS DISTINCT FROM $2 AND last_edited_by IS DISTINCT FROM $2))",
-      [u.role === "admin", u.id],
-    );
+    // Authors and last editors don't approve their own posts (administrators included, unless nobody else could),
+    // so those aren't "waiting on you".
+    const r = await one<{ n: number }>(`SELECT count(*)::int AS n FROM posts p WHERE p.status='in_review' AND ${notOwnWorkSql("$1::int", "posts.approve")}`, [u.id]);
     review = r?.n ?? 0;
   }
 

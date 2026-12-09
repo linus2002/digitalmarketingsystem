@@ -24,6 +24,8 @@ export interface Target {
   published_at: string | null;
   /** The post may already be live there (no answer, or interrupted): a person checks before it's sent again. */
   uncertain?: boolean;
+  /** Its own time, when it differs from the post's. */
+  scheduled_at?: string | null;
 }
 
 /** Platforms of a post (older posts without any went to Facebook). */

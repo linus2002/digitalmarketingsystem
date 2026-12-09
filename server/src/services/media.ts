@@ -49,6 +49,49 @@ export async function saveUpload(buf: Buffer, originalName: string, userId: numb
   return row!;
 }
 
+/**
+ * Saves an upload straight from the request to disk, never holding the whole file in memory (a 100 MB video would
+ * otherwise sit in the server's memory, several at once could crash it). The file type is read from its first bytes;
+ * it stops as soon as the size limit is passed.
+ */
+export async function saveUploadStream(body: NodeJS.ReadableStream, declaredLength: number, originalName: string, userId: number): Promise<Row> {
+  if (declaredLength > VIDEO_MAX) throw new HttpError(413, "Videos can be up to 100 MB. Shorten or compress it and try again.");
+  await fs.mkdir(UPLOAD_DIR, { recursive: true });
+  const tmp = path.join(UPLOAD_DIR, `${randomUUID()}.part`);
+  const file = await fs.open(tmp, "w");
+  let size = 0;
+  let head = Buffer.alloc(0);
+  try {
+    for await (const chunk of body as AsyncIterable<Buffer>) {
+      size += chunk.length;
+      if (size > VIDEO_MAX) throw new HttpError(413, "Videos can be up to 100 MB. Shorten or compress it and try again.");
+      if (head.length < 64) head = Buffer.concat([head, chunk.subarray(0, 64 - head.length)]);
+      await file.write(chunk);
+    }
+  } catch (err) {
+    await file.close().catch(() => undefined);
+    await fs.rm(tmp, { force: true });
+    throw err;
+  }
+  await file.close();
+  const s = sniff(head);
+  const fail = async (e: HttpError) => {
+    await fs.rm(tmp, { force: true });
+    throw e;
+  };
+  if (!s) return fail(new HttpError(415, "That file type isn't supported. Upload a JPG, PNG or GIF image, or an MP4 or MOV video."));
+  if (s.kind === "image" && size > IMAGE_MAX) return fail(new HttpError(413, "Images can be up to 10 MB. Make it smaller and try again."));
+  const storage = `${randomUUID()}.${s.ext}`;
+  await fs.rename(tmp, path.join(UPLOAD_DIR, storage));
+  const name = originalName.replace(/[^\p{L}\p{N} ._()-]/gu, "_").slice(0, 200) || `upload.${s.ext}`;
+  const row = await one(
+    "INSERT INTO media (kind, mime, storage_name, original_name, size_bytes, uploaded_by) VALUES ($1,$2,$3,$4,$5,$6) RETURNING id, kind, mime, original_name, size_bytes, created_at",
+    [s.kind, s.mime, storage, name, size, userId],
+  );
+  void pruneOrphans();
+  return row!;
+}
+
 export async function getMedia(id: number): Promise<Row> {
   const row = await one("SELECT * FROM media WHERE id=$1", [id]);
   if (!row) throw notFound("Image or video");
@@ -160,15 +203,41 @@ export async function videoCover(videoId: number): Promise<VideoCover> {
  * Sets (or with coverId null, removes) a video's cover. The cover goes with the video into every post that uses
  * it, so it can't change once one of those posts is being published or has been published.
  */
-export async function setVideoCover(videoId: number, cover: VideoCover): Promise<VideoCover> {
+/**
+ * Before a video's subtitles, cover or transcript change: refused once any post using it is out (or going out) on a
+ * platform; otherwise every post using it that was in review, approved or scheduled goes back to draft, because what
+ * would be published is no longer what was approved. Returns how many posts went back.
+ */
+export async function reopenPostsUsing(mediaId: number, userId: number, what: string): Promise<number> {
+  const locked = await one(
+    "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
+    [mediaId],
+  );
+  if (locked) throw new HttpError(409, `This video is already posted (or being posted), so its ${what} can't change.`);
+  const back = await q<{ id: number }>(
+    `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=$2, updated_at=now()
+     WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id`,
+    [mediaId, userId],
+  );
+  for (const p of back)
+    await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'comment',$3)", [p.id, userId, `The video's ${what} changed after review: needs approval again.`]);
+  return back.length;
+}
+
+/** The checks a cover change must pass, run before anything else happens (so a refused change touches nothing). */
+export async function checkVideoCover(videoId: number, cover: VideoCover) {
   const video = await getMedia(videoId);
   if (video.kind !== "video") throw new HttpError(400, "Only videos have a cover.");
   if (cover.coverId != null) {
     const img = await getMedia(cover.coverId);
     if (img.kind !== "image" || img.mime === "image/gif") throw new HttpError(400, "A cover must be a JPG or PNG image.");
   }
+}
+
+export async function setVideoCover(videoId: number, cover: VideoCover): Promise<VideoCover> {
+  await checkVideoCover(videoId, cover);
   const locked = await one(
-    "SELECT 1 FROM posts WHERE media_id=$1 AND status IN ('publishing','published') LIMIT 1",
+    "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
     [videoId],
   );
   if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its cover can't change.");
@@ -202,14 +271,15 @@ export async function pruneOrphans(): Promise<void> {
   try {
     const rows = await q(
       `DELETE FROM media m WHERE m.created_at < now() - interval '1 day'
-         AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id)
+         AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id OR m.id = ANY(p.extra_media_ids))
          AND NOT EXISTS (SELECT 1 FROM bot_items i WHERE i.media_id = m.id)
          AND NOT EXISTS (SELECT 1 FROM media v WHERE v.cover_media_id = m.id)
-       RETURNING storage_name, ig_storage_name`,
+       RETURNING storage_name, ig_storage_name, subs_storage_name`,
     );
-    // ...plus each video's TikTok copy (<name>.tiktok.mp4, see videoConvert.ts).
+    // ...plus each video's TikTok copy (<name>.tiktok.mp4, see videoConvert.ts) and subtitled copy (and its TikTok copy).
+    const tiktok = (n: unknown) => (n ? `${path.parse(String(n)).name}.tiktok.mp4` : null);
     const files = rows
-      .flatMap((r) => [r.storage_name, r.ig_storage_name, r.storage_name ? `${path.parse(String(r.storage_name)).name}.tiktok.mp4` : null])
+      .flatMap((r) => [r.storage_name, r.ig_storage_name, tiktok(r.storage_name), r.subs_storage_name, tiktok(r.subs_storage_name)])
       .filter(Boolean);
     await Promise.all(files.map((f) => fs.rm(path.join(UPLOAD_DIR, path.basename(String(f))), { force: true })));
   } catch (err) {

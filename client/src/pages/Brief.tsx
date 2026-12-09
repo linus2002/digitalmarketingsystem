@@ -7,6 +7,7 @@ import { fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
 import { Alert, Button, Empty, LoadError, PageHead, SelectField, Skeleton, Tag, useDocTitle } from "../components/ui";
+import { ReportsNav } from "../components/ReportsNav";
 import "../styles/digest.css";
 
 // The morning brief: one page a day on what's working, what needs attention, and what to do next. Post ideas wait
@@ -70,11 +71,14 @@ export function BriefPage() {
   const auth = useAuth();
   const canWrite = auth.can("analytics.sync");
   const canApprove = auth.can("content.generate") && auth.can("posts.edit");
+  // Marking steps done or "not now" is for people who do the work (the server refuses viewers).
+  const canDecide = auth.can("posts.edit") || auth.can("posts.approve") || auth.can("leads.manage");
   const list = useLoad(() => api<List>("/briefs"), []);
   const shownId = id ? Number(id) : list.data?.briefs[0]?.id;
   const one = useLoad(() => (shownId ? api<{ brief: BriefData }>(`/briefs/${shownId}`) : Promise.resolve(null)), [shownId]);
   const [starting, setStarting] = useState(false);
-  const [waiting, setWaiting] = useState(false);
+  /** Waiting for today's brief: done once it has been seen being written and then isn't any more. */
+  const [waiting, setWaiting] = useState<{ sawWriting: boolean; since: number } | null>(null);
 
   const writing = list.data?.writing ?? [];
   const todayDone = list.data?.briefs.some((b) => b.day === list.data?.today);
@@ -86,8 +90,14 @@ export function BriefPage() {
     return () => window.clearInterval(t);
   }, [waiting, writing.length, reloadList]);
   useEffect(() => {
-    if (!waiting || !list.data || writing.includes(list.data.today)) return;
-    setWaiting(false);
+    if (!waiting || !list.data) return;
+    if (writing.includes(list.data.today)) {
+      if (!waiting.sawWriting) setWaiting({ ...waiting, sawWriting: true });
+      return;
+    }
+    // Not seen being written yet: the list may still be from before the request (give it 20 seconds).
+    if (!waiting.sawWriting && Date.now() - waiting.since < 20_000) return;
+    setWaiting(null);
     const row = list.data.briefs.find((b) => b.day === list.data!.today);
     if (row) {
       toast.ok("This morning's brief is ready");
@@ -100,7 +110,7 @@ export function BriefPage() {
     setStarting(true);
     try {
       await api("/briefs", { body: {} });
-      setWaiting(true);
+      setWaiting({ sawWriting: false, since: Date.now() });
       toast.ok("Writing the brief", "This can take a minute or two with the local AI. It opens when ready.");
       list.reload();
     } catch (e) {
@@ -130,7 +140,7 @@ export function BriefPage() {
               <Button
                 variant={todayDone ? "quiet" : "primary"}
                 icon={todayDone ? "refresh" : "spark"}
-                loading={starting || waiting || writing.includes(list.data.today)}
+                loading={starting || !!waiting || writing.includes(list.data.today)}
                 onClick={() => void writeNow()}
               >
                 {writing.includes(list.data.today) || waiting ? "Writing…" : todayDone ? "Write today's again" : "Write today's brief"}
@@ -139,6 +149,7 @@ export function BriefPage() {
           </>
         }
       />
+      <ReportsNav />
       {list.error && <LoadError error={list.error} retry={list.reload} />}
       {list.loading && !list.data ? (
         <Skeleton rows={6} />
@@ -151,13 +162,13 @@ export function BriefPage() {
       ) : !b ? (
         <Skeleton rows={6} />
       ) : (
-        <BriefView b={b} isToday={b.day === list.data.today} canApprove={canApprove} onChange={() => { one.reload(); list.reload(); }} />
+        <BriefView b={b} isToday={b.day === list.data.today} canApprove={canApprove} canDecide={canDecide} onChange={() => { one.reload(); list.reload(); }} />
       )}
     </>
   );
 }
 
-function BriefView({ b, isToday, canApprove, onChange }: { b: BriefData; isToday: boolean; canApprove: boolean; onChange: () => void }) {
+function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefData; isToday: boolean; canApprove: boolean; canDecide: boolean; onChange: () => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const y = b.stats.yesterday;
@@ -297,7 +308,7 @@ function BriefView({ b, isToday, canApprove, onChange }: { b: BriefData; isToday
                       </Button>
                     </>
                   )}
-                  {a.status === "skipped" && (
+                  {a.status === "skipped" && canApprove && (
                     <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")}>
                       Undo
                     </Button>
@@ -329,7 +340,7 @@ function BriefView({ b, isToday, canApprove, onChange }: { b: BriefData; isToday
                       Open
                     </Link>
                   )}
-                  {a.status === "pending" ? (
+                  {!canDecide ? null : a.status === "pending" ? (
                     <>
                       <Button size="sm" variant="quiet" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void decide(a, "done")}>
                         Done

@@ -197,15 +197,24 @@ export async function deliver(
     await save("blocked", w.reason, null);
     return { status: "blocked", error: w.reason };
   }
+  let sent: { messageId: string | null };
   try {
     // Instagram direct messages are sent the same way, through the Page (the id says which app it goes to).
     const r = await sendMessengerText(lead.psid, text, { messagingType: w.messagingType, tag: w.tag, quickReplies: opts.quickReplies });
-    await save("sent", null, r.messageId);
-    await q("UPDATE leads SET last_outbound_at=now(), last_activity_at=now(), updated_at=now() WHERE id=$1", [lead.id]);
-    return { status: "sent" };
+    sent = { messageId: r.messageId ?? null };
   } catch (err) {
     await save("failed", errMsg(err), null);
     log.warn("Messenger send failed", { leadId: lead.id, error: errMsg(err) });
     return { status: "failed", error: errMsg(err) };
   }
+  // It's delivered. A database error from here on must never put it back for approval (it would be sent twice):
+  // try saving once more, and otherwise only log it.
+  try {
+    await save("sent", null, sent.messageId);
+  } catch (err) {
+    log.error("Message sent, but saving that failed; trying again", { leadId: lead.id, error: errMsg(err) });
+    await save("sent", null, sent.messageId).catch((e) => log.error("Message sent but not recorded as sent", { leadId: lead.id, error: errMsg(e) }));
+  }
+  await q("UPDATE leads SET last_outbound_at=now(), last_activity_at=now(), updated_at=now() WHERE id=$1", [lead.id]).catch(() => undefined);
+  return { status: "sent" };
 }

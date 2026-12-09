@@ -316,8 +316,8 @@ export function StandardsPanel({ canEdit, onSaved, onDirty }: { canEdit: boolean
         <TextField label="Max words" type="number" min={10} max={1000} value={s.maxWords} disabled={dis} error={lenErr} onChange={(e) => setS({ ...s, maxWords: Number(e.target.value) || 0 })} />
       </div>
       <TextField label="Most emojis allowed" type="number" min={0} max={30} value={s.maxEmojis} disabled={dis} onChange={(e) => setS({ ...s, maxEmojis: Math.max(0, Number(e.target.value) || 0) })} />
-      <Check label="Start with a hook (a question or a surprising fact)" checked={s.requireHook} onChange={(v) => !dis && setS({ ...s, requireHook: v })} />
-      <Check label="End with a call to action" checked={s.requireCta} onChange={(v) => !dis && setS({ ...s, requireCta: v })} />
+      <Check label="Start with a hook (a question or a surprising fact)" checked={s.requireHook} disabled={dis} onChange={(v) => !dis && setS({ ...s, requireHook: v })} />
+      <Check label="End with a call to action" checked={s.requireCta} disabled={dis} onChange={(v) => !dis && setS({ ...s, requireCta: v })} />
       <SelectField
         label="Language"
         value={s.language}
@@ -334,7 +334,7 @@ export function StandardsPanel({ canEdit, onSaved, onDirty }: { canEdit: boolean
       <TextField label="Must include" optional value={include} disabled={dis} onChange={(e) => setInclude(e.target.value)} placeholder="e.g. ask your pharmacist, #GetMeds" hint="Separate with commas." />
       <TextField label="Must avoid" optional value={avoid} disabled={dis} onChange={(e) => setAvoid(e.target.value)} placeholder="e.g. amazing, game-changer" hint="Separate with commas." />
       <TextArea label="Your own rules" optional rows={3} value={rules} disabled={dis} onChange={(e) => setRules(e.target.value)} placeholder={"One per line, e.g.\nMention the family or caregiver\nNo exclamation mark in the first line"} />
-      <Switch label="Auto-revise in batch runs (no review step)" checked={s.autoRevise} onChange={(v) => !dis && setS({ ...s, autoRevise: v })} />
+      <Switch label="Auto-revise in batch runs (no review step)" checked={s.autoRevise} disabled={dis} onChange={(v) => !dis && setS({ ...s, autoRevise: v })} />
       {s.autoRevise && (
         <SelectField
           label="Tries before leaving it to you"

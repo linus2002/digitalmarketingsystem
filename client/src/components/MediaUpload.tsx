@@ -1,6 +1,7 @@
 import { useRef, useState, type DragEvent } from "react";
 import { Icon } from "./Icons";
 import { Button } from "./ui";
+import { VideoSubtitles } from "./VideoSubtitles";
 import { VideoCover } from "./VideoCover";
 import "../styles/media.css";
 
@@ -135,7 +136,9 @@ export function MediaUpload({ value, onChange, disabled, label = "Image or video
             )}
           </div>
           {pct !== null && <div className="bar"><i style={{ width: `${pct}%` }} /></div>}
-          {value.kind === "video" && <VideoCover videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
+          {/* Keyed by the video so a new video gets a fresh cover panel (no frames or scan left over from the last one). */}
+          {value.kind === "video" && <VideoCover key={value.id} videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
+          {value.kind === "video" && <VideoSubtitles key={value.id} videoId={value.id} disabled={disabled} />}
         </div>
         {error && <span className="media-err">{error}</span>}
         {picker}

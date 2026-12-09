@@ -31,27 +31,25 @@ const safeName = (s: string) => s.replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g,
 
 // ---------------------------------------------------------------- Excel
 
+const XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
+
 export async function exportXlsx(doc: ExportDoc) {
-  const ExcelJS = (await import("exceljs")).default;
-  const wb = new ExcelJS.Workbook();
-  wb.creator = "Marketing Hub";
-  const ws = wb.addWorksheet(doc.title.slice(0, 31), { views: [{ state: "frozen", ySplit: 3 }] });
-  ws.addRow([doc.title]).font = { bold: true, size: 14 };
-  ws.addRow([doc.subtitle]).font = { color: { argb: "FF6A6A6A" } };
-  const header = ws.addRow(doc.columns.map((c) => c.label));
-  header.eachCell((cell) => {
-    cell.font = { bold: true, color: { argb: "FFFFFFFF" } };
-    cell.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F5FD6" } };
-    cell.alignment = { vertical: "middle" };
-  });
-  for (const r of doc.rows) {
-    const row = ws.addRow(doc.columns.map((c) => r[c.key] ?? ""));
-    row.alignment = { vertical: "top", wrapText: true };
-  }
-  doc.columns.forEach((c, i) => (ws.getColumn(i + 1).width = c.width));
-  ws.autoFilter = { from: { row: 3, column: 1 }, to: { row: 3, column: doc.columns.length } };
-  const buf = await wb.xlsx.writeBuffer();
-  download(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), `${safeName(doc.filename)}.xlsx`);
+  const { writeXlsx } = await import("./xlsxWrite");
+  const bytes = writeXlsx([
+    {
+      name: doc.title,
+      rows: [
+        [{ value: doc.title, style: "title" }],
+        [{ value: doc.subtitle, style: "subtitle" }],
+        doc.columns.map((c) => ({ value: c.label, style: "header" as const })),
+        ...doc.rows.map((r) => doc.columns.map((c) => ({ value: r[c.key] ?? "", style: "wrap" as const }))),
+      ],
+      widths: doc.columns.map((c) => c.width),
+      frozenRows: 3,
+      filterRow: 3,
+    },
+  ]);
+  download(new Blob([new Uint8Array(bytes)], { type: XLSX_TYPE }), `${safeName(doc.filename)}.xlsx`);
 }
 
 // ---------------------------------------------------------------- PDF
@@ -73,7 +71,8 @@ export async function exportPdf(doc: ExportDoc) {
     startY: 78,
     head: [doc.columns.map((c) => c.label)],
     // Emoji and other symbols the built-in PDF font can't draw are left out of the PDF (they stay in Excel/Word).
-    body: doc.rows.map((r) => doc.columns.map((c) => (r[c.key] ?? "").replace(/[^\u0000-ɏ‐-‧]/g, ""))),
+    // The peso sign isn't in the built-in font either, but prices must survive: it's written as "PHP " instead.
+    body: doc.rows.map((r) => doc.columns.map((c) => (r[c.key] ?? "").replace(/₱\s*/g, "PHP ").replace(/[^\u0000-ɏ‐-‧]/g, ""))),
     styles: { fontSize: 8, cellPadding: 4, overflow: "linebreak", valign: "top" },
     headStyles: { fillColor: [31, 95, 214], textColor: 255, fontStyle: "bold" },
     alternateRowStyles: { fillColor: [247, 248, 250] },
@@ -261,46 +260,64 @@ function parseCsv(text: string): string[][] {
   return rows;
 }
 
+/** A CSV's bytes as text. Excel's plain "CSV (Comma delimited)" is saved in Windows-1252, not UTF-8,
+ *  so reading it as UTF-8 would turn ñ and ₱ into "?" boxes. A UTF-8 BOM or bytes that are valid UTF-8 → UTF-8; otherwise Windows-1252. */
+function decodeCsv(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new TextDecoder("utf-8").decode(bytes.subarray(3));
+  try {
+    return new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+  } catch {
+    return new TextDecoder("windows-1252").decode(bytes);
+  }
+}
+
+/** Excel cell values that are objects: rich text (mixed formatting) is read as its plain text; error cells (#N/A, #REF!…) count as empty. */
+function cellValue(v: unknown): unknown {
+  if (!v || typeof v !== "object" || v instanceof Date) return v;
+  if ("richText" in v && Array.isArray((v as { richText: unknown }).richText)) return (v as { richText: { text?: string }[] }).richText.map((p) => p.text ?? "").join("");
+  if ("error" in v) return "";
+  return v;
+}
+
 export async function readImportFile(file: File): Promise<ImportRow[]> {
-  if (/\.csv$/i.test(file.name)) return toRows(parseCsv((await file.text()).replace(/^﻿/, "")));
+  if (/\.csv$/i.test(file.name)) return toRows(parseCsv(decodeCsv(await file.arrayBuffer())));
   if (!/\.xlsx$/i.test(file.name)) throw new Error("Use an Excel file (.xlsx) or a CSV file.");
-  const ExcelJS = (await import("exceljs")).default;
-  const wb = new ExcelJS.Workbook();
-  await wb.xlsx.load(await file.arrayBuffer());
-  const ws = wb.worksheets[0];
-  if (!ws) throw new Error("The Excel file has no sheets.");
-  const table: unknown[][] = [];
-  ws.eachRow({ includeEmpty: true }, (r, n) => {
-    const vals = (r.values as unknown[]).slice(1);
-    table[n - 1] = vals.map((v) => (v && typeof v === "object" && "result" in (v as object) ? (v as { result: unknown }).result : v));
-  });
-  return toRows(Array.from(table, (r) => r ?? []));
+  const { readSheet } = await import("read-excel-file/browser");
+  let data: unknown[][];
+  try {
+    // The first sheet. Formulas come back as their results, dates as dates, rich text as its plain text.
+    data = (await readSheet(file)) as unknown[][];
+  } catch {
+    throw new Error("This Excel file couldn't be read. Open it in Excel, save it as .xlsx again and retry.");
+  }
+  if (!data) throw new Error("The Excel file has no sheets.");
+  return toRows(data.map((r) => (r ?? []).map(cellValue)));
 }
 
 /** A ready-to-fill Excel template with two example rows and short instructions. */
 export async function downloadTemplate() {
-  const ExcelJS = (await import("exceljs")).default;
-  const wb = new ExcelJS.Workbook();
-  const ws = wb.addWorksheet("Posts");
-  const head = ws.addRow(TEMPLATE_COLUMNS);
-  head.eachCell((c) => {
-    c.font = { bold: true, color: { argb: "FFFFFFFF" } };
-    c.fill = { type: "pattern", pattern: "solid", fgColor: { argb: "FF1F5FD6" } };
-  });
-  ws.addRow(["Cold chain explained", "Some medicines must stay between 2°C and 8°C. Here's how we keep them safe from warehouse to door.", "#GetMeds #ColdChain", "2026-12-01 09:30", "", "", "", ""]);
-  ws.addRow(["Caregiver thank-you", "A warm thank-you to every caregiver. Remember to look after yourself too.", "#Caregivers", "2026-12-03", "", "", "", ""]);
-  [28, 70, 26, 28, 20, 30, 30, 30].forEach((w, i) => (ws.getColumn(i + 1).width = w));
-  ws.getColumn(2).alignment = { wrapText: true, vertical: "top" };
-  const help = wb.addWorksheet("How to fill it in");
-  [
+  const { writeXlsx } = await import("./xlsxWrite");
+  const example = (r: string[]) => r.map((v, i) => ({ value: v, style: i === 1 ? ("wrap" as const) : ("plain" as const) }));
+  const help: string[][] = [
     ["One row per post. Only \"Post text\" is required."],
     ["Planned date: 2026-12-01 09:30 (Philippine time). A date without a time becomes 9:00 AM."],
     ["Hashtags: separate with spaces, e.g. #GetMeds #Health"],
     ["Campaign: must match an existing campaign name exactly, or leave it empty."],
     ["Image URL / Video URL: public https links. To use a file from your computer, add it in the post editor after importing."],
     ["Every imported post becomes a draft. Nothing is published until it's approved and scheduled."],
-  ].forEach((r) => help.addRow(r));
-  help.getColumn(1).width = 110;
-  const buf = await wb.xlsx.writeBuffer();
-  download(new Blob([buf], { type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" }), "posts-import-template.xlsx");
+  ];
+  const bytes = writeXlsx([
+    {
+      name: "Posts",
+      rows: [
+        TEMPLATE_COLUMNS.map((c) => ({ value: c, style: "header" as const })),
+        example(["Cold chain explained", "Some medicines must stay between 2°C and 8°C. Here's how we keep them safe from warehouse to door.", "#GetMeds #ColdChain", "2026-12-01 09:30", "", "", "", ""]),
+        example(["Caregiver thank-you", "A warm thank-you to every caregiver. Remember to look after yourself too.", "#Caregivers", "2026-12-03", "", "", "", ""]),
+      ],
+      widths: [28, 70, 26, 28, 20, 30, 30, 30],
+    },
+    { name: "How to fill it in", rows: help, widths: [110] },
+  ]);
+  download(new Blob([new Uint8Array(bytes)], { type: XLSX_TYPE }), "posts-import-template.xlsx");
 }

@@ -6,11 +6,13 @@ import cors from "cors";
 import cookieParser from "cookie-parser";
 import { env, isProd } from "./config/env.js";
 import { pool } from "./lib/db.js";
-import { log, errMsg } from "./lib/logger.js";
+import { log, errMsg, LOG_DIR } from "./lib/logger.js";
+import { notify, usersWithPerm } from "./services/notifications.js";
 import { authenticate } from "./middleware/auth.js";
 import { errorHandler } from "./middleware/error.js";
 import { migrate } from "./db/migrate.js";
 import { startJobs, stopJobs } from "./services/jobs.js";
+import { stopPublisher } from "./services/publisher.js";
 import { authRouter } from "./routes/auth.js";
 import { usersRouter } from "./routes/users.js";
 import { dashboardRouter } from "./routes/dashboard.js";
@@ -19,6 +21,7 @@ import { analyticsRouter } from "./routes/analytics.js";
 import { studioRouter } from "./routes/studio.js";
 import { postsRouter } from "./routes/posts.js";
 import { campaignsRouter } from "./routes/campaigns.js";
+import { scheduleRouter } from "./routes/schedule.js";
 import { reportsRouter } from "./routes/reports.js";
 import { briefsRouter } from "./routes/briefs.js";
 import { logsRouter } from "./routes/logs.js";
@@ -55,6 +58,18 @@ app.use(
   }),
 );
 
+// The public inquiry form may be shown inside your website (README: "Put the form on your website"), but only there:
+// every other page keeps the clickjacking protection (no framing by other sites).
+app.use((req, res, next) => {
+  if (req.path === "/inquire" || req.path.startsWith("/inquire/")) {
+    res.removeHeader("X-Frame-Options");
+    const allowed = `frame-ancestors 'self' ${env.PUBLIC_FORM_ORIGINS.join(" ")}`;
+    const csp = res.getHeader("Content-Security-Policy");
+    res.setHeader("Content-Security-Policy", typeof csp === "string" && /frame-ancestors/.test(csp) ? csp.replace(/frame-ancestors[^;]*/, allowed) : typeof csp === "string" ? `${csp};${allowed}` : allowed);
+  }
+  next();
+});
+
 // Messenger webhook needs the raw body for signature checks, so it's mounted before the JSON parser.
 app.use("/api/webhooks/meta", express.raw({ type: "*/*", limit: "1mb" }), metaWebhookRouter);
 
@@ -89,6 +104,7 @@ app.use("/api/analytics", analyticsRouter);
 app.use("/api/studio", studioRouter);
 app.use("/api/posts", postsRouter);
 app.use("/api/campaigns", campaignsRouter);
+app.use("/api/schedule", scheduleRouter);
 app.use("/api/reports", reportsRouter);
 app.use("/api/briefs", briefsRouter);
 app.use("/api/logs", logsRouter);
@@ -154,17 +170,47 @@ async function main() {
     attempt();
   });
   startJobs();
+  void reportCrash().catch(() => undefined);
   let stopping = false;
-  const shutdown = () => {
+  const shutdown = async () => {
     if (stopping) return;
     stopping = true;
     log.info("Shutting down");
     stopJobs(); // also cancels the one-off startup runs that haven't fired yet
+    // The platform being sent to right now finishes first (its other platforms wait for the next start), so an upload is
+    // never cut off mid-send. The slowest single send (a large video to TikTok or YouTube) is well under 30 minutes.
+    const finished = await stopPublisher(30 * 60_000);
+    if (!finished) log.warn("Stopped while a post was still being sent; it will be marked for checking");
     server.close(() => pool.end().then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 8000).unref();
   };
-  process.on("SIGINT", shutdown);
-  process.on("SIGTERM", shutdown);
+  process.on("SIGINT", () => void shutdown());
+  process.on("SIGTERM", () => void shutdown());
+  // On Windows a signal can't be delivered to a child process (it would be killed outright), so the supervisor asks
+  // over its IPC channel instead (scripts/supervise.mjs).
+  process.on("message", (m) => {
+    if (m && typeof m === "object" && (m as { type?: string }).type === "shutdown") void shutdown();
+  });
+}
+
+/** After a crash and restart (scripts/supervise.mjs left a note): tell the administrators, once. */
+async function reportCrash() {
+  const file = path.join(LOG_DIR, ".crashed");
+  let note: { at?: string; reason?: string } | null = null;
+  try {
+    note = JSON.parse(fs.readFileSync(file, "utf8"));
+    fs.rmSync(file, { force: true });
+  } catch {
+    return;
+  }
+  log.error("The API was restarted after stopping unexpectedly", { at: note?.at, reason: note?.reason });
+  await notify(await usersWithPerm("settings.manage"), {
+    kind: "system.crash",
+    level: "bad",
+    title: "The app stopped unexpectedly and restarted",
+    body: `At ${note?.at ?? "an unknown time"} (${note?.reason ?? "no reason given"}). Check the log in ${LOG_DIR} and the publish log for any post that was being sent.`,
+    link: "/logs/publishing",
+  });
 }
 
 process.on("unhandledRejection", (err) => log.error("Unhandled promise rejection", { error: errMsg(err) }));

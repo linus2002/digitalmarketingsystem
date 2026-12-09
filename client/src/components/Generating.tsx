@@ -54,7 +54,8 @@ export function Generating({ what }: { what: string }) {
         </span>
       </p>
       <p className="note mt0">
-        {secs}s · on this computer it usually takes under a minute or two. You can keep working in another tab.
+        {/* The seconds counter changes every second: hidden from screen readers so the live status only reads the steps. */}
+        <span aria-hidden="true">{secs}s · </span>on this computer it usually takes under a minute or two. You can keep working in another tab.
       </p>
     </div>
   );

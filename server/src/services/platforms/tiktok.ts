@@ -1,4 +1,4 @@
-import { freshToken, http, PlatformError, sleep, type Connector, type Creds, type Ctx } from "./core.js";
+import { freshToken, http, n, PlatformError, sleep, type Connector, type Creds, type Ctx, type PostStats } from "./core.js";
 
 // TikTok Content Posting API (direct post). Sign-in with TikTok (OAuth) gives the tokens.
 // Until TikTok audits the app, posts can only be private ("Only me").
@@ -23,11 +23,85 @@ async function refresh(c: Creds) {
     form: { client_key: c.clientKey, client_secret: c.clientSecret, grant_type: "refresh_token", refresh_token: c.refreshToken },
     who: "TikTok",
     errorOf,
+    // Refreshing the sign-in posts nothing: a timeout or 5xx here is just worth trying again.
+    notPublic: true,
   });
   if (!r.data.access_token) throw new PlatformError(`TikTok sign-in expired: ${r.data.error_description ?? r.data.error ?? "reconnect in Settings → Social accounts"}`);
   return r.data;
 }
 const token = (ctx: Ctx) => freshToken(ctx, () => refresh(ctx.creds));
+
+type Media = NonNullable<Parameters<Connector["publish"]>[1]["media"]>;
+
+/** The video file as TikTok wants it, and how to cut it into upload pieces. */
+async function videoFile(m: Media) {
+  // Uploaded videos go as the TikTok-format copy (vertical, 30 fps); links, or when ffmpeg can't, as they are.
+  const converted = m.tiktokReady ? await m.tiktokReady() : null;
+  const data = converted ?? (await m.read());
+  const size = data.length;
+  // One piece up to 64 MB; otherwise 10 MB pieces with the remainder added to the last one.
+  const chunk = size <= 64 * 1024 * 1024 ? size : 10 * 1024 * 1024;
+  return { data, mime: converted ? "video/mp4" : m.mime, size, chunk, count: size <= chunk ? 1 : Math.floor(size / chunk) };
+}
+
+async function uploadPieces(url: string, f: Awaited<ReturnType<typeof videoFile>>) {
+  for (let i = 0; i < f.count; i++) {
+    const from = i * f.chunk;
+    const to = i === f.count - 1 ? f.size - 1 : from + f.chunk - 1;
+    await http(url, {
+      method: "PUT",
+      headers: { "Content-Type": f.mime, "Content-Range": `bytes ${from}-${to}/${f.size}` },
+      raw: f.data.subarray(from, to + 1),
+      timeoutMs: 10 * 60_000,
+      who: "TikTok",
+      // Only the last piece completes the upload (and can start publishing); the ones before it make nothing public.
+      notPublic: i < f.count - 1,
+    });
+  }
+}
+
+/**
+ * "Send to TikTok drafts": the video goes to the account's TikTok inbox, and someone finishes the post in the app
+ * (caption, sound, who can see it). Allowed before TikTok audits the app, so posts can be public.
+ */
+async function sendToInbox(t: string, m: Media) {
+  const f = await videoFile(m);
+  const init = ok(
+    (
+      await http<{ data?: { publish_id: string; upload_url: string }; error?: { code?: string; message?: string } }>(`${API}/post/publish/inbox/video/init/`, {
+        method: "POST",
+        headers: auth(t),
+        json: { source_info: { source: "FILE_UPLOAD", video_size: f.size, chunk_size: f.chunk, total_chunk_count: f.count } },
+        who: "TikTok",
+        errorOf,
+        // Starting an upload makes nothing public.
+        notPublic: true,
+      })
+    ).data,
+    "start the upload",
+  );
+  const { publish_id, upload_url } = init.data!;
+  await uploadPieces(upload_url, f);
+  const deadline = Date.now() + 2 * 60_000;
+  for (;;) {
+    await sleep(5_000);
+    const s = await http<{ data?: { status?: string; fail_reason?: string } }>(`${API}/post/publish/status/fetch/`, {
+      method: "POST",
+      headers: auth(t),
+      json: { publish_id },
+      who: "TikTok",
+      errorOf,
+    }).catch(() => null);
+    const st = s?.data.data;
+    if (st?.status === "FAILED") throw new PlatformError(`TikTok couldn't take the video: ${st.fail_reason ?? "unknown reason"}`);
+    if (st?.status === "SEND_TO_USER_INBOX" || st?.status === "PUBLISH_COMPLETE" || Date.now() > deadline)
+      return {
+        id: publish_id,
+        url: null,
+        raw: { status: st?.status ?? "PROCESSING", note: "Sent to the TikTok app's inbox: open TikTok on the phone to add the caption and post it." },
+      };
+  }
+}
 const auth = (t: string) => ({ Authorization: `Bearer ${t}`, "Content-Type": "application/json; charset=UTF-8" });
 
 export const tiktok: Connector = {
@@ -36,6 +110,16 @@ export const tiktok: Connector = {
   fields: [
     { key: "clientKey", label: "Client key" },
     { key: "clientSecret", label: "Client secret", secret: true },
+    {
+      key: "mode",
+      label: "How videos go to TikTok",
+      optional: true,
+      help: "Drafts: the video lands in the TikTok app's inbox and you post it from your phone (add a sound, choose who sees it). Works before TikTok audits the app, and posts can be public.",
+      options: [
+        { value: "direct", label: "Post directly" },
+        { value: "inbox", label: "Send to TikTok drafts (finish in the app)" },
+      ],
+    },
     {
       key: "privacy",
       label: "Who can see new videos",
@@ -49,11 +133,11 @@ export const tiktok: Connector = {
     },
   ],
   setupHelp:
-    "In the TikTok for Developers portal, create an app with Login Kit and the Content Posting API (Direct Post), scopes user.info.basic, video.upload and video.publish, and add the redirect address shown below. Save the client key and secret, then press Connect. Until TikTok audits the app, videos are posted as private (Only me).",
+    "In the TikTok for Developers portal, create an app with Login Kit and the Content Posting API (Direct Post), scopes user.info.basic, video.upload, video.publish and video.list, and add the redirect address shown below. Save the client key and secret, then press Connect. Until TikTok audits the app, direct posts are private (Only me); choose 'Send to TikTok drafts' to post publicly from the TikTok app instead.",
   oauth: {
     authorizeUrl(c, redirectUri, state) {
       const u = new URL("https://www.tiktok.com/v2/auth/authorize/");
-      u.search = new URLSearchParams({ client_key: c.clientKey, scope: "user.info.basic,video.upload,video.publish", response_type: "code", redirect_uri: redirectUri, state }).toString();
+      u.search = new URLSearchParams({ client_key: c.clientKey, scope: "user.info.basic,video.upload,video.publish,video.list", response_type: "code", redirect_uri: redirectUri, state }).toString();
       return u.toString();
     },
     async exchange(c, code, redirectUri) {
@@ -85,6 +169,7 @@ export const tiktok: Connector = {
     const m = input.media;
     if (m?.kind !== "video") throw new PlatformError("TikTok needs a video.");
     const t = await token(ctx);
+    if (ctx.creds.mode === "inbox") return sendToInbox(t, m);
 
     // Which audiences this account may post to right now (unaudited apps: only "Only me").
     const info = ok(
@@ -106,14 +191,7 @@ export const tiktok: Connector = {
     const wanted = ctx.creds.privacy || "PUBLIC_TO_EVERYONE";
     const privacy = options.includes(wanted) ? wanted : options.includes("SELF_ONLY") ? "SELF_ONLY" : options[0];
 
-    // Uploaded videos go as the TikTok-format copy (vertical, 30 fps); links, or when ffmpeg can't, as they are.
-    const converted = m.tiktokReady ? await m.tiktokReady() : null;
-    const data = converted ?? (await m.read());
-    const mime = converted ? "video/mp4" : m.mime;
-    const size = data.length;
-    // One piece up to 64 MB; otherwise 10 MB pieces with the remainder added to the last one.
-    const chunk = size <= 64 * 1024 * 1024 ? size : 10 * 1024 * 1024;
-    const count = size <= chunk ? 1 : Math.floor(size / chunk);
+    const f = await videoFile(m);
     const init = ok(
       (
         await http<{ data?: { publish_id: string; upload_url: string }; error?: { code?: string; message?: string } }>(`${API}/post/publish/video/init/`, {
@@ -129,26 +207,18 @@ export const tiktok: Connector = {
               // TikTok can only use a frame of the video as its cover: the frame the Thumbnail Bot picked.
               ...(m.cover?.timeMs != null ? { video_cover_timestamp_ms: m.cover.timeMs } : {}),
             },
-            source_info: { source: "FILE_UPLOAD", video_size: size, chunk_size: chunk, total_chunk_count: count },
+            source_info: { source: "FILE_UPLOAD", video_size: f.size, chunk_size: f.chunk, total_chunk_count: f.count },
           },
           who: "TikTok",
           errorOf,
+          // Starting the upload makes nothing public (the video only goes out once all of it has arrived).
+          notPublic: true,
         })
       ).data,
       "start the upload",
     );
     const { publish_id, upload_url } = init.data!;
-    for (let i = 0; i < count; i++) {
-      const from = i * chunk;
-      const to = i === count - 1 ? size - 1 : from + chunk - 1;
-      await http(upload_url, {
-        method: "PUT",
-        headers: { "Content-Type": mime, "Content-Range": `bytes ${from}-${to}/${size}` },
-        raw: data.subarray(from, to + 1),
-        timeoutMs: 10 * 60_000,
-        who: "TikTok",
-      });
-    }
+    await uploadPieces(upload_url, f);
     // TikTok processes and posts it. Wait a while for the final id; if it's still going, it will finish on its own.
     const deadline = Date.now() + 3 * 60_000;
     for (;;) {
@@ -165,5 +235,39 @@ export const tiktok: Connector = {
       }
       if (Date.now() > deadline) return { id: publish_id, url: null, raw: { status: st?.status ?? "PROCESSING", note: "Still processing on TikTok" } };
     }
+  },
+  async stats(ctx, ids) {
+    const t = await token(ctx);
+    const out = new Map<string, PostStats>();
+    // A post saved with the upload's publish id ("v_pub_..." — it was private, or still processing) gets its video id
+    // once it's public: ask TikTok for it again.
+    const videoOf = new Map<string, string>();
+    for (const id of ids) {
+      if (/^\d+$/.test(id)) videoOf.set(id, id);
+      else if (id.startsWith("v_pub")) {
+        const s = await http<{ data?: { publicaly_available_post_id?: (string | number)[] } }>(`${API}/post/publish/status/fetch/`, {
+          method: "POST",
+          headers: auth(t),
+          json: { publish_id: id },
+          who: "TikTok",
+          errorOf,
+        }).catch(() => null);
+        const vid = s?.data.data?.publicaly_available_post_id?.[0];
+        if (vid != null) videoOf.set(String(vid), id);
+      }
+    }
+    const videoIds = [...videoOf.keys()];
+    for (let i = 0; i < videoIds.length; i += 20) {
+      const r = await http<{ data?: { videos?: Record<string, unknown>[] }; error?: { code?: string; message?: string } }>(
+        `${API}/video/query/?fields=id,view_count,like_count,comment_count,share_count`,
+        { method: "POST", headers: auth(t), json: { filters: { video_ids: videoIds.slice(i, i + 20) } }, who: "TikTok", errorOf },
+      );
+      if (r.data.error?.code === "scope_not_authorized")
+        throw new PlatformError("TikTok needs permission to read video numbers: add the video.list scope to the app, then press Connect again.");
+      for (const v of ok(r.data, "read video numbers").data?.videos ?? []) {
+        out.set(videoOf.get(String(v.id)) ?? String(v.id), { views: n(v.view_count), likes: n(v.like_count), comments: n(v.comment_count), shares: n(v.share_count) });
+      }
+    }
+    return out;
   },
 };

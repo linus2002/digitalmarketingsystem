@@ -478,6 +478,9 @@ function AddToBatch({ item, input, onClose, onLeave }: { item: Item; input: Inpu
       if (choice === "new") {
         const r = await api<{ batch: { id: number } }>("/bots/batches", { body: { name: name.trim() } });
         id = r.batch.id;
+        // The batch exists now: pick it, so pressing Add again after a failure below reuses it instead of making another empty one.
+        setChoice(String(id));
+        void overview.reload();
       }
       await api(`/bots/batches/${id}/items`, { body: { items: [{ title: (item.title || input.topic).slice(0, 200), brief, media_type: "none" }] } });
       toast.ok("Added to the batch", "The bot writes its caption when the batch runs.");

@@ -84,6 +84,9 @@ function useNotifications() {
   const [unread, setUnread] = useState(0);
   const [loaded, setLoaded] = useState(false);
   const lastMax = useRef<number | null>(null);
+  // markRead needs the current list to tell whether the notification was still unread.
+  const itemsRef = useRef(items);
+  itemsRef.current = items;
 
   const load = useCallback(async () => {
     try {
@@ -120,8 +123,10 @@ function useNotifications() {
   }, [load]);
 
   const markRead = useCallback(async (id: number) => {
+    // Opening one that was already read must not lower the unread count.
+    const wasUnread = itemsRef.current.some((n) => n.id === id && !n.read_at);
     setItems((xs) => xs.map((n) => (n.id === id && !n.read_at ? { ...n, read_at: new Date().toISOString() } : n)));
-    setUnread((u) => Math.max(0, u - 1));
+    if (wasUnread) setUnread((u) => Math.max(0, u - 1));
     await api(`/notifications/${id}/read`, { body: {} }).catch(() => undefined);
   }, []);
   const markAll = useCallback(async () => {
@@ -325,7 +330,8 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
   }
 
   return (
-    <Modal title="My notes" onClose={onClose} wide>
+    // Notes save as soon as they're added or ticked, so only ask before closing when the new-note box has unsaved text.
+    <Modal title="My notes" onClose={onClose} wide guardInput={text.trim() !== ""}>
       <p className="muted mt0">Your own to-do list: only you can see it.</p>
       <form
         className="notes-add"
@@ -504,7 +510,7 @@ function UserMenu({ org }: { org: string }) {
 // ---------------------------------------------------------------- the bar
 
 export function TopBar({ org, start }: { org: string; start?: ReactNode }) {
-  const today = new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", weekday: "long", day: "numeric", month: "long" }).format(new Date());
+  const today = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Manila", weekday: "long", day: "numeric", month: "long" }).format(new Date());
   return (
     <header className="appbar">
       <div className="appbar-start">

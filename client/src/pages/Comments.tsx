@@ -4,18 +4,20 @@ import { api, useLoad } from "../lib/api";
 import { ago, fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { PlatformIcon } from "../components/Platforms";
+import { CommentRulesButton } from "../components/CommentRules";
 import { Alert, Button, ConfirmModal, Empty, LoadError, Modal, PageHead, Seg, Skeleton, Tabs, Tag, TextArea } from "../components/ui";
 import "../styles/inquiries.css";
 
-// Comments inbox: comments on the Facebook Page's and Instagram account's posts, with the questions first.
+// Comments inbox: comments on the Facebook Page's, Instagram account's and YouTube channel's posts, questions first.
 
 type Show = "inquiries" | "open" | "review" | "done" | "all";
-type Platform = "all" | "facebook" | "instagram";
+type Platform = "all" | "facebook" | "instagram" | "youtube";
 
 interface Comment {
   id: number;
-  platform: "facebook" | "instagram";
+  platform: "facebook" | "instagram" | "youtube";
   text: string;
+  auto_note: string | null;
   author: string | null;
   post_url: string | null;
   parent_external_id: string | null;
@@ -40,7 +42,7 @@ interface Data {
 }
 
 const SHOWS: Show[] = ["inquiries", "open", "review", "done", "all"];
-const PLATFORM_NAME = { facebook: "Facebook", instagram: "Instagram" } as const;
+const PLATFORM_NAME = { facebook: "Facebook", instagram: "Instagram", youtube: "YouTube" } as const;
 const PRIVATE_REPLY_MS = 7 * 86_400_000;
 
 export function CommentsPage() {
@@ -48,7 +50,7 @@ export function CommentsPage() {
   const [params, setParams] = useSearchParams();
   const raw = params.get("show") as Show | null;
   const show: Show = raw && SHOWS.includes(raw) ? raw : "inquiries";
-  const platform = (["facebook", "instagram"].includes(params.get("platform") ?? "") ? params.get("platform") : "all") as Platform;
+  const platform = (["facebook", "instagram", "youtube"].includes(params.get("platform") ?? "") ? params.get("platform") : "all") as Platform;
   const set = (k: string, v: string | null) =>
     setParams((cur) => {
       const next = new URLSearchParams(cur);
@@ -79,22 +81,26 @@ export function CommentsPage() {
     <div className="page">
       <PageHead
         title="Comments"
-        sub="Comments on your Facebook Page and Instagram posts. Questions are listed first so nobody asking about a medicine gets missed."
+        sub="Comments on your Facebook Page, Instagram and YouTube posts. Questions are listed first so nobody asking about a medicine gets missed."
         actions={
-          <Button icon="refresh" loading={checking} onClick={check}>
-            Check for new comments
-          </Button>
+          <>
+            <CommentRulesButton />
+            <Button icon="refresh" loading={checking} onClick={check}>
+              Check for new comments
+            </Button>
+          </>
         }
       />
       {d?.testMode && (
         <div style={{ marginBottom: 16 }}>
           <Alert tone="info" title="Test mode">
-            Replies and hiding are recorded here but not sent to Facebook or Instagram.
+            Replies (including auto-replies) and hiding are recorded here but not sent to Facebook, Instagram or YouTube.
           </Alert>
         </div>
       )}
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 16 }}>
         <Tabs
+          filter="Show"
           value={show}
           onChange={(v) => set("show", v === "inquiries" ? null : v)}
           tabs={[
@@ -110,9 +116,10 @@ export function CommentsPage() {
           value={platform}
           onChange={(v) => set("platform", v === "all" ? null : v)}
           options={[
-            { value: "all", label: "Both" },
+            { value: "all", label: "All" },
             { value: "facebook", label: "Facebook" },
             { value: "instagram", label: "Instagram" },
+            { value: "youtube", label: "YouTube" },
           ]}
         />
       </div>
@@ -161,7 +168,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
   const [confirmPrivate, setConfirmPrivate] = useState(false);
   const name = PLATFORM_NAME[c.platform];
   const open = c.status === "open";
-  const privateOk = !c.private_reply_at && Date.now() - new Date(c.commented_at).getTime() < PRIVATE_REPLY_MS;
+  const privateOk = c.platform !== "youtube" && !c.private_reply_at && Date.now() - new Date(c.commented_at).getTime() < PRIVATE_REPLY_MS;
   const publicBlocked = c.needs_review && !canReview;
   const note = testMode ? " (test mode: not sent)" : "";
 
@@ -215,12 +222,13 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
             </p>
           )}
           {c.error && open && <p className="cm-err">Last try failed: {c.error}</p>}
+          {c.auto_note && <p className="sub cm-note">{c.auto_note}</p>}
           {!open && (c.handled_by_name || c.private_reply_at || c.public_reply_at) && (
             <p className="sub cm-note">
               {[c.private_reply_at && "Sent a private message", c.public_reply_at && "Replied in public", c.status === "hidden" && "Hidden", c.status === "dismissed" && "Marked done"]
                 .filter(Boolean)
                 .join(" · ")}
-              {c.handled_by_name ? ` by ${c.handled_by_name}` : ""}
+              {c.handled_by_name ? ` by ${c.handled_by_name}` : c.auto_note ? " by an auto-reply" : ""}
               {c.handled_at ? `, ${ago(c.handled_at)}` : ""}
             </p>
           )}
@@ -242,6 +250,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
         {canReply && (
           <td className="cm-act">
             {open ? (
+              <>
               <div className="cm-actions">
                 <Button
                   variant="primary"
@@ -250,7 +259,9 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                   loading={busy === "private"}
                   disabled={!privateOk || (!!busy && busy !== "private")}
                   title={
-                    c.private_reply_at
+                    c.platform === "youtube"
+                      ? "YouTube has no private messages. Reply in public."
+                      : c.private_reply_at
                       ? "A private message was already sent for this comment."
                       : !privateOk
                         ? "Meta only allows a private message within 7 days of the comment."
@@ -276,6 +287,23 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                   Mark done
                 </Button>
               </div>
+              {/* Why a reply button can't be pressed, in visible text (a disabled button's tooltip can't be reached by keyboard or touch). */}
+              {(!privateOk || publicBlocked) && (
+                <p className="sub cm-why">
+                  {[
+                    !privateOk &&
+                      (c.platform === "youtube"
+                        ? "YouTube has no private messages."
+                        : c.private_reply_at
+                          ? "A private message was already sent."
+                          : "Private messages close 7 days after the comment."),
+                    publicBlocked && "The pharmaceutical team answers this one in public.",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                </p>
+              )}
+              </>
             ) : (
               <div className="cm-actions">
                 <Button size="sm" variant="quiet" icon="refresh" loading={busy === "reopen"} onClick={() => act("reopen", "status", { status: "open" }, "Moved back to open")}>

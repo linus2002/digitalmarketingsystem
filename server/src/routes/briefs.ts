@@ -2,9 +2,9 @@ import { Router } from "express";
 import { z } from "zod";
 import { one, q } from "../lib/db.js";
 import { audit } from "../lib/audit.js";
-import { intParam, notFound, parse } from "../lib/http.js";
+import { forbidden, intParam, notFound, parse } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
-import { requirePerm } from "../middleware/auth.js";
+import { requirePerm, userCan } from "../middleware/auth.js";
 import { aiRateLimit } from "../middleware/aiLimit.js";
 import { approveIdeas, createBrief, decideAction, phToday, writingDays } from "../services/brief.js";
 
@@ -52,6 +52,8 @@ briefsRouter.post("/:id/approve", approve, async (req, res) => {
 
 /** A task done, or an idea or task "not now" (pending puts it back). */
 briefsRouter.post("/:id/actions/:actionId", view, async (req, res) => {
+  // Marking a task done or "not now" is for people who do the work: viewers only read the brief.
+  if (!userCan(req, "posts.edit") && !userCan(req, "posts.approve") && !userCan(req, "leads.manage")) throw forbidden("Viewers can read the brief but not mark its steps.");
   const id = intParam(req.params.id);
   const { status } = parse(z.object({ status: z.enum(["done", "skipped", "pending"]) }), req.body);
   const actions = await decideAction(id, String(req.params.actionId).slice(0, 40), status, req.user!);

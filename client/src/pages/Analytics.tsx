@@ -6,6 +6,7 @@ import { ago, fmtCompact, fmtDate, fmtNum } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { LineChart } from "../components/Chart";
 import { BestTimesBoard } from "../components/BestTimes";
+import { PlatformStats } from "../components/PlatformStats";
 import { Alert, Button, Empty, KpiCard, LinkButton, LoadError, PageHead, Seg, Skeleton, Tag } from "../components/ui";
 
 interface SeriesData {
@@ -45,13 +46,16 @@ export function AnalyticsPage() {
   const [days, setDays] = useState<"7" | "28" | "90">("28");
   const { data, error, loading, reload } = useLoad(() => api<Overview>("/analytics/overview", { query: { days } }), [days]);
   const [syncing, setSyncing] = useState(false);
+  const [synced, setSynced] = useState(0);
 
   async function sync() {
     setSyncing(true);
     try {
-      const r = await api<{ result: { ok: boolean; postsSynced: number; error?: string } }>("/analytics/sync", { body: {} });
-      if (r.result.ok) toast.ok("Synced from Facebook", `${r.result.postsSynced} posts updated`);
-      else toast.err("Sync failed", r.result.error);
+      const r = await api<{ result: { ok: boolean; postsSynced: number; error?: string }; platforms: { label: string; updated: number; error?: string }[] }>("/analytics/sync", { body: {} });
+      const others = r.platforms.filter((p) => p.label !== "Facebook" && !p.error).map((p) => `${p.label} ${p.updated}`);
+      if (r.result.ok || !data?.connected) toast.ok("Synced", [data?.connected ? `Facebook ${r.result.postsSynced}` : "", ...others].filter(Boolean).join(" · ") + " posts updated");
+      else toast.err("Facebook sync failed", r.result.error);
+      setSynced((n) => n + 1);
       await reload();
     } catch (e) {
       toast.err("Sync failed", (e as Error).message);
@@ -70,13 +74,13 @@ export function AnalyticsPage() {
   return (
     <>
       <PageHead
-        title="Page analytics"
-        sub={data?.pageName ? `Facebook Page ${data.pageName}: reach, engagement and post performance from the Meta Graph API.` : "Facebook Page reach, engagement and post performance from the Meta Graph API."}
+        title="Analytics"
+        sub={data?.pageName ? `How your posts are doing on every platform, plus the Facebook Page ${data.pageName} in detail.` : "How your posts are doing on every platform, plus your Facebook Page in detail."}
         actions={
           <>
             <Seg label="Period" value={days} onChange={setDays} options={[{ value: "7", label: "7 days" }, { value: "28", label: "28 days" }, { value: "90", label: "90 days" }]} />
             {can("analytics.sync") && (
-              <Button variant="primary" icon="refresh" loading={syncing} onClick={sync} disabled={!data?.connected}>
+              <Button variant="primary" icon="refresh" loading={syncing} onClick={sync}>
                 Sync now
               </Button>
             )}
@@ -85,8 +89,9 @@ export function AnalyticsPage() {
       />
       {error && <LoadError error={error} retry={reload} />}
       {loading && !data && <Skeleton rows={4} />}
+      {data && <PlatformStats days={days} reloadKey={synced} />}
       {data && !data.connected && (
-        <div className="board">
+        <div className="board mt24">
           <Empty title="Connect your Facebook Page" action={can("settings.manage") ? <LinkButton to="/settings?tab=facebook" variant="primary" size="sm">Connect the Page</LinkButton> : undefined}>
             {isAdmin
               ? "Add your Page ID and Page access token in Settings. Analytics then sync every few hours."
@@ -96,6 +101,7 @@ export function AnalyticsPage() {
       )}
       {data && data.connected && (
         <>
+          <h2 className="section mt24" style={{ marginBottom: 6 }}>Facebook Page</h2>
           {data.lastSync && (
             <p className="note mt0" style={{ marginBottom: 14 }}>
               Last synced {ago(data.lastSync.at)}

@@ -4,6 +4,7 @@ import { api, useLoad } from "../lib/api";
 import { fmtDate } from "../lib/format";
 import { PLATFORM, PlatformIcon, type PlatformKey } from "../components/Platforms";
 import { Button, Empty, LoadError, PageHead, Seg, SelectField, Skeleton, Tag, TextField } from "../components/ui";
+import { ReportsNav } from "../components/ReportsNav";
 
 const LOG_TONE: Record<string, { label: string; tone: "good" | "warn" | "bad" | "info" }> = {
   success: { label: "Published", tone: "good" },
@@ -47,6 +48,7 @@ export function PublishLogPage() {
           />
         }
       />
+      <ReportsNav />
       {error && <LoadError error={error} retry={reload} />}
       <div className="table-wrap">
         {loading && !data ? (

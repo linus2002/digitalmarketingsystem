@@ -25,7 +25,7 @@ export function LineChart({ series, height = 220 }: { series: Series[]; height?:
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={series.map((s) => s.label).join(", ")}>
         {ticks.map((t) => (
           <g key={t}>
-            <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} stroke="#eeeeec" />
+            <line x1={pad.l} x2={W - pad.r} y1={y(t)} y2={y(t)} style={{ stroke: "var(--rule)" }} />
             <text className="axis" x={pad.l - 8} y={y(t) + 3} textAnchor="end">
               {compact(t)}
             </text>
@@ -45,7 +45,7 @@ export function LineChart({ series, height = 220 }: { series: Series[]; height?:
           return (
             <g key={s.label}>
               {si === 0 && pts.length > 1 && (
-                <polygon points={`${x(0)},${y(0)} ${pts.join(" ")} ${x(xs.length - 1)},${y(0)}`} fill="#edf3fe" opacity="0.8" />
+                <polygon points={`${x(0)},${y(0)} ${pts.join(" ")} ${x(xs.length - 1)},${y(0)}`} style={{ fill: "var(--blue-soft)" }} opacity="0.8" />
               )}
               <polyline points={pts.join(" ")} fill="none" stroke={color} strokeWidth="2.2" strokeLinejoin="round" strokeLinecap="round" />
             </g>
@@ -77,7 +77,7 @@ export function BarChart({ data, height = 200, label }: { data: { x: string; y: 
       <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={label}>
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
-            <line x1={pad.l} x2={W - pad.r} y1={y(f * nice)} y2={y(f * nice)} stroke="#eeeeec" />
+            <line x1={pad.l} x2={W - pad.r} y1={y(f * nice)} y2={y(f * nice)} style={{ stroke: "var(--rule)" }} />
             <text className="axis" x={pad.l - 8} y={y(f * nice) + 3} textAnchor="end">
               {compact(f * nice)}
             </text>
@@ -87,7 +87,7 @@ export function BarChart({ data, height = 200, label }: { data: { x: string; y: 
           <g key={d.x}>
             <rect x={pad.l + i * bw + bw * 0.18} width={bw * 0.64} y={y(d.y)} height={Math.max(0, y(0) - y(d.y))} rx="5" fill="#1f5fd6" />
             <text className="axis" x={pad.l + i * bw + bw / 2} y={H - 8} textAnchor="middle">
-              {d.x.slice(5).replace("-", "/")}
+              {/^\d{4}-\d{2}-\d{2}$/.test(d.x) ? new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(`${d.x}T00:00:00Z`)) : d.x}
             </text>
           </g>
         ))}

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtBiz, fmtCompact, fmtNum, POST_STATUS } from "../lib/format";
@@ -161,6 +161,70 @@ export function CampaignsPage() {
   );
 }
 
+/**
+ * Copies a campaign to new dates (last October's campaign into this October): every post comes back as a draft, its
+ * date moved by the same number of days, for review as usual.
+ */
+function CopyCampaign({ campaign, onClose }: { campaign: Campaign; onClose: () => void }) {
+  const nav = useNavigate();
+  const toast = useToast();
+  const nextYear = (d: string | null) => (d ? `${Number(d.slice(0, 4)) + 1}${d.slice(4)}` : "");
+  const [name, setName] = useState(campaign.name.replace(/(20\d\d)/, (y) => String(Number(y) + 1)) + (/20\d\d/.test(campaign.name) ? "" : " (copy)"));
+  const [start, setStart] = useState(nextYear(campaign.start_date));
+  const [busy, setBusy] = useState(false);
+  return (
+    <Modal
+      title="Use this campaign again"
+      onClose={onClose}
+      actions={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button
+            variant="primary"
+            loading={busy}
+            disabled={!name.trim() || !start}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const r = await api<{ campaign: { id: number }; posts: number; undated: number; slots: number }>(`/schedule/campaigns/${campaign.id}/copy`, { body: { name: name.trim(), start_date: start } });
+                toast.ok(
+                  "Campaign copied",
+                  `${r.posts} post${r.posts === 1 ? "" : "s"} copied as drafts${r.undated ? ` (${r.undated} without a date: theirs would already have passed)` : ""}${r.slots ? `, and ${r.slots} slot${r.slots === 1 ? "" : "s"}` : ""}.`,
+                );
+                onClose();
+                nav(`/campaigns/${r.campaign.id}`);
+              } catch (e) {
+                toast.err("Couldn't copy it", (e as Error).message);
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            Copy campaign
+          </Button>
+        </>
+      }
+    >
+      <div className="stackv">
+        <p className="muted mt0">
+          A new campaign with the same posts as drafts. Every date moves by the same number of days, so the plan keeps its shape. The copies go through review and
+          approval as usual.
+        </p>
+        <TextField label="New name" value={name} onChange={(e) => setName(e.target.value)} maxLength={150} />
+        <TextField
+          label="New start date"
+          type="date"
+          value={start}
+          onChange={(e) => setStart(e.target.value)}
+          hint={campaign.start_date ? `This one started ${fmtDay(campaign.start_date)}.` : "This one has no start date: its first post's day counts as the start."}
+        />
+      </div>
+    </Modal>
+  );
+}
+
 export function CampaignDetailPage() {
   const { id } = useParams();
   const { can } = useAuth();
@@ -169,6 +233,7 @@ export function CampaignDetailPage() {
     [id],
   );
   const [edit, setEdit] = useState(false);
+  const [copy, setCopy] = useState(false);
   if (loading && !data) return <Skeleton rows={4} />;
   if (error) return <LoadError error={error} retry={reload} />;
   if (!data) return null;
@@ -194,6 +259,11 @@ export function CampaignDetailPage() {
         actions={
           <>
             {can("campaigns.manage") && <Button onClick={() => setEdit(true)} icon="edit">Edit</Button>}
+            {can("campaigns.manage") && (
+              <Button onClick={() => setCopy(true)} icon="refresh">
+                Use again
+              </Button>
+            )}
             {can("posts.edit") && (
               <Link to={`/posts/new?campaign=${c.id}`} state={from} className="btn btn-primary">
                 <Icon name="plus" />
@@ -255,6 +325,7 @@ export function CampaignDetailPage() {
           <Empty title="No posts in this campaign">Add a post, or pick this campaign when saving from the AI studio.</Empty>
         )}
       </div>
+      {copy && <CopyCampaign campaign={c} onClose={() => setCopy(false)} />}
       {edit && <CampaignForm initial={c} onClose={() => setEdit(false)} onSaved={() => { setEdit(false); void reload(); }} />}
     </>
   );

@@ -7,6 +7,23 @@ import { listPagePosts, objectInsights } from "./meta.js";
 const num = (v: unknown): number | null => (typeof v === "number" ? v : null);
 
 /** Pulls recent Page posts, their insights and daily Page metrics into the database. */
+/**
+ * One analytics sync at a time, whoever starts it (the button or the background job): overlapping syncs would each
+ * read 50 posts and their insights, using up the Page token's Graph limit that publishing also needs.
+ */
+let inFlight: Promise<unknown> | null = null;
+export const isSyncing = () => inFlight !== null;
+export async function exclusiveSync<T>(fn: () => Promise<T>): Promise<T | null> {
+  if (inFlight) return null;
+  const run = fn();
+  inFlight = run;
+  try {
+    return await run;
+  } finally {
+    inFlight = null;
+  }
+}
+
 export async function syncAnalytics(days = 28) {
   const started = new Date();
   const metricErrors = new Map<string, string>();

@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { z } from "zod";
 import { one, q } from "../lib/db.js";
-import { badRequest, intParam, notFound, parse } from "../lib/http.js";
+import { badRequest, intParam, notFound, parse, patchOf } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { requirePerm } from "../middleware/auth.js";
 
@@ -62,7 +62,7 @@ campaignsRouter.post("/", requirePerm("campaigns.manage"), async (req, res) => {
 
 campaignsRouter.patch("/:id", requirePerm("campaigns.manage"), async (req, res) => {
   const id = intParam(req.params.id);
-  const b = parse(body.partial(), req.body);
+  const b = parse(patchOf(body), req.body);
   const current = await one<{ start_date: string | null; end_date: string | null }>("SELECT start_date, end_date FROM campaigns WHERE id=$1", [id]);
   if (!current) throw notFound("Campaign");
   const start = "start_date" in b ? (b.start_date ?? null) : current.start_date;

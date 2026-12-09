@@ -25,6 +25,14 @@ const schema = z.object({
   DATABASE_URL: z.string().min(1, "DATABASE_URL is required"),
   JWT_SECRET: z.string().min(32, "JWT_SECRET must be at least 32 characters (run: npm run gen:keys)"),
   DATA_ENCRYPTION_KEY: z.string().regex(/^[0-9a-fA-F]{64}$/, "DATA_ENCRYPTION_KEY must be 64 hex characters (run: npm run gen:keys)"),
+  // Base for keyed hashes (lib/crypto.ts). Empty: the data key. When changing the data key, set this to the old one.
+  DATA_HMAC_KEY: z.union([z.literal(""), z.string().regex(/^[0-9a-fA-F]{64}$/, "DATA_HMAC_KEY must be 64 hex characters")]).default(""),
+  // Previous encryption keys, comma-separated, while changing the key (see lib/crypto.ts). Empty normally.
+  DATA_ENCRYPTION_KEY_OLD: z
+    .string()
+    .optional()
+    .transform((v) => (v ?? "").split(",").map((x) => x.trim()).filter(Boolean))
+    .refine((list) => list.every((x) => /^[0-9a-fA-F]{64}$/.test(x)), "each old key must be 64 hex characters"),
   SESSION_HOURS: z.coerce.number().positive().default(10),
   COOKIE_SECURE: bool(false),
   TRUST_PROXY: bool(false),
@@ -70,6 +78,13 @@ const schema = z.object({
   // "ffmpeg" when it's on the PATH. Without it, TikTok gets the original file.
   FFMPEG_PATH: z.string().default("ffmpeg"),
   TIKTOK_CONVERT_VIDEO: bool(true),
+  // The Caption Bot listens to uploaded videos (speech to text on this computer: ffmpeg 8+ with whisper.cpp; nothing is
+  // sent to the cloud). Download the models once with: npm run whisper:model. Paths are relative to the project folder.
+  WHISPER_ENABLED: bool(true),
+  WHISPER_MODEL: z.string().default("server/models/ggml-small-q5_1.bin"),
+  WHISPER_VAD_MODEL: z.string().default("server/models/ggml-silero-v5.1.2.bin"),
+  // "auto" detects the language (English, Filipino/Tagalog, Taglish). Set e.g. "tl" or "en" to force one.
+  WHISPER_LANGUAGE: z.string().default("auto"),
   MESSENGER_DRY_RUN: bool(true),
 
   SCHEDULER_ENABLED: bool(true),
@@ -97,3 +112,25 @@ if (!parsed.success) {
 
 export const env = parsed.data;
 export const isProd = env.NODE_ENV === "production";
+
+/**
+ * Production refuses to start with settings that are only safe on a developer's computer: they would send the
+ * session cookie over plain HTTP, put every visitor in one rate-limit bucket behind the proxy, send OAuth and the
+ * website form to localhost, or collect consent against a placeholder privacy policy.
+ */
+if (isProd) {
+  const local = (u: string) => /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(u.trim());
+  const problems: string[] = [];
+  if (!env.COOKIE_SECURE) problems.push("COOKIE_SECURE must be true (the session cookie must only travel over HTTPS).");
+  if (!env.TRUST_PROXY) problems.push("TRUST_PROXY must be true behind the HTTPS proxy, or every visitor shares one rate limit and the logs show the proxy's address.");
+  if (local(env.CLIENT_ORIGIN) || !env.CLIENT_ORIGIN.startsWith("https://")) problems.push("CLIENT_ORIGIN must be the app's https:// address, not localhost.");
+  if (env.PUBLIC_FORM_ORIGINS.some(local)) problems.push("PUBLIC_FORM_ORIGINS must list your website's address, not localhost.");
+  if (env.PUBLIC_BASE_URL && (local(env.PUBLIC_BASE_URL) || !env.PUBLIC_BASE_URL.startsWith("https://"))) problems.push("PUBLIC_BASE_URL must be the app's public https:// address.");
+  if (/example\.(com|org|net)/i.test(env.PRIVACY_POLICY_URL)) problems.push("PRIVACY_POLICY_URL is still the placeholder: set your real privacy policy.");
+  if (problems.length) {
+    console.error("\nRefusing to start in production with unsafe settings in .env:\n");
+    for (const p of problems) console.error(`  - ${p}`);
+    console.error("\nFix them, or run with NODE_ENV=development on a developer's computer.\n");
+    process.exit(1);
+  }
+}

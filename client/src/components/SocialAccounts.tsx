@@ -46,8 +46,11 @@ export function SocialAccountsTab() {
   useEffect(() => {
     const p = params.get("social") as PlatformKey | null;
     if (!p) return;
-    const err = params.get("error");
-    if (err) toast.err(`${PLATFORM[p]?.label ?? p} wasn't connected`, err);
+    // The reason it failed is kept on the server (never in the address bar): fetch it once.
+    if (params.get("error"))
+      api<{ error: string | null }>(`/platforms/${encodeURIComponent(p)}/oauth-result`)
+        .then((r) => toast.err(`${PLATFORM[p]?.label ?? p} wasn't connected`, r.error ?? "Press Connect to try again."))
+        .catch(() => toast.err(`${PLATFORM[p]?.label ?? p} wasn't connected`, "Press Connect to try again."));
     else if (params.get("ok")) toast.ok(`${PLATFORM[p]?.label ?? p} is connected`);
     setParams({ tab: "social" }, { replace: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -172,10 +175,16 @@ function AccountCard({ item, reload }: { item: Item; reload: () => void }) {
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState<string | null>(null);
   const [confirm, setConfirm] = useState(false);
+  // Bumped after this card's own Save, so its boxes are refilled from what was saved (and typed secrets cleared).
+  const [saved, setSaved] = useState(0);
 
+  // Refill the boxes only when this card's saved values change (or after its own Save). The whole list reloads
+  // after any card's Save/Test/Find, and resetting on every reload threw away what was being typed in other cards.
+  const savedFields = JSON.stringify(item.fields.map((f) => [f.key, f.set, f.value ?? ""]));
   useEffect(() => {
     setValues(Object.fromEntries(item.fields.map((f) => [f.key, f.secret ? "" : (f.value ?? "")])));
-  }, [item]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [savedFields, saved]);
 
   const act = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -193,6 +202,7 @@ function AccountCard({ item, reload }: { item: Item; reload: () => void }) {
       const r = await api<{ account: string | null; error: string | null }>(`/platforms/${item.id}`, { method: "PUT", body: { values } });
       if (r.error) toast.err("Saved, but the check failed", r.error);
       else toast.ok("Saved", r.account ? `Connected as ${r.account}` : item.oauth ? "Now press Connect to sign in." : undefined);
+      setSaved((n) => n + 1);
       reload();
     });
   const test = () =>
@@ -273,7 +283,8 @@ function AccountCard({ item, reload }: { item: Item; reload: () => void }) {
                   label={f.label}
                   optional={f.optional}
                   type={f.secret ? "password" : "text"}
-                  autoComplete="off"
+                  // "new-password" stops the browser filling in the admin's own saved password ("off" is ignored for password boxes).
+                  autoComplete={f.secret ? "new-password" : "off"}
                   hint={f.secret && f.set ? "Saved. Leave empty to keep it." : f.help}
                   placeholder={f.secret && f.set ? "••••••••" : undefined}
                   value={values[f.key] ?? ""}

@@ -40,9 +40,16 @@ function SetupCard() {
     },
     {
       ok: "info",
-      title: test ? "Test mode is on" : "Live: posts go to your social accounts and replies to Messenger",
+      title:
+        st.publishTestMode && st.messengerTestMode
+          ? "Test mode is on: nothing is sent"
+          : st.publishTestMode
+            ? "Posts are in test mode; Messenger replies are live"
+            : st.messengerTestMode
+              ? "Posts are live; Messenger replies are in test mode"
+              : "Live: posts go to your social accounts and replies to Messenger",
       detail: test
-        ? `${st.publishTestMode ? "Posts" : ""}${st.publishTestMode && st.messengerTestMode ? " and " : ""}${st.messengerTestMode ? "Messenger replies" : ""} are logged, not sent. Set PUBLISH_DRY_RUN / MESSENGER_DRY_RUN to false in .env and restart to go live.`
+        ? `${st.publishTestMode ? "Posts" : ""}${st.publishTestMode && st.messengerTestMode ? " and " : ""}${st.messengerTestMode ? "Messenger replies" : ""} are logged, not sent.${!st.publishTestMode ? " Scheduled posts are published for real." : ""} Set PUBLISH_DRY_RUN / MESSENGER_DRY_RUN in .env and restart to change this.`
         : "Set PUBLISH_DRY_RUN=true in .env to test safely.",
     },
   ];
@@ -91,7 +98,8 @@ const gridFor = (n: number) => (n >= 4 ? "g4" : n === 3 ? "g3" : n === 2 ? "g2" 
 export function HomePage() {
   const { user, can } = useAuth();
   const { data, error, loading, reload } = useLoad(() => api<Dash>("/dashboard"), []);
-  const hour = new Date().getHours();
+  // Philippine time, wherever the viewer is.
+  const hour = new Date(Date.now() + 8 * 3_600_000).getUTCHours();
   const greet = hour < 12 ? "Good morning" : hour < 18 ? "Good afternoon" : "Good evening";
   const [showAll, setShowAll] = useState(false);
 
@@ -122,7 +130,7 @@ export function HomePage() {
           <>
             {can("content.generate") && (
               <LinkButton to="/studio" icon="spark">
-                Write with AI
+                Draft in AI studio
               </LinkButton>
             )}
             {can("posts.edit") && (
