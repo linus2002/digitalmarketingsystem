@@ -13,7 +13,8 @@ import { isPrivateHost } from "../lib/safeFetch.js";
 import { env } from "../config/env.js";
 import { platformProblem } from "../lib/platformRules.js";
 import { getBrand } from "../lib/settings.js";
-import { checkCompliance, complianceSig } from "../services/guardrails.js";
+import { complianceSig } from "../services/guardrails.js";
+import { complianceOf, signoffQueue } from "../services/signoff.js";
 import { linksForPost } from "../services/links.js";
 import { mayDecide, notOwnWorkSql } from "../services/fourEyes.js";
 import { blackoutOn, checkSchedule, dayLabel, getScheduling, nextQueueSlot, phAt, phDayOf, phTimeOf, postText, refreshNextAttempt, shiftTargetTimes } from "../services/schedule.js";
@@ -156,21 +157,8 @@ async function platformProblems(post: Row, rulesOnly = false): Promise<string[]>
   }
   return out;
 }
-/**
- * The compliance check on the post as it would be published, and whether the pharmaceutical team signed off this exact
- * wording. Blocking problems stop approval and scheduling unless it's signed off.
- */
-async function compliance(post: Row) {
-  const brand = await getBrand();
-  const full = toFacebookText(composeMessage(post as { message: string; hashtags: string[] }));
-  // Every platform's own caption is checked too: each one goes out as written.
-  const own = Object.values((post.captions as Record<string, string> | null) ?? {}).filter((v) => v.trim());
-  const issues = checkCompliance([post.title, full, ...own].join("\n"), brand);
-  const blocking = issues.filter((i) => i.level === "block");
-  const s = post.compliance_signoff as { sig?: string } | null;
-  const signoff = s ? { ...s, valid: s.sig === complianceSig(post) } : null;
-  return { issues, blocking: blocking.length, signoff, cleared: !blocking.length || !!signoff?.valid };
-}
+/** The compliance check and sign-off state (shared with the pharmaceutical team's queue). */
+const compliance = complianceOf;
 async function requireCompliant(post: Row) {
   const c = await compliance(post);
   if (c.cleared) return;
@@ -285,7 +273,7 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
       limit: z.coerce.number().int().min(1).max(500).default(200),
       offset: z.coerce.number().int().min(0).default(0),
       /** "me": only posts this person may approve (not their own or last edited), as the nav badge counts them. */
-      for: z.enum(["me"]).optional(),
+      for: z.enum(["me", "signoff"]).optional(),
       platform: z.enum(PLATFORM_IDS).optional(),
       /** Only posts whose planned time has passed without being approved and scheduled. */
       overdue: z.enum(["1"]).optional(),
@@ -319,6 +307,8 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
   if (f.overdue) add("p.status = ANY(?::text[]) AND p.scheduled_at < now()", PLANNABLE);
   // Same rule as GET /status/badges: authors and last editors can't approve their own posts (admins can).
   if (f.for === "me") add(notOwnWorkSql("?::int", "posts.approve"), req.user!.id);
+  // "signoff": the pharmaceutical team's queue (wording the compliance check blocks, not yet signed off).
+  if (f.for === "signoff") add("p.id = ANY(?::int[])", userCan(req, "posts.compliance_signoff") ? await signoffQueue(req.user!.id) : []);
   if (f.q) add("(p.title ILIKE ? OR p.message ILIKE ?)", `%${f.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
   // One extra row tells the screen whether there are more to show.
   params.push(f.limit + 1, f.offset);
@@ -481,6 +471,56 @@ postsRouter.post("/bulk/queue", requirePerm("posts.schedule"), async (req, res) 
   res.json({ queued, errors });
 });
 
+/**
+ * The queue: scheduled posts still to go out (next 90 days), in order. "queued" marks the ones at one of the queue's
+ * posting times (Settings → Scheduling), as "Add to queue" places them.
+ */
+postsRouter.get("/queue", requirePerm("posts.view"), async (_req, res) => {
+  const rows = await q(
+    `SELECT p.id, p.title, p.scheduled_at, p.campaign_id, c.name AS campaign_name,
+            (SELECT array_agg(t.platform ORDER BY t.id) FROM post_targets t WHERE t.post_id = p.id AND t.status <> 'published') AS platforms
+     FROM posts p LEFT JOIN campaigns c ON c.id = p.campaign_id
+     WHERE p.status='scheduled' AND p.scheduled_at > now() AND p.scheduled_at < now() + interval '90 days'
+     ORDER BY p.scheduled_at, p.id LIMIT 200`,
+  );
+  const { queueSlots } = await getScheduling();
+  const atSlot = (at: Date) => {
+    const day = phDayOf(at);
+    const dow = new Date(`${day}T00:00:00Z`).getUTCDay();
+    return queueSlots.some((s) => s.dow === dow && s.time === phTimeOf(at));
+  };
+  res.json({ posts: rows.map((r) => ({ ...r, queued: atSlot(new Date(r.scheduled_at)) })), slots: queueSlots });
+});
+
+/** Two scheduled posts swap times (moving one up or down the queue). Each platform's own time moves with its post. */
+postsRouter.post("/queue/swap", requirePerm("posts.schedule"), async (req, res) => {
+  const { a, b } = parse(z.object({ a: z.number().int().positive(), b: z.number().int().positive() }), req.body);
+  if (a === b) throw badRequest("Pick two different posts.");
+  await tx(async (c) => {
+    const rows = await q("SELECT * FROM posts WHERE id = ANY($1::int[]) ORDER BY id FOR UPDATE", [[a, b]], c);
+    const pa = rows.find((r) => r.id === a);
+    const pb = rows.find((r) => r.id === b);
+    if (!pa || !pb) throw notFound("Post");
+    for (const p of [pa, pb])
+      if (p.status !== "scheduled" || !p.scheduled_at || new Date(p.scheduled_at).getTime() < Date.now() + 60_000)
+        throw conflict(`"${p.title}" isn't waiting in the queue any more. Reload and try again.`);
+    for (const [p, at] of [[pa, new Date(pb.scheduled_at)], [pb, new Date(pa.scheduled_at)]] as [Row, Date][]) {
+      if (p.expires_at && new Date(p.expires_at).getTime() <= at.getTime()) throw conflict(`"${p.title}" ends before ${fmtPh(at)}, so it can't move there.`);
+      const block = await blackoutOn(phDayOf(at));
+      if (block && !p.blackout_ok) throw conflict(`${dayLabel(phDayOf(at))} is a no-post date (${block.title}): "${p.title}" can't move there.`);
+    }
+    for (const [p, other] of [[pa, pb], [pb, pa]] as [Row, Row][]) {
+      const at = new Date(other.scheduled_at);
+      await q("UPDATE posts SET scheduled_at=$2, next_attempt_at=$2, updated_at=now() WHERE id=$1", [p.id, at], c);
+      await shiftTargetTimes(p.id, at.getTime() - new Date(p.scheduled_at).getTime(), c);
+      await refreshNextAttempt(p.id, c);
+      await review(p.id, req, "scheduled", `Swapped places in the queue with "${String(other.title).slice(0, 120)}"`, c);
+    }
+  });
+  await audit(req, "post.queue_swap", "post", a, { with: b });
+  res.json({ ok: true });
+});
+
 postsRouter.get("/counts", requirePerm("posts.view"), async (_req, res) => {
   const rows = await q<{ status: string; n: number }>("SELECT status, count(*)::int AS n FROM posts GROUP BY status");
   const late = await one<{ n: number }>("SELECT count(*)::int AS n FROM posts WHERE status = ANY($1::text[]) AND scheduled_at < now()", [PLANNABLE]);
@@ -555,7 +595,14 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
   await checkGallery(nextMedia, "extra_media_ids" in b || "media_id" in b ? nextExtra : undefined);
   const currentPlatforms = ((post.targets ?? []) as { platform: string }[]).map((t) => t.platform).sort();
   const platformsChanged = !!b.platforms && JSON.stringify([...new Set(b.platforms)].sort()) !== JSON.stringify(currentPlatforms);
-  const contentChanged = platformsChanged || CONTENT_FIELDS.some((k) => k in b && JSON.stringify((b as Row)[k] ?? null) !== JSON.stringify(post[k] ?? null));
+  // Per-platform captions compare as they're stored (empty ones dropped, in any order), so sending back the same
+  // captions isn't a change.
+  const sameForm = (k: string, v: unknown) =>
+    k === "captions"
+      ? Object.entries((v ?? {}) as Record<string, string>).filter(([, t]) => String(t ?? "").trim()).sort(([a], [c]) => a.localeCompare(c))
+      : (v ?? null);
+  const contentChanged =
+    platformsChanged || CONTENT_FIELDS.some((k) => k in b && JSON.stringify(sameForm(k, (b as Row)[k])) !== JSON.stringify(sameForm(k, post[k])));
   const resetApproval = contentChanged && ["approved", "scheduled", "in_review", "failed"].includes(post.status);
   if (platformsChanged) {
     const dropped = ((post.targets ?? []) as { platform: PlatformId; uncertain?: boolean }[]).filter((t) => t.uncertain && !b.platforms!.includes(t.platform));
@@ -834,14 +881,29 @@ postsRouter.post("/:id/retry", requirePerm("posts.schedule"), async (req, res) =
   const post = await load(id);
   requireStatus(post, ["failed"], "retried");
   if (!post.approved_by) throw conflict("This post needs approval again before it can be retried.");
+  // Past its end date nothing more goes out (the publisher skips it), so it would sit in "scheduled" forever.
+  if (post.expires_at && new Date(post.expires_at).getTime() <= Date.now())
+    throw conflict("This post's end date has passed, so it can't go out any more. Change or remove the end date first.");
+  // The same checks as scheduling: the wording must still pass the compliance check.
+  await requireCompliant(post);
   await requirePlatformsReady(post);
   const { override } = parse(z.object({ override: z.boolean().optional() }), req.body ?? {});
   // Checked afresh: an allowance given for one no-post date never carries over to another.
   const blackoutOk = await blackoutGate(req, new Date(), override);
-  // Only the platforms that failed are tried again; ones it's already on are never posted twice.
-  await resetFailedTargets(id);
-  await guarded("UPDATE posts SET status='scheduled', next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, updated_at=now()", id, ["failed"], [blackoutOk], "retried");
-  await review(id, req, "scheduled", "Retry after failure");
+  await tx(async (c) => {
+    // The status change first (it fails if someone else got there), then only the platforms that failed are tried
+    // again; ones it's already on are never posted twice. Together, so a refused retry changes nothing.
+    await guarded(
+      "UPDATE posts SET status='scheduled', next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, expired_at=NULL, updated_at=now()",
+      id,
+      ["failed"],
+      [blackoutOk],
+      "retried",
+      c,
+    );
+    await resetFailedTargets(id, c);
+    await review(id, req, "scheduled", "Retry after failure", c);
+  });
   await audit(req, "post.retry", "post", id);
   res.json({ post: await load(id) });
 });

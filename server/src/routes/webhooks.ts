@@ -133,6 +133,7 @@ async function processWebhook(text: string) {
     // Only events for our own Page or Instagram account (the app may be subscribed to others).
     const ownId = channel === "instagram" ? ((await getCreds("instagram")).igUserId ?? "") : page.pageId;
     const events: InboundEvent[] = [];
+    let commentFailed: unknown = null;
     for (const entry of body.entry ?? []) {
       if (ownId && entry.id !== ownId) {
         log.warn("Ignored webhook entry for another account", { object: body.object, entryId: entry.id });
@@ -152,12 +153,22 @@ async function processWebhook(text: string) {
         events.push({ channel, psid: ev.sender.id, mid: eventId(ev, ev.sender.id), text, payload, timestamp: ev.timestamp ?? Date.now() });
       }
       for (const ch of entry.changes ?? []) {
-        await handleCommentChange(channel, ch).catch((err) => log.error("Couldn't save a comment from the webhook", { object: body.object, error: errMsg(err) }));
+        // A comment that couldn't be saved fails the delivery, so it's kept and tried again (saving is idempotent:
+        // comments already saved are just updated).
+        await handleCommentChange(channel, ch).catch((err) => {
+          log.error("Couldn't save a comment from the webhook", { object: body.object, error: errMsg(err) });
+          commentFailed ??= err;
+        });
       }
     }
     // In order: handleInbound also queues per person, so one person's messages are never handled in parallel.
     events.sort((a, b) => a.timestamp - b.timestamp);
-    for (const e of events) await handleInbound(e);
+    // Every event is tried; if any couldn't be stored, the delivery fails so it's kept and tried again (the ones
+    // already stored are skipped as duplicates then).
+    let failed: unknown = null;
+    for (const e of events) await handleInbound(e).catch((err) => (failed ??= err));
+    if (failed) throw failed;
+    if (commentFailed) throw commentFailed;
   })();
 }
 

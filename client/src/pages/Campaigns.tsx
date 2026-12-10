@@ -111,7 +111,7 @@ export function CampaignsPage() {
       {loading && !data && <Skeleton />}
       {data && !data.campaigns.length && (
         <div className="board">
-          <Empty title="No campaigns yet" action={can("campaigns.manage") && <Button variant="primary" size="sm" icon="plus" onClick={() => setOpen(true)}>New campaign</Button>}>
+          <Empty art="calendar" title="No campaigns yet" action={can("campaigns.manage") && <Button variant="primary" size="sm" icon="plus" onClick={() => setOpen(true)}>New campaign</Button>}>
             The AI studio can suggest campaign ideas from a trending topic.
           </Empty>
         </div>
@@ -168,7 +168,13 @@ export function CampaignsPage() {
 function CopyCampaign({ campaign, onClose }: { campaign: Campaign; onClose: () => void }) {
   const nav = useNavigate();
   const toast = useToast();
-  const nextYear = (d: string | null) => (d ? `${Number(d.slice(0, 4)) + 1}${d.slice(4)}` : "");
+  // The same day next year; 29 February becomes 28 February when next year has no 29th.
+  const nextYear = (d: string | null) => {
+    if (!d) return "";
+    const y = Number(d.slice(0, 4)) + 1;
+    const leap = (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+    return d.slice(5) === "02-29" && !leap ? `${y}-02-28` : `${y}${d.slice(4)}`;
+  };
   const [name, setName] = useState(campaign.name.replace(/(20\d\d)/, (y) => String(Number(y) + 1)) + (/20\d\d/.test(campaign.name) ? "" : " (copy)"));
   const [start, setStart] = useState(nextYear(campaign.start_date));
   const [busy, setBusy] = useState(false);
@@ -184,7 +190,7 @@ function CopyCampaign({ campaign, onClose }: { campaign: Campaign; onClose: () =
           <Button
             variant="primary"
             loading={busy}
-            disabled={!name.trim() || !start}
+            disabled={!name.trim() || !/^\d{4}-\d{2}-\d{2}$/.test(start) || Number.isNaN(Date.parse(`${start}T00:00:00Z`))}
             onClick={async () => {
               setBusy(true);
               try {
@@ -275,7 +281,7 @@ export function CampaignDetailPage() {
       />
       <div className="grid g4">
         <KpiCard strong title="Posts published" sub={`${c.posts_scheduled} scheduled`} value={`${c.posts_published}/${c.posts_total}`} ring={c.posts_total ? (c.posts_published / c.posts_total) * 100 : 0} />
-        <KpiCard title="Reach" sub="Unique people (sum per post)" value={fmtCompact(c.reach)} />
+        <KpiCard title="Reach" sub="People who saw it (sum per post)" value={fmtCompact(c.reach)} />
         <KpiCard title="Engagement" sub="Reactions, comments, shares" value={fmtCompact(engagement)} note={c.reach ? `${((engagement / c.reach) * 100).toFixed(1)}% of reach` : undefined} />
         <KpiCard title="Time elapsed" sub="Of the campaign dates" value={elapsed !== undefined ? `${Math.round(elapsed)}%` : "—"} bar={elapsed} behind={elapsed !== undefined && c.posts_total > 0 && c.posts_published / c.posts_total < elapsed / 100 - 0.15} />
       </div>
@@ -322,7 +328,7 @@ export function CampaignDetailPage() {
             </table>
           </div>
         ) : (
-          <Empty title="No posts in this campaign">Add a post, or pick this campaign when saving from the AI studio.</Empty>
+          <Empty art="calendar" title="No posts in this campaign">Add a post, or pick this campaign when saving from the AI studio.</Empty>
         )}
       </div>
       {copy && <CopyCampaign campaign={c} onClose={() => setCopy(false)} />}

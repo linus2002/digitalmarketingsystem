@@ -6,6 +6,7 @@ import { badRequest, conflict, forbidden, HttpError, intParam, notFound, parse, 
 import { audit } from "../lib/audit.js";
 import { setSetting } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
+import { mayDecide } from "../services/fourEyes.js";
 import { aiStatus } from "../services/ai.js";
 import {
   activity,
@@ -431,6 +432,12 @@ botsRouter.post("/batches/:id/handoff", edit, async (req, res) => {
   const { mode } = parse(z.object({ mode: z.enum(["review", "schedule"]).default("review") }), req.body ?? {});
   // Posts normally need someone other than the author to approve them; only an administrator may skip that.
   if (mode === "schedule" && req.user!.role !== "admin") throw forbidden("Only an administrator can schedule posts without a review.");
+  // The two-person rule applies to administrators too: the posts are written in their name, so someone else approves
+  // them, unless nobody else could.
+  if (mode === "schedule") {
+    const d = await mayDecide({ created_by: req.user!.id }, req.user!.id, "posts.approve");
+    if (!d.ok) throw forbidden("Another manager needs to approve these posts. Use Send for review instead.");
+  }
   // The whole hand-off holds the batch's run slot: no edits, runs, deletes or second hand-off meanwhile.
   const r = await withRun(id, "handoff", req.user!.id, "Handing posts over", (ctl) => handOff(id, req.user!, mode, ctl));
   await audit(req, "bots.handoff", "bot_batch", id, { mode, created: r.created, skipped: r.skipped.length });

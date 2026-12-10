@@ -53,6 +53,6 @@
 .br-ideas b { font-weight: 600; }
 .br-why { font-size: 13px; color: var(--ink-3); }
 .br-ideas details { font-size: 13px; }
-.br-ideas summary { cursor: pointer; color: var(--primary); width: fit-content; }
+.br-ideas summary { cursor: pointer; color: var(--blue-dark); width: fit-content; }
 .br-ideas details p { margin: 6px 0 0; padding: 10px 12px; border-radius: 10px; background: var(--soft); white-space: pre-wrap; }
 .br-acts { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; }

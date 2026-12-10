@@ -74,7 +74,20 @@ export function MediaPreview({ media, className = "" }: { media: Pick<UploadedMe
 }
 
 /** Upload button + drop zone, or the uploaded file with Replace / Remove. */
-export function MediaUpload({ value, onChange, disabled, label = "Image or video" }: { value: UploadedMedia | null; onChange: (m: UploadedMedia | null) => void; disabled?: boolean; label?: string }) {
+export function MediaUpload({
+  value,
+  onChange,
+  disabled,
+  label = "Image or video",
+  videoNote,
+}: {
+  value: UploadedMedia | null;
+  onChange: (m: UploadedMedia | null) => void;
+  disabled?: boolean;
+  label?: string;
+  /** Shown above a video's cover and subtitles, e.g. that changing them sends the post back for approval. */
+  videoNote?: string | null;
+}) {
   const input = useRef<HTMLInputElement>(null);
   const [pct, setPct] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -129,7 +142,8 @@ export function MediaUpload({ value, onChange, disabled, label = "Image or video
                 <Button size="sm" variant="quiet" loading={pct !== null} onClick={() => input.current?.click()}>
                   Replace
                 </Button>
-                <Button size="sm" variant="quiet" icon="trash" onClick={() => onChange(null)}>
+                {/* Not while a replacement is uploading: it would put the new file back when it finishes. */}
+                <Button size="sm" variant="quiet" icon="trash" disabled={pct !== null} onClick={() => onChange(null)}>
                   Remove
                 </Button>
               </>
@@ -137,6 +151,7 @@ export function MediaUpload({ value, onChange, disabled, label = "Image or video
           </div>
           {pct !== null && <div className="bar"><i style={{ width: `${pct}%` }} /></div>}
           {/* Keyed by the video so a new video gets a fresh cover panel (no frames or scan left over from the last one). */}
+          {value.kind === "video" && videoNote && !disabled && <p className="note mt0" style={{ color: "var(--warn-ink)" }}>{videoNote}</p>}
           {value.kind === "video" && <VideoCover key={value.id} videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
           {value.kind === "video" && <VideoSubtitles key={value.id} videoId={value.id} disabled={disabled} />}
         </div>

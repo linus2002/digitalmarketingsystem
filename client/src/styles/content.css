@@ -52,3 +52,7 @@
 .trends-hero-actions .switch input::after { background: #fff; }
 .trends-hero-actions .switch input:checked { background: #fff; border-color: #fff; }
 .trends-hero-actions .switch input:checked::after { background: #b8261f; }
+
+/* AI studio: Generate stays visible at the bottom of the screen while the form is longer than the window. */
+.studio-go { position: sticky; bottom: 0; z-index: 2; display: flex; align-items: center; gap: 10px; padding: 10px 0; margin: -10px 0; background: var(--canvas); }
+@media (max-width: 760px) { .studio-go { bottom: 0; padding: 10px 0 12px; } }

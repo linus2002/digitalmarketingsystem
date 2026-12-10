@@ -5,6 +5,16 @@ export const fmtNum = (n: number | null | undefined) => (n == null ? "—" : new
 export const fmtCompact = (n: number | null | undefined) =>
   n == null ? "—" : new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 }).format(n);
 
+/**
+ * The one date and time style used across the app: day before month ("4 Dec"), 12-hour times ("2:30 PM"), Philippine
+ * time. Every date/time formatter below goes through this, so lists, posts and reports read the same way.
+ */
+export function fmtPh(d: Date, opts: Intl.DateTimeFormatOptions, timeZone = "Asia/Manila") {
+  return new Intl.DateTimeFormat("en-GB", { timeZone, ...(opts.hour ? { hour12: true } : {}), ...opts })
+    .format(d)
+    .replace(/\s?\b(am|pm)\b/i, (m) => ` ${m.trim().toUpperCase()}`);
+}
+
 /** A date (and optionally time) in Philippine time, whatever time zone the viewer's computer is in. */
 export function fmtDate(v: string | null | undefined, withTime = false) {
   if (!v) return "—";
@@ -12,16 +22,13 @@ export function fmtDate(v: string | null | undefined, withTime = false) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
   const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : new Date(v);
   if (Number.isNaN(d.getTime())) return "—";
-  return d.toLocaleString("en-GB", {
-    timeZone: m ? "UTC" : "Asia/Manila",
-    ...(withTime ? { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" } : { day: "numeric", month: "short", year: "numeric" }),
-  });
+  return fmtPh(d, withTime ? { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { day: "numeric", month: "short", year: "numeric" }, m ? "UTC" : "Asia/Manila");
 }
 
 /** A time of day in Philippine time. */
 export function fmtTime(v: string | null | undefined) {
   if (!v) return "";
-  return new Date(v).toLocaleTimeString("en-GB", { timeZone: "Asia/Manila", hour: "2-digit", minute: "2-digit" });
+  return fmtPh(new Date(v), { hour: "numeric", minute: "2-digit" });
 }
 
 export function ago(v: string | null | undefined) {
@@ -30,7 +37,15 @@ export function ago(v: string | null | undefined) {
   const future = s < 0;
   const a = Math.abs(s);
   const out =
-    a < 60 ? "just now" : a < 3600 ? `${Math.round(a / 60)} min` : a < 86400 ? `${Math.round(a / 3600)} h` : a < 86400 * 30 ? `${Math.round(a / 86400)} days` : fmtDate(v);
+    a < 60
+      ? "just now"
+      : a < 3600
+        ? `${Math.round(a / 60)} min`
+        : a < 86400
+          ? `${Math.round(a / 3600)} h`
+          : a < 86400 * 30
+            ? `${Math.round(a / 86400)} day${Math.round(a / 86400) === 1 ? "" : "s"}`
+            : fmtDate(v);
   if (out === "just now" || out === fmtDate(v)) return out;
   return future ? `in ${out}` : `${out} ago`;
 }
@@ -68,10 +83,19 @@ export function fromBizInput(v: string) {
 /** Today's date (YYYY-MM-DD) in Philippine time. */
 export const bizToday = () => new Date(Date.now() + PH_MS).toISOString().slice(0, 10);
 
-/** e.g. "Mon, 24 Nov, 9:00 am" in Philippine time. */
+/** Ten minutes from now in Philippine time, rounded up to five minutes (at most 23:59), as "HH:MM". */
+export function soonTodayPh() {
+  const ph = new Date(Date.now() + PH_MS + 10 * 60_000);
+  let mins = ph.getUTCHours() * 60 + Math.ceil(ph.getUTCMinutes() / 5) * 5;
+  // Ten minutes from now is already tomorrow (after 23:50): the last minute of today, the latest that's still today.
+  if (ph.getUTCDate() !== new Date(Date.now() + PH_MS).getUTCDate() || mins > 23 * 60 + 59) mins = 23 * 60 + 59;
+  return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
+}
+
+/** e.g. "Mon 24 Nov, 9:00 AM" in Philippine time. */
 export function fmtBiz(v: string | null | undefined, withWeekday = true) {
   if (!v) return "—";
-  return new Intl.DateTimeFormat("en-PH", { timeZone: BUSINESS_TZ, ...(withWeekday ? { weekday: "short" } : {}), day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }).format(new Date(v));
+  return fmtPh(new Date(v), { ...(withWeekday ? { weekday: "short" } : {}), day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }, BUSINESS_TZ);
 }
 
 export const initials = (name: string | null | undefined) =>

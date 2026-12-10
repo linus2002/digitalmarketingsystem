@@ -34,7 +34,9 @@ export function PublishLogPage() {
       <PageHead
         title="Publish log"
         sub="Every attempt to publish, per platform. Temporary errors are retried automatically (1, 2, 4, 8 minutes…); permission or content errors stop at once."
-        actions={
+      />
+      <ReportsNav />
+      <div className="row" style={{ marginBottom: 16 }}>
           <Seg
             label="Filter"
             value={status}
@@ -46,9 +48,7 @@ export function PublishLogPage() {
               { value: "error", label: "Failed" },
             ]}
           />
-        }
-      />
-      <ReportsNav />
+      </div>
       {error && <LoadError error={error} retry={reload} />}
       <div className="table-wrap">
         {loading && !data ? (

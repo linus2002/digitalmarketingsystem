@@ -14,18 +14,57 @@ export function isPrivateHost(host: string): boolean {
   if (v4) {
     const a = Number(v4[1]);
     const b = Number(v4[2]);
+    const c = Number(v4[3]);
     return (
       a === 0 || a === 10 || a === 127 || a >= 224 ||
-      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+      // Special-use ranges: IETF protocol assignments, documentation and benchmarking networks.
+      (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
     );
   }
   if (h.includes(":")) {
-    // IPv4 written as IPv6 (::ffff:10.0.0.1): judged as the IPv4 address.
-    const mapped = h.match(/^::ffff:(\d{1,3}(?:\.\d{1,3}){3})$/);
-    if (mapped) return isPrivateHost(mapped[1]);
-    return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("ff") || h.startsWith("::ffff:");
+    const w = ipv6Words(h);
+    if (!w) return true; // not a valid address: refused rather than guessed at
+    const v4of = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+    const zeros = (n: number) => w.slice(0, n).every((x) => x === 0);
+    // IPv4 inside IPv6 is judged as the IPv4 address: mapped (::ffff:a.b.c.d), compatible (::a.b.c.d),
+    // NAT64 (64:ff9b::/96 and 64:ff9b:1::/48), 6to4 (2002::/16) and Teredo (2001::/32, the client address inverted).
+    if (zeros(5) && w[5] === 0xffff) return isPrivateHost(v4of(w[6], w[7]));
+    if (zeros(6)) return w[6] === 0 && w[7] <= 1 ? true : isPrivateHost(v4of(w[6], w[7]));
+    if (w[0] === 0x64 && w[1] === 0xff9b) return w[2] === 1 || isPrivateHost(v4of(w[6], w[7]));
+    if (w[0] === 0x2002) return isPrivateHost(v4of(w[1], w[2]));
+    if (w[0] === 0x2001 && w[1] === 0) return isPrivateHost(v4of(w[6] ^ 0xffff, w[7] ^ 0xffff));
+    return (
+      (w[0] & 0xfe00) === 0xfc00 || // unique local
+      (w[0] & 0xffc0) === 0xfe80 || // link-local
+      (w[0] & 0xffc0) === 0xfec0 || // site-local (old)
+      (w[0] & 0xff00) === 0xff00 || // multicast
+      (w[0] === 0x100 && w[1] === 0 && w[2] === 0 && w[3] === 0) || // discard
+      (w[0] === 0x2001 && w[1] === 0xdb8) // documentation
+    );
   }
   return false;
+}
+
+/** An IPv6 address as its 8 numbers, or null if it isn't one. Handles "::" and a trailing dotted IPv4 part. */
+function ipv6Words(h: string): number[] | null {
+  let s = h.split("%")[0];
+  const dotted = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(2).map(Number);
+    if ([a, b, c, d].some((x) => x > 255)) return null;
+    s = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const part = (x: string) => (x ? x.split(":") : []);
+  const head = part(halves[0]);
+  const tail = halves.length === 2 ? part(halves[1]) : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 1 && head.length !== 8)) return null;
+  const all = [...head, ...Array(fill).fill("0"), ...tail];
+  if (all.length !== 8 || all.some((x) => !/^[0-9a-f]{1,4}$/.test(x))) return null;
+  return all.map((x) => parseInt(x, 16));
 }
 
 export class DownloadError extends Error {

@@ -97,7 +97,8 @@
 .pcal-day.today .pcal-dnum { color: var(--deep); font-weight: 600; }
 .pcal-dnum:focus-visible, .pcal-more:focus-visible, .pcal-chip:focus-visible, .pcal-card:focus-visible, .pcal-whead:focus-visible { outline: 2px solid var(--primary); outline-offset: 2px; }
 .pcal-chip { display: flex; align-items: center; gap: 8px; min-width: 0; height: 34px; padding: 0 8px 0 10px; border-radius: 10px; background: var(--tint); color: var(--tint-ink); text-decoration: none; font-size: 13px; border: 1px dashed var(--tint-edge); }
-.pcal-chip b { font-weight: 600; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.pcal-chip b { font-weight: 600; color: var(--ink); white-space: nowrap; flex: none; }
+.pcal-chip .pcal-chip-title { min-width: 0; flex: 1 1 auto; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .pcal-chip .pf-ico { margin-left: auto; }
 .pcal-chip:hover { filter: brightness(.97); }
 .pcal-more { align-self: flex-start; font: inherit; font-size: 13px; color: var(--primary); background: none; border: 0; padding: 0 4px; cursor: pointer; border-radius: 6px; }
@@ -249,8 +250,39 @@ tr.picked td { background: var(--mint); }
   .pcal-pf { flex: 0 0 auto; scroll-snap-align: start; padding-right: 14px; }
   .pcal-key { display: none; }
   .hide-sm { display: none; }
+  /* The posts list as cards: title, status, when (with "planned time has passed") and author, nothing off-screen. */
+  .posts-table, .posts-table tbody, .posts-table tr, .posts-table td { display: block; width: 100%; }
+  .posts-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .posts-table tr { position: relative; padding: 12px 14px; border-bottom: 1px solid var(--rule); }
+  .posts-table td { padding: 0; border: 0; white-space: normal; }
+  .posts-table td + td { margin-top: 6px; }
+  .posts-table td.pick { position: absolute; top: 12px; right: 12px; width: auto; }
+  .posts-table td.pick + td { padding-right: 34px; }
+  .posts-table td.posts-author { display: block; color: var(--ink-3); font-size: 12.5px; }
+}
+/* Tab rows that don't fit scroll sideways: the faded edge shows there's more. */
+@media (max-width: 760px) {
+  .tabs { padding-right: 28px; -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); mask-image: linear-gradient(to right, #000 calc(100% - 28px), transparent); }
 }
 .cal-upcoming li { flex-wrap: wrap; }
 .cal-upcoming li .grow { flex: 1 1 160px; }
 .overdue-link { border: 0; background: var(--bad-bg); color: var(--bad); font: inherit; font-size: 13px; font-weight: 500; padding: 6px 12px; border-radius: var(--r-pill); cursor: pointer; }
 .overdue-link:hover { text-decoration: underline; }
+
+/* A fieldset used only to disable a group of actions at once: no frame of its own. */
+.plain-fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+.plain-fieldset.mt24 { margin-top: 24px; }
+
+/* The queue (Calendar → Queue) */
+.queue-list { list-style: none; margin: 12px 0 0; padding: 0; display: grid; gap: 0; }
+.queue-list li { display: grid; grid-template-columns: 190px 1fr auto; gap: 12px; align-items: center; padding: 10px 0; border-bottom: 1px solid var(--rule); }
+.queue-list .q-when { display: grid; gap: 4px; justify-items: start; }
+.queue-list .q-what { display: grid; gap: 4px; min-width: 0; }
+.queue-list .q-what .linklike { text-align: left; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.queue-list .q-act { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+@media (max-width: 640px) { .queue-list li { grid-template-columns: 1fr; } .queue-list .q-act { justify-content: flex-start; } }
+.linklike { background: none; border: 0; padding: 0; color: var(--blue-dark, inherit); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
+.pcal-list .move-to { display: inline-flex; gap: 6px; align-items: center; margin-top: 6px; }
+.pcal-list .move-to .input { height: 32px; width: auto; }
+.sm-only { display: none; }
+@media (max-width: 640px) { .sm-only { display: inline; } }

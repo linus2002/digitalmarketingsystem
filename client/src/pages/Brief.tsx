@@ -7,7 +7,6 @@ import { fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
 import { Alert, Button, Empty, LoadError, PageHead, SelectField, Skeleton, Tag, useDocTitle } from "../components/ui";
-import { ReportsNav } from "../components/ReportsNav";
 import "../styles/digest.css";
 
 // The morning brief: one page a day on what's working, what needs attention, and what to do next. Post ideas wait
@@ -125,7 +124,7 @@ export function BriefPage() {
     <>
       <PageHead
         title="Morning brief"
-        sub="Every morning at 7:00 AM: what's working, what needs attention, and what to do next. Approve the post ideas and the AI bots get to work."
+        sub="Every morning at 7:00 AM: what's working, what needs attention, and what to do next. Send the post ideas to the AI bots and they write them; each post is still approved before it goes out."
         actions={
           <>
             {list.data && list.data.briefs.length > 1 && (
@@ -149,7 +148,6 @@ export function BriefPage() {
           </>
         }
       />
-      <ReportsNav />
       {list.error && <LoadError error={list.error} retry={list.reload} />}
       {list.loading && !list.data ? (
         <Skeleton rows={6} />
@@ -176,7 +174,7 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
   const m = b.stats.measured;
   const kpis: [string, number, number, boolean][] = [
     ["Posts out yesterday", y.published, u.published, true],
-    ["People reached", y.reach, u.reach, m],
+    ["Reach", y.reach, u.reach, m],
     ["New inquiries", y.inquiries, u.inquiries, true],
     ["Link clicks", y.linkClicks, u.linkClicks, true],
   ];
@@ -192,7 +190,7 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
       else toast.ok(`${r.count} idea${r.count === 1 ? "" : "s"} added to the bots' batch`, r.note ?? undefined);
       onChange();
     } catch (e) {
-      toast.err("Couldn't approve", (e as Error).message);
+      toast.err("Couldn't send them to the bots", (e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -264,8 +262,8 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
         <div className="spread">
           <h3>What to post next</h3>
           {canApprove && pendingIdeas.length > 1 && (
-            <Button variant="primary" icon="check" loading={busy === "all"} disabled={!!busy} onClick={() => void approve(pendingIdeas.map((a) => a.id))}>
-              Approve all {pendingIdeas.length}
+            <Button variant="primary" icon="bot" loading={busy === "all"} disabled={!!busy} onClick={() => void approve(pendingIdeas.map((a) => a.id))}>
+              Send all {pendingIdeas.length} to the bots
             </Button>
           )}
         </div>
@@ -286,7 +284,7 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
                   )}
                   {a.decidedBy && (
                     <span className="note mt0">
-                      {a.status === "approved" ? "Approved" : "Set aside"} by {a.decidedBy}
+                      {a.status === "approved" ? "Sent to the bots" : "Set aside"} by {a.decidedBy}
                       {a.decidedAt ? ` · ${fmtDate(a.decidedAt, true)}` : ""}
                     </span>
                   )}
@@ -300,8 +298,8 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
                   )}
                   {a.status === "pending" && canApprove && (
                     <>
-                      <Button size="sm" variant="primary" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void approve([a.id])}>
-                        Approve
+                      <Button size="sm" variant="primary" icon="bot" loading={busy === a.id} disabled={!!busy} onClick={() => void approve([a.id])}>
+                        Send to the bots
                       </Button>
                       <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")}>
                         Not now
@@ -318,7 +316,7 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
             ))}
           </ul>
         )}
-        {ideas.length > 0 && <p className="note mt0">Approved ideas go to the AI bots as a batch. The bots write and schedule them; each post still goes through the usual approval before it's published.</p>}
+        {ideas.length > 0 && <p className="note mt0">Ideas you send go to the AI bots as a batch. The bots write and schedule them; each post still goes through the usual approval before it's published.</p>}
       </section>
 
       <section className="board br-next">

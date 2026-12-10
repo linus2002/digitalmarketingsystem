@@ -40,11 +40,13 @@ export async function notify(userIds: (number | null | undefined)[], n: Notice):
 }
 
 /** Active users whose role has the permission, minus the ones listed. */
-export async function usersWithPerm(perm: Permission, exclude: (number | null | undefined)[] = []): Promise<number[]> {
+export async function usersWithPerm(perm: Permission, exclude: (number | null | undefined)[] = [], opts: { strict?: boolean } = {}): Promise<number[]> {
   try {
     const rows = await q<{ id: number; role: Role }>("SELECT id, role FROM users WHERE is_active");
     return rows.filter((r) => can(r.role, perm) && !exclude.includes(r.id)).map((r) => r.id);
   } catch (err) {
+    // A permission decision mustn't read "nobody else" out of a failed query.
+    if (opts.strict) throw err;
     log.warn("Couldn't list users to notify", { perm, error: errMsg(err) });
     return [];
   }

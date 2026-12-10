@@ -221,11 +221,12 @@ export function StudioPage() {
     <>
       <LeaveGuard when={() => !!items?.length && !leaving.current} message="The AI's results on this page aren't saved anywhere. Leave without saving them?" />
       <PageHead
-        title="AI content studio"
+        title="AI studio"
         sub={`Original captions, campaign ideas, hashtags and image prompts${ai ? ` from ${ai.label}` : ""}, written to your brand guidelines. Everything is saved as a draft for a person to check and approve.`}
       />
       <p className="note mt0 studio-scope">
-        The studio is for quick ideas, a few at a time. To plan and caption a whole set of posts, use <Link to="/bots">AI bots</Link> batches.
+        Which AI tool? <b>AI studio</b> (here): one post or a few ideas at a time. <Link to="/bots">AI bots</Link>: a whole set of posts (a week, a campaign),
+        written, checked and scheduled together. Ideas from the <Link to="/brief">Morning brief</Link> go to the AI bots.
       </p>
       {ai && !ai.ready && (
         <div style={{ marginBottom: 16 }}>
@@ -408,9 +409,13 @@ export function StudioPage() {
               options={[{ value: "", label: "None" }, ...(campaigns.data?.campaigns ?? []).filter((c) => c.status !== "archived").map((c) => ({ value: c.id, label: c.name }))]}
             />
           )}
-          <Button variant="primary" icon="spark" loading={busy} disabled={topic.trim().length < 3} onClick={generate}>
-            Generate
-          </Button>
+          {/* Stays in view at the bottom of the form while scrolling, so it's never below the fold. */}
+          <div className="studio-go">
+            <Button variant="primary" icon="spark" loading={busy} disabled={topic.trim().length < 3} onClick={generate}>
+              Generate
+            </Button>
+            {topic.trim().length < 3 && <span className="small muted">Describe the topic first.</span>}
+          </div>
           <p className="note mt0">
             Your brand guidelines (voice, words to avoid, disclaimer) are applied automatically.{" "}
             {can("settings.brand") ? (

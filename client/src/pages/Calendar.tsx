@@ -2,12 +2,12 @@ import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } 
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
 import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { bizToday, BUSINESS_TZ, BUSINESS_TZ_LABEL, POST_STATUS } from "../lib/format";
+import { bizToday, BUSINESS_TZ, BUSINESS_TZ_LABEL, fmtPh, POST_STATUS } from "../lib/format";
 import { Alert, Button, LinkButton, LoadError, Modal, PageHead } from "../components/ui";
 import { useToast } from "../components/Toast";
-import { DatesModal, EventTag, PauseControl, ReserveSlot, SeriesModal, SlotModal, UpcomingPanel, YearView } from "../components/CalendarExtras";
+import { DatesModal, EventTag, PauseControl, ReserveSlot, QueueModal, SeriesModal, SlotModal, UpcomingPanel, YearView } from "../components/CalendarExtras";
 import { blackoutOf, type CalEvent, type ScheduleCheck, type Slot } from "../lib/schedule";
-import { Icon } from "../components/Icons";
+import { Icon, type IconName } from "../components/Icons";
 import { ExportMenu, postsDoc, type ExportablePost } from "../components/ExportImport";
 import { mediaSrc } from "../components/MediaUpload";
 import { PLATFORM, PLATFORM_KEYS, PlatformIcon, platformsOf, type PlatformKey, type Target } from "../components/Platforms";
@@ -61,7 +61,7 @@ const addDays = (day: string, n: number) => {
   return d.toISOString().slice(0, 10);
 };
 const mondayOf = (day: string) => addDays(day, -((new Date(`${day}T00:00:00Z`).getUTCDay() + 6) % 7));
-const timeOf = (iso: string) => new Intl.DateTimeFormat("en-PH", { timeZone: BUSINESS_TZ, hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+const timeOf = (iso: string) => fmtPh(new Date(iso), { hour: "numeric", minute: "2-digit" }, BUSINESS_TZ);
 const fmtUTC = (day: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...o }).format(new Date(`${day}T00:00:00Z`));
 const longDay = (day: string) => fmtUTC(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
@@ -69,6 +69,13 @@ const longDay = (day: string) => fmtUTC(day, { weekday: "long", day: "numeric", 
 const stateOf = (it: Item) =>
   it.kind === "bot" ? "bot" : it.kind === "slot" ? "slot" : it.target?.status === "published" ? "published" : it.target?.status === "failed" ? "failed" : it.post.status;
 const stateLabel = (it: Item) => (it.kind === "bot" ? "Planned by bots" : it.kind === "slot" ? "Reserved slot" : POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
+/** A chip's status as an icon (alongside its colour): out, failed, scheduled, waiting for review, or a draft. */
+const chipIcon = (it: Item): IconName => {
+  if (it.kind === "bot") return "spark";
+  if (it.kind === "slot") return "clock";
+  const st = stateOf(it);
+  return st === "published" ? "check" : st === "failed" || st === "changes_requested" ? "alert" : st === "scheduled" || st === "publishing" ? "send" : st === "in_review" ? "eye" : st === "approved" ? "shield" : "edit";
+};
 const titleOf = (it: Item) => (it.kind === "post" ? it.post.title : it.kind === "bot" ? it.bot.title : it.slot.topic);
 
 function Thumb({ post }: { post: P }) {
@@ -143,7 +150,7 @@ export function CalendarPage() {
   const [only, setOnly] = useState<PlatformKey | null>(null);
   const [openDay, setOpenDay] = useState<string | null>(null);
   const [openSlot, setOpenSlot] = useState<Slot | null>(null);
-  const [panel, setPanel] = useState<null | "dates" | "series">(null);
+  const [panel, setPanel] = useState<null | "dates" | "series" | "queue">(null);
   /** A drop on a no-post date, waiting for "schedule anyway". */
   const [blocked, setBlocked] = useState<{ id: number; day: string; title: string; event: CalEvent } | null>(null);
   const [dragging, setDragging] = useState(false);
@@ -280,7 +287,13 @@ export function CalendarPage() {
   const switchView = (v: View) => {
     // Keep the same stretch of time in view when switching.
     if (v === "year") setYear(view === "week" ? Number(addDays(weekStart, 3).slice(0, 4)) : month.y);
-    else if (view === "year") setMonth((m) => ({ y: year, m: year === Number(today.slice(0, 4)) ? Number(today.slice(5, 7)) - 1 : m.m }));
+    else if (view === "year") {
+      // This year: today's month (and week). Another year: the month that was showing, in that year.
+      const thisYear = year === Number(today.slice(0, 4));
+      const m = thisYear ? Number(today.slice(5, 7)) - 1 : month.m;
+      setMonth({ y: year, m });
+      if (v === "week") setWeekStart(mondayOf(thisYear ? today : `${year}-${String(m + 1).padStart(2, "0")}-01`));
+    }
     else if (v === "week") setWeekStart(mondayOf(monthPrefix === today.slice(0, 7) ? today : `${monthPrefix}-01`));
     else {
       // The week's Thursday decides the month (and its year, so the week of 29 Dec 2025 opens January 2026).
@@ -316,21 +329,43 @@ export function CalendarPage() {
     canDrag(it)
       ? (e: DragEvent) => {
           e.dataTransfer.effectAllowed = "move";
-          e.dataTransfer.setData("text/plain", JSON.stringify(it.kind === "slot" ? { slot: it.slot.id, at: it.slot.at } : { post: (it as { post: P }).post.id }));
+          // A post's chip carries its own day: with its own platform time it can sit on another day than the post.
+          e.dataTransfer.setData(
+            "text/plain",
+            JSON.stringify(it.kind === "slot" ? { slot: it.slot.id, at: it.slot.at } : { post: (it as { post: P }).post.id, from: phDayOf(it.at) }),
+          );
           setDragging(true);
         }
       : undefined;
-  const warnAfterMove = (title: string, check?: ScheduleCheck) => {
-    if (check?.warnings.length) toast.err(`Moved "${title}", but check this`, check.warnings.join(" "));
-    else toast.ok(`Moved "${title}"`);
+  const warnAfterMove = (title: string, day: string, check?: ScheduleCheck, undo?: () => void) => {
+    // A planned (not yet scheduled) post may sit on a no-post date; say so, since it can't be scheduled there.
+    const notes = [
+      ...(check?.blackout ? [`${fmtUTC(day, { day: "numeric", month: "short" })} is a no-post date (${check.blackout.title}): it can't be scheduled there unless someone allows it.`] : []),
+      ...(check?.warnings ?? []),
+    ];
+    if (notes.length) toast.err(`Moved "${title}", but check this`, notes.join(" "));
+    // A wrong drop can be undone: it goes back to the day and time it had.
+    if (undo) toast.undo(`Moved "${title}"`, undo);
+    else if (!notes.length) toast.ok(`Moved "${title}"`);
   };
-  async function movePost(id: number, day: string, override = false) {
+  async function movePost(id: number, day: string, override = false, isUndo = false) {
     if (moving) return;
     const p = data?.posts.find((x) => x.id === id);
+    const was = p?.scheduled_at ?? null;
     setMoving(true);
     try {
       const r = await api<{ check?: ScheduleCheck }>(`/posts/${id}/move`, { body: { day, override } });
-      warnAfterMove(p?.title ?? "the post", r.check);
+      const undo =
+        !isUndo && was
+          ? () =>
+              void api(`/posts/${id}/move`, { body: { day: phDayOf(was), time: new Date(new Date(was).getTime() + PH_MS).toISOString().slice(11, 16), override } })
+                .then(() => {
+                  toast.ok("Moved back");
+                  reloadAll();
+                })
+                .catch((e) => toast.err("Couldn't move it back", (e as Error).message))
+          : undefined;
+      warnAfterMove(p?.title ?? "the post", day, r.check, undo);
       setBlocked(null);
       reloadAll();
     } catch (e) {
@@ -345,7 +380,7 @@ export function CalendarPage() {
     e.preventDefault();
     setDragging(false);
     setDropDay(null);
-    let what: { post?: number; slot?: number; at?: string };
+    let what: { post?: number; slot?: number; at?: string; from?: string };
     try {
       what = JSON.parse(e.dataTransfer.getData("text/plain"));
     } catch {
@@ -353,14 +388,26 @@ export function CalendarPage() {
     }
     if (what.post) {
       const p = data?.posts.find((x) => x.id === what.post);
-      if (p && phDayOf((p.scheduled_at ?? p.published_at)!) === day) return;
-      await movePost(what.post, day);
+      const postDay = p?.scheduled_at ?? p?.published_at ? phDayOf((p!.scheduled_at ?? p!.published_at)!) : null;
+      // The whole post moves (every platform by the same number of days), measured from the chip that was dragged.
+      const from = what.from ?? postDay;
+      if (!from || from === day) return;
+      const delta = Math.round((Date.parse(`${day}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000);
+      const target = postDay ? addDays(postDay, delta) : day;
+      if (target < today) return toast.err("Couldn't move it", "That would put the post's own time in the past.");
+      await movePost(what.post, target);
     } else if (what.slot && what.at) {
       if (phDayOf(what.at) === day) return;
       const at = new Date(`${day}T${new Date(new Date(what.at).getTime() + PH_MS).toISOString().slice(11, 16)}:00+08:00`).toISOString();
       try {
         await api(`/schedule/slots/${what.slot}`, { method: "PATCH", body: { at } });
-        toast.ok("Slot moved");
+        const slotId = what.slot;
+        const was = what.at;
+        toast.undo("Slot moved", () =>
+          void api(`/schedule/slots/${slotId}`, { method: "PATCH", body: { at: was } })
+            .then(reloadAll)
+            .catch((err) => toast.err("Couldn't move it back", (err as Error).message)),
+        );
         reloadAll();
       } catch (err) {
         toast.err("Couldn't move it", (err as Error).message);
@@ -415,8 +462,10 @@ export function CalendarPage() {
       drag={dragOf(it)}
       onSlot={setOpenSlot}
     >
-      <Icon name={it.kind === "bot" ? "spark" : it.kind === "slot" ? "clock" : "doc"} size={13} />
-      <b>{it.kind === "slot" ? it.slot.topic : timeOf(it.at)}</b>
+      {/* The status as an icon too, not only as a colour. */}
+      <Icon name={chipIcon(it)} size={13} />
+      <b>{timeOf(it.at)}</b>
+      <span className="pcal-chip-title">{titleOf(it)}</span>
       {it.platform && <PlatformIcon p={it.platform} size={15} />}
     </ItemLink>
   );
@@ -552,6 +601,9 @@ export function CalendarPage() {
           </Button>
           <Button size="sm" variant="soft" icon="refresh" onClick={() => setPanel("series")}>
             Series
+          </Button>
+          <Button size="sm" variant="soft" icon="list" onClick={() => setPanel("queue")}>
+            Queue
           </Button>
           {loading && (
             <span className="note mt0" role="status">
@@ -741,7 +793,11 @@ export function CalendarPage() {
           {openItems.length ? (
             <ul className="pcal-list">
               {openItems.map((it) => (
-                <li key={itemKey(it)}>{row(it)}</li>
+                <li key={itemKey(it)}>
+                  {row(it)}
+                  {/* Moving without dragging: keyboard and touch can pick another day here. */}
+                  {it.kind === "post" && canDrag(it) && <MoveToDay today={today} from={openDay} busy={moving} onMove={(d) => void movePost(it.post.id, d)} />}
+                </li>
               ))}
             </ul>
           ) : (
@@ -758,6 +814,7 @@ export function CalendarPage() {
       {openSlot && <SlotModal slot={openSlot} onClose={() => setOpenSlot(null)} onChanged={reloadAll} />}
       {panel === "dates" && <DatesModal year={view === "year" ? year : view === "week" ? Number(addDays(weekStart, 3).slice(0, 4)) : month.y} onClose={() => setPanel(null)} onChanged={reloadAll} />}
       {panel === "series" && <SeriesModal onClose={() => setPanel(null)} onChanged={reloadAll} />}
+      {panel === "queue" && <QueueModal onClose={() => setPanel(null)} onChanged={reloadAll} />}
       {blocked && (
         <Modal
           title="That's a no-post date"
@@ -786,5 +843,18 @@ export function CalendarPage() {
         </Modal>
       )}
     </>
+  );
+}
+
+/** "Move to" for a post in the day dialog: a date and a button (the keyboard and touch way to move a post). */
+function MoveToDay({ today, from, busy, onMove }: { today: string; from: string; busy: boolean; onMove: (day: string) => void }) {
+  const [day, setDay] = useState("");
+  return (
+    <span className="move-to">
+      <input className="input" type="date" min={today} value={day} aria-label="Move to another day" onChange={(e) => setDay(e.target.value)} />
+      <Button size="sm" variant="soft" disabled={!day || day === from || day < today || busy} onClick={() => onMove(day)}>
+        Move
+      </Button>
+    </span>
   );
 }

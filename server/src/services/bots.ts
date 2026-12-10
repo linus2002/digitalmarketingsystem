@@ -6,6 +6,7 @@ import { errMsg, log } from "../lib/logger.js";
 import { getBrand, getSetting, setSetting, type BrandSettings } from "../lib/settings.js";
 import { chatJson } from "./ai.js";
 import { BOT_NAMES, notify, usersWithPerm } from "./notifications.js";
+import { mayDecide } from "./fourEyes.js";
 import { evaluate, getStandards, meetsStandards, revise } from "./editor.js";
 
 /**
@@ -162,8 +163,9 @@ const toMin = (hhmm: string) => {
   return h * 60 + m;
 };
 const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
-export const fmtPh = (d: Date) =>
-  new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
+/** The app's one date style (as on the screens): "Fri 4 Dec, 2:30 PM", Philippine time unless another zone is given. */
+export const fmtPh = (d: Date, timeZone = "Asia/Manila", opts: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) =>
+  new Intl.DateTimeFormat("en-GB", { timeZone, hour12: true, ...opts }).format(d).replace(/\s?\b(am|pm)\b/i, (m) => ` ${m.trim().toUpperCase()}`);
 
 function dayAllowed(r: ScheduleRules, date: string): boolean {
   const wd = weekday(date);
@@ -433,7 +435,7 @@ export async function scheduleBatch(batchId: number, userId: number | null) {
     const first = assigned[0].at;
     const last = assigned[assigned.length - 1].at;
     // In the batch's own clock, and saying which clock, so "9:00 AM New York" doesn't read as a Manila night post.
-    const fmt = (d: Date) => new Intl.DateTimeFormat("en-PH", { timeZone: tz, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(d);
+    const fmt = (d: Date) => fmtPh(d, tz);
     const zone = tz === "Asia/Manila" ? "Philippine time" : `${tz.replace(/_/g, " ")} time`;
     await activity("scheduler", `Picked times for ${assigned.length} post${assigned.length === 1 ? "" : "s"}: ${fmt(first)}${assigned.length > 1 ? ` to ${fmt(last)}` : ""} (${zone}).`, {
       batchId,
@@ -898,6 +900,8 @@ async function editStep(batchId: number, userId: number, ctl: RunCtl) {
  * the batch meanwhile; each item is also claimed atomically, so even a second hand-off can't create a duplicate post.
  */
 export async function handOff(batchId: number, user: { id: number; role: string }, mode: "review" | "schedule", ctl: RunCtl) {
+  if (mode === "schedule" && !(await mayDecide({ created_by: user.id }, user.id, "posts.approve")).ok)
+    throw new HttpError(403, "Another manager needs to approve these posts. Use Send for review instead.");
   await checkBatch(batchId, user.id);
   const { batch, items } = await loadBatch(batchId);
   const [brand, rules] = await Promise.all([getBrand(), getRules()]);

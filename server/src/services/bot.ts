@@ -61,18 +61,17 @@ const queues = new Map<string, Promise<void>>();
 export function handleInbound(ev: InboundEvent): Promise<void> {
   const key = `${ev.channel}:${ev.psid}`;
   const prev = queues.get(key) ?? Promise.resolve();
-  const next = prev.then(async () => {
-    try {
-      await processInbound(ev);
-    } catch (err) {
-      log.error("Messenger event failed", { error: errMsg(err) });
-    }
-  });
+  // The caller sees a failure (so the saved webhook copy is kept and tried again); the queue itself carries on.
+  const run = prev.then(() => processInbound(ev));
+  const next = run.then(
+    () => undefined,
+    (err) => log.error("Messenger event failed", { error: errMsg(err) }),
+  );
   queues.set(key, next);
   void next.finally(() => {
     if (queues.get(key) === next) queues.delete(key);
   });
-  return next;
+  return run;
 }
 
 class Duplicate extends Error {}
@@ -108,6 +107,20 @@ async function processInbound(ev: InboundEvent) {
     if (err instanceof Duplicate) return;
     throw err;
   }
+  // The message is stored now, so a retry would only see a duplicate: if answering fails from here on, a person is
+  // asked to follow up instead of the patient being left without a reply.
+  try {
+    await answerInbound(ev, text, stored);
+  } catch (err) {
+    log.error("Couldn't answer a stored message; flagged for a person", { error: errMsg(err) });
+    await q(
+      `UPDATE leads SET needs_review=true, priority='high', review_reasons=(SELECT ARRAY(SELECT DISTINCT unnest(review_reasons || ARRAY['Automatic reply failed']))), updated_at=now() WHERE id=$1`,
+      [stored.lead.id],
+    ).catch(() => undefined);
+  }
+}
+
+async function answerInbound(ev: InboundEvent, text: string, stored: { lead: Row; isNew: boolean; messageId: number }) {
   const { lead, isNew, messageId } = stored;
   const fresh = lead;
 

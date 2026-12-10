@@ -10,6 +10,8 @@ export interface SessionUser {
   email: string;
   name: string;
   role: Role;
+  /** The password was set by an administrator: nothing but choosing a new one is allowed until then. */
+  mustChangePassword?: boolean;
 }
 
 declare global {
@@ -81,14 +83,17 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   if (!token) return deny("Please sign in.");
   const payload = readSessionToken(req);
   if (!payload) return deny("Your session has ended. Please sign in again.");
-  const user = await one<SessionUser & { is_active: boolean; token_version: number }>(
-    "SELECT id, email, name, role, is_active, token_version FROM users WHERE id = $1",
+  const user = await one<SessionUser & { is_active: boolean; token_version: number; must_change_password: boolean }>(
+    "SELECT id, email, name, role, is_active, token_version, must_change_password FROM users WHERE id = $1",
     [Number(payload.sub)],
   );
   if (!user || !user.is_active) return deny("Your account is not active.");
   // Tokens issued before token_version existed carry no "tv" and count as version 0.
   if (Number(payload.tv ?? 0) !== Number(user.token_version ?? 0)) return deny("Your session has ended. Please sign in again.");
-  req.user = { id: user.id, email: user.email, name: user.name, role: user.role };
+  req.user = { id: user.id, email: user.email, name: user.name, role: user.role, mustChangePassword: !!user.must_change_password };
+  // A password an administrator set: only the account routes (who am I, change password, sign out) work until the
+  // person picks their own, so a password someone else knows is never used for real work.
+  if (req.user.mustChangePassword && !req.originalUrl.startsWith("/api/auth/")) throw new HttpError(403, "Choose your own password first (Your account).");
   next();
 }
 

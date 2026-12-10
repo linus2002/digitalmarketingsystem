@@ -1,6 +1,8 @@
 import { Router } from "express";
 import { one, q } from "../lib/db.js";
 import { userCan } from "../middleware/auth.js";
+import { notOwnWorkSql } from "../services/fourEyes.js";
+import { signoffQueue } from "../services/signoff.js";
 
 // One call for the home screen; each block is included only if the user may see it.
 export const dashboardRouter = Router();
@@ -22,13 +24,21 @@ dashboardRouter.get("/", async (req, res) => {
     out.upcoming = await q(
       "SELECT id, title, scheduled_at, status FROM posts WHERE status='scheduled' AND scheduled_at >= now() - interval '1 hour' ORDER BY scheduled_at LIMIT 5",
     );
-    out.attentionPosts = await q(
-      `SELECT id, title, status, last_error, updated_at FROM posts
-       WHERE status='failed' OR (status='in_review' AND $1 AND ($3 OR (created_by IS DISTINCT FROM $2 AND last_edited_by IS DISTINCT FROM $2))) OR (status='changes_requested' AND created_by=$2)
-       ORDER BY updated_at DESC LIMIT 6`,
-      // Authors can't approve their own posts (admins can), so those aren't "waiting on your approval".
-      [userCan(req, "posts.approve"), uid, req.user!.role === "admin"],
-    );
+    // What this person can act on: failed posts only for those who can retry them; posts in review only for approvers,
+    // and not their own work (the two-person rule applies to administrators too, unless nobody else could approve).
+    const attention = `FROM posts p
+       WHERE (p.status='failed' AND $3) OR (p.status='in_review' AND $1 AND ${notOwnWorkSql("$2", "posts.approve")}) OR (p.status='changes_requested' AND p.created_by=$2)`;
+    const attParams = [userCan(req, "posts.approve"), uid, userCan(req, "posts.schedule")];
+    out.attentionPosts = await q(`SELECT p.id, p.title, p.status, p.last_error, p.updated_at ${attention} ORDER BY p.updated_at DESC LIMIT 6`, attParams);
+    out.attentionPostsTotal = (await one<{ n: number }>(`SELECT count(*)::int AS n ${attention}`, attParams))?.n ?? 0;
+    // The pharmaceutical team: wording waiting on their sign-off (posts already listed above aren't repeated).
+    if (userCan(req, "posts.compliance_signoff")) {
+      const ids = await signoffQueue(uid);
+      const shown = new Set((out.attentionPosts as { id: number }[]).map((p) => p.id));
+      const fresh = ids.filter((id) => !shown.has(id));
+      out.signoffPosts = fresh.length ? await q("SELECT id, title, updated_at FROM posts WHERE id = ANY($1::int[]) ORDER BY updated_at DESC LIMIT 6", [fresh]) : [];
+      out.signoffTotal = fresh.length;
+    }
   }
   if (userCan(req, "analytics.view")) {
     out.engagement = await one(
@@ -55,13 +65,15 @@ dashboardRouter.get("/", async (req, res) => {
        FROM leads WHERE ${scope}`,
       [all, uid],
     );
+    const leadWhere = `WHERE ${scope} AND status IN ('new','in_progress','waiting_customer')
+         AND (needs_review OR follow_up_at < now() + interval '4 hours')`;
     out.attentionLeads = await q(
       `SELECT id, medicine_name, destination_country, category, needs_review, follow_up_at, status FROM leads
-       WHERE ${scope} AND status IN ('new','in_progress','waiting_customer')
-         AND (needs_review OR follow_up_at < now() + interval '4 hours')
+       ${leadWhere}
        ORDER BY needs_review DESC, follow_up_at NULLS LAST LIMIT 6`,
       [all, uid],
     );
+    out.attentionLeadsTotal = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM leads ${leadWhere}`, [all, uid]))?.n ?? 0;
   }
   res.json(out);
 });

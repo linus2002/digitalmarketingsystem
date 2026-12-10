@@ -8,6 +8,8 @@ export interface User {
   role: string;
   roleLabel: string;
   permissions: string[];
+  /** An administrator set this password: the person chooses their own before anything else. */
+  mustChangePassword?: boolean;
 }
 
 interface AuthState {

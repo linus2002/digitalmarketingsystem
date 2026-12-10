@@ -39,7 +39,7 @@ export function UsersPage() {
       const role = edit.role ?? "admin";
       if (edit.id) await api(`/users/${edit.id}`, { method: "PATCH", body: { name: edit.name, role, is_active: edit.is_active, password: edit.password || undefined } });
       else await api("/users", { body: { email: edit.email, name: edit.name, role, password: edit.password } });
-      toast.ok(edit.id ? "User updated" : "User added", edit.id ? undefined : "Share the password with them privately.");
+      toast.ok(edit.id ? "User updated" : "User added", edit.id ? (edit.password ? "They choose a new password of their own at their next sign-in." : undefined) : "Share the password with them privately. They choose their own at their first sign-in.");
       const self = edit.id === me?.id;
       setEdit(null);
       await reload();

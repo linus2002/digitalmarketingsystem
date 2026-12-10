@@ -1,5 +1,6 @@
 import { env } from "../../config/env.js";
 import { decrypt, encrypt } from "../../lib/crypto.js";
+import { q, tx } from "../../lib/db.js";
 import { getSetting, setSetting } from "../../lib/settings.js";
 
 // Shared pieces for the social platform connectors (Facebook, Instagram, X, YouTube, TikTok, LinkedIn).
@@ -78,6 +79,10 @@ export interface Ctx {
   creds: Creds;
   /** Stores refreshed tokens (merged into the saved credentials). */
   save(patch: Creds): Promise<void>;
+  /** Which platform, so token refreshes for it happen one at a time. */
+  id?: PlatformId;
+  /** Reads the saved credentials again (another refresh may have replaced the tokens). */
+  reload?(): Promise<Creds>;
 }
 
 export interface FieldDef {
@@ -207,6 +212,8 @@ export async function clearCreds(id: PlatformId, userId: number) {
 export function ctxFor(id: PlatformId, creds: Creds): Ctx {
   return {
     creds,
+    id,
+    reload: () => getCreds(id),
     async save(patch) {
       Object.assign(creds, patch);
       await saveCreds(id, patch, null);
@@ -314,6 +321,34 @@ export async function freshToken(
     if (ctx.creds.accessToken) return ctx.creds.accessToken;
     throw new PlatformError("Not connected. Press Connect in Settings → Social accounts.");
   }
+  if (!ctx.id) return doRefresh(ctx, refresh);
+  // One refresh per platform at a time (in this process, and across processes by a database lock). A second caller
+  // waits, then uses the tokens the first one saved: refreshing again with the old refresh token would fail (TikTok
+  // and Google can replace it on each refresh) or overwrite the fresh tokens with older ones.
+  const id = ctx.id;
+  const running = refreshing.get(id);
+  if (running) {
+    await running.catch(() => undefined);
+    return freshToken(ctx, refresh);
+  }
+  const job = tx(async (c) => {
+    await q("SELECT pg_advisory_xact_lock(727402312, hashtext($1))", [id], c);
+    if (ctx.reload) Object.assign(ctx.creds, await ctx.reload());
+    const e = Number(ctx.creds.expiresAt ?? 0);
+    if (ctx.creds.accessToken && e && e - Date.now() > 120_000) return ctx.creds.accessToken;
+    return doRefresh(ctx, refresh);
+  });
+  refreshing.set(id, job);
+  try {
+    return await job;
+  } finally {
+    if (refreshing.get(id) === job) refreshing.delete(id);
+  }
+}
+
+const refreshing = new Map<string, Promise<string>>();
+
+async function doRefresh(ctx: Ctx, refresh: () => Promise<{ access_token: string; expires_in?: number; refresh_token?: string }>) {
   const t = await refresh();
   await ctx.save({
     accessToken: t.access_token,

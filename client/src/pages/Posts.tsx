@@ -66,7 +66,7 @@ export function PostsPage() {
   const [params, setParams] = useSearchParams();
   const filter = resolveFilter(params.get("status"));
   /** ?for=me (from the "waiting for your approval" badge): only posts this person may approve. */
-  const forMe = params.get("for") === "me" ? "me" : undefined;
+  const forMe = params.get("for") === "me" ? "me" : params.get("for") === "signoff" ? "signoff" : undefined;
   const q = params.get("q") ?? "";
   /** ?overdue=1: only posts whose planned time passed without being approved and scheduled. */
   const overdue = params.get("overdue") === "1" ? "1" : undefined;
@@ -109,6 +109,9 @@ export function PostsPage() {
     });
 
   const counts = useLoad(() => api<{ counts: Record<string, number>; overdue?: number }>("/posts/counts"), []);
+  // The pharmaceutical team's queue: wording that waits on their sign-off.
+  const badges = useLoad(() => (can("posts.compliance_signoff") ? api<{ signoff?: number }>("/status/badges") : Promise.resolve(null)), []);
+  const signoffN = badges.data?.signoff ?? 0;
   const filterKey = `${filter.statuses}|${q}|${forMe ?? ""}|${overdue ?? ""}`;
   const setOverdue = (on: boolean) =>
     setParams((p) => {
@@ -159,8 +162,8 @@ export function PostsPage() {
   const viewLabel = filter.view ? VIEWS[filter.view].label : "Filtered";
   // Exports everything matching the current tab and search (up to 500), not just what fits on screen.
   const buildExport = async () => {
-    const r = await api<{ posts: ExportablePost[] }>("/posts", { query: { status: filter.statuses, q, for: forMe, limit: 500 } });
-    const sub = `${viewLabel} posts${q ? ` matching "${q}"` : ""} · ${r.posts.length} post${r.posts.length === 1 ? "" : "s"} · exported ${fmtBiz(new Date().toISOString())} (${BUSINESS_TZ_LABEL})`;
+    const r = await api<{ posts: ExportablePost[] }>("/posts", { query: { status: filter.statuses, q, for: forMe, overdue, limit: 500 } });
+    const sub = `${viewLabel} posts${overdue ? " past their planned time" : ""}${q ? ` matching "${q}"` : ""} · ${r.posts.length} post${r.posts.length === 1 ? "" : "s"} · exported ${fmtBiz(new Date().toISOString())} (${BUSINESS_TZ_LABEL})`;
     return postsDoc(r.posts, "Posts", sub, `posts-${(filter.view ?? "filtered").toLowerCase()}-${bizToday()}`);
   };
   // ---- Several posts at once: move them by a number of days, or put approved ones in the queue.
@@ -209,13 +212,13 @@ export function PostsPage() {
   return (
     <>
       <PageHead
-        title="Posts and approvals"
+        title="Posts"
         sub="Every post goes draft → review → approved → scheduled. Editing an approved post sends it back for approval."
         actions={
           <>
             <ExportMenu build={buildExport} pngTarget={() => tableRef.current} />
             {can("posts.edit") && (
-              <Button icon="plus" onClick={() => setImportOpen(true)}>
+              <Button icon="upload" onClick={() => setImportOpen(true)}>
                 Import
               </Button>
             )}
@@ -227,7 +230,7 @@ export function PostsPage() {
           </>
         }
       />
-      <Tabs idBase="posts" value={(filter.view ?? "") as View} onChange={setView} tabs={VIEW_KEYS.map((v) => ({ value: v, label: VIEWS[v].label, n: n(VIEWS[v].statuses) }))} />
+      <Tabs idBase="posts" value={(filter.view ?? null) as View | null} onChange={setView} tabs={VIEW_KEYS.map((v) => ({ value: v, label: VIEWS[v].label, n: n(VIEWS[v].statuses) }))} />
       {importOpen && (
         <ImportModal
           onClose={() => setImportOpen(false)}
@@ -268,7 +271,12 @@ export function PostsPage() {
           </div>
         </Modal>
       )}
-      <div className="table-wrap mt16" ref={tableRef} {...tabPanel("posts", filter.view ?? "all")}>
+      <div
+        className="table-wrap mt16"
+        ref={tableRef}
+        // A custom filter isn't one of the tabs: the list is then labelled by what it shows, not tied to a tab.
+        {...(filter.view ? tabPanel("posts", filter.view) : { role: "region", "aria-label": `Posts: ${customLabel ?? "filtered"}`, tabIndex: 0 })}
+      >
         <div className="toolbar">
           <SearchInput value={search} onChange={setSearch} placeholder="Search posts" />
           {customLabel && (
@@ -294,9 +302,26 @@ export function PostsPage() {
               </button>
             )
           )}
+          {!forMe && can("posts.compliance_signoff") && !!signoffN && (
+            <Button
+              size="sm"
+              variant="soft"
+              icon="shield"
+              onClick={() =>
+                setParams((p) => {
+                  const n = new URLSearchParams(p);
+                  n.set("status", "review");
+                  n.set("for", "signoff");
+                  return n;
+                })
+              }
+            >
+              {signoffN} need{signoffN === 1 ? "s" : ""} your sign-off
+            </Button>
+          )}
           {forMe && (
             <span className="row" style={{ gap: 6 }}>
-              <Tag tone="outline">Only posts you can approve</Tag>
+              <Tag tone="outline">{forMe === "signoff" ? "Waiting on the pharmaceutical team's sign-off" : "Only posts you can approve"}</Tag>
               <Button size="sm" variant="quiet" onClick={showAllInTab}>
                 Show everyone's
               </Button>
@@ -332,7 +357,7 @@ export function PostsPage() {
           ) : null
         ) : rows.length ? (
           <div className={`table-scroll ${loading ? "posts-loading" : ""}`} aria-busy={loading || undefined}>
-            <table>
+            <table className="posts-table">
               <thead>
                 <tr>
                   {canBulk && (
@@ -380,7 +405,8 @@ export function PostsPage() {
                       )}
                       <div className="sub">Edited {ago(p.updated_at)}</div>
                     </td>
-                    <td className="nowrap hide-sm">
+                    <td className="nowrap hide-sm posts-author">
+                      <span className="sm-only">By </span>
                       {p.created_by_name ?? "—"}
                       {p.ai_generated && <div className="sub">AI draft</div>}
                     </td>

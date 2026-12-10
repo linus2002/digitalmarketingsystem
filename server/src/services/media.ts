@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
-import { one, q, type Row } from "../lib/db.js";
+import { one, q, type Db, type Row } from "../lib/db.js";
 import { HttpError, notFound } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 
@@ -222,6 +222,40 @@ export async function reopenPostsUsing(mediaId: number, userId: number, what: st
   for (const p of back)
     await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'comment',$3)", [p.id, userId, `The video's ${what} changed after review: needs approval again.`]);
   return back.length;
+}
+
+/**
+ * A copied post (campaign "Use again", evergreen repost) gets its own copy of a video, so the copy's subtitles and
+ * cover can be changed even though the original is already published. Images are shared (nothing about them is
+ * edited). `files` collects the new file names, so a caller whose transaction fails can remove them.
+ */
+export async function ownVideoCopy(mediaId: number | null, db: Db, files: string[]): Promise<number | null> {
+  if (!mediaId) return null;
+  const m = await one("SELECT * FROM media WHERE id=$1", [mediaId], db);
+  if (!m || m.kind !== "video") return mediaId;
+  const name = `${randomUUID()}${path.extname(String(m.storage_name))}`;
+  try {
+    await fs.copyFile(mediaPath(m), path.join(UPLOAD_DIR, name));
+  } catch {
+    // The original file is missing: share the row as before (the post shows it as missing either way).
+    return mediaId;
+  }
+  files.push(name);
+  const row = await one<{ id: number }>(
+    `INSERT INTO media (kind, mime, storage_name, original_name, size_bytes, uploaded_by, cover_media_id, cover_time_ms, cover_by_bot,
+                       transcript, transcript_lang, transcript_error, transcribed_at, transcript_segments, subtitles, subtitles_on, subtitle_style)
+     SELECT kind, mime, $2, original_name, size_bytes, uploaded_by, cover_media_id, cover_time_ms, cover_by_bot,
+            transcript, transcript_lang, transcript_error, transcribed_at, transcript_segments, subtitles, subtitles_on, subtitle_style
+     FROM media WHERE id=$1 RETURNING id`,
+    [mediaId, name],
+    db,
+  );
+  return row?.id ?? mediaId;
+}
+
+/** Removes files made for a copy whose transaction didn't go through. */
+export async function removeFiles(files: string[]) {
+  for (const f of files) await fs.rm(path.join(UPLOAD_DIR, path.basename(f)), { force: true }).catch(() => undefined);
 }
 
 /** The checks a cover change must pass, run before anything else happens (so a refused change touches nothing). */

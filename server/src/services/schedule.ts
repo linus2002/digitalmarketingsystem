@@ -1,3 +1,4 @@
+import { ownVideoCopy, removeFiles } from "./media.js";
 import { env } from "../config/env.js";
 import { one, q, tx, type Db, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
@@ -578,23 +579,31 @@ export async function awarenessReminders() {
  */
 export async function recycleEvergreen() {
   const due = await q<{ id: number }>(
-    `SELECT id FROM posts WHERE evergreen AND status='published' AND published_at IS NOT NULL
-       AND COALESCE(last_recycled_at, published_at) <= now() - (evergreen_days || ' days')::interval LIMIT 10`,
+    // Not past its end date (a finished promotion isn't reposted), and no earlier copy still waiting untouched in
+    // drafts (so unused copies don't pile up: the next one comes once that one is used or deleted).
+    `SELECT p.id FROM posts p WHERE p.evergreen AND p.status='published' AND p.published_at IS NOT NULL
+       AND (p.expires_at IS NULL OR p.expires_at > now())
+       AND COALESCE(p.last_recycled_at, p.published_at) <= now() - (p.evergreen_days || ' days')::interval
+       AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.recycled_from = p.id AND c.status = 'draft')
+     LIMIT 10`,
   );
   for (const { id } of due) {
+    const files: string[] = [];
     const copy = await tx(async (c) => {
       const p = await one(
-        `UPDATE posts SET last_recycled_at=now() WHERE id=$1 AND evergreen AND COALESCE(last_recycled_at, published_at) <= now() - (evergreen_days || ' days')::interval RETURNING *`,
+        `UPDATE posts SET last_recycled_at=now() WHERE id=$1 AND evergreen AND (expires_at IS NULL OR expires_at > now())
+           AND COALESCE(last_recycled_at, published_at) <= now() - (evergreen_days || ' days')::interval RETURNING *`,
         [id],
         c,
       );
       if (!p) return null;
+      const mediaId = await ownVideoCopy(p.media_id, c, files);
       const row = await one<{ id: number }>(
         `INSERT INTO posts (title, message, hashtags, image_url, image_prompt, link_url, campaign_id, source_topic, created_by, last_edited_by,
                             video_url, media_id, extra_media_ids, ig_format, captions, recycled_from)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$9,$10,$11,$12,$13,$14,$15) RETURNING id`,
         [p.title, p.message, p.hashtags, p.image_url, p.image_prompt, p.link_url, p.campaign_id, `Evergreen repost of "${String(p.title).slice(0, 150)}"`, p.created_by,
-          p.video_url, p.media_id, p.extra_media_ids ?? [], p.ig_format ?? "feed", JSON.stringify(p.captions ?? {}), p.id],
+          p.video_url, mediaId, p.extra_media_ids ?? [], p.ig_format ?? "feed", JSON.stringify(p.captions ?? {}), p.id],
         c,
       );
       await q(
@@ -604,6 +613,9 @@ export async function recycleEvergreen() {
       );
       await q("INSERT INTO post_targets (post_id, platform) SELECT $1, 'facebook' WHERE NOT EXISTS (SELECT 1 FROM post_targets WHERE post_id=$1)", [row!.id], c);
       return { from: p, id: row!.id };
+    }).catch(async (err) => {
+      await removeFiles(files);
+      throw err;
     });
     if (!copy) continue;
     await notify([copy.from.created_by, copy.from.last_edited_by], {

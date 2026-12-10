@@ -6,7 +6,7 @@ import { ago, CONTACT_LABEL, LEAD_STATUS, SOURCE_LABEL } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
 import { PlatformIcon } from "../components/Platforms";
-import { Alert, Avatar, Button, Check, Empty, KpiCard, LoadError, Modal, PageHead, SearchInput, Seg, SelectField, Skeleton, StatusTag, Tag, TextArea, TextField } from "../components/ui";
+import { Alert, Avatar, Button, Check, Empty, KpiCard, LoadError, Modal, PageHead, SearchInput, SelectField, Skeleton, StatusTag, Tabs, Tag, TextArea, TextField } from "../components/ui";
 import "../styles/inquiries.css";
 
 interface LeadRow {
@@ -133,7 +133,21 @@ export function LeadsPage() {
           </div>
         </div>
       )}
-      <div className={`table-wrap ${refreshing ? "inq-loading" : ""}`} aria-busy={loading || undefined}>
+      {/* The same filter tabs, with counts, as Posts and Comments; the cards above count the same things. */}
+      <Tabs
+        filter="Show"
+        value={view}
+        onChange={(v) => setParam("filter", v === "all" ? null : v)}
+        tabs={[
+          { value: "review", label: "Needs review", n: s?.needs_review },
+          { value: "mine", label: "Mine" },
+          { value: "unassigned", label: "Unassigned", n: s?.unassigned },
+          { value: "followups", label: "Follow-ups", n: s?.followups },
+          { value: "all", label: "All open", n: s?.open },
+          { value: "closed", label: "Closed" },
+        ]}
+      />
+      <div className={`table-wrap mt16 ${refreshing ? "inq-loading" : ""}`} aria-busy={loading || undefined}>
         <div className="toolbar">
           <div className="row">
             <SearchInput value={qInput} onChange={setQInput} placeholder="Search medicine, country or INQ number" />
@@ -146,19 +160,6 @@ export function LeadsPage() {
               ))}
             </select>
           </div>
-          <Seg
-            label="View"
-            value={view}
-            onChange={(v) => setParam("filter", v === "all" ? null : v)}
-            options={[
-              { value: "review", label: "Needs review" },
-              { value: "mine", label: "Mine" },
-              { value: "unassigned", label: "Unassigned" },
-              { value: "followups", label: "Follow-ups" },
-              { value: "all", label: "All open" },
-              { value: "closed", label: "Closed" },
-            ]}
-          />
         </div>
         {refreshing && (
           <div className="inq-loading-label" role="status">

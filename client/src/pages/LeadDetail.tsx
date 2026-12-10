@@ -142,6 +142,7 @@ export function LeadDetailPage() {
   const [anonymise, setAnonymise] = useState(false);
   const [anonReason, setAnonReason] = useState("erasure_request");
   const [confirmStatus, setConfirmStatus] = useState<string | null>(null);
+  const [confirmOwner, setConfirmOwner] = useState<{ to: number | null } | null>(null);
   const threadRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -198,6 +199,18 @@ export function LeadDetailPage() {
   }
 
   const update = (body: Record<string, unknown>, ok = "Saved", label = "update") => act(label, () => api(`/leads/${lead.id}`, { method: "PATCH", body }), ok);
+  /** A handling field saved straight away, with Undo (it goes back to what it was). */
+  const updateUndoable = async (body: Record<string, unknown>, before: Record<string, unknown>, ok: string, label: string) => {
+    if (await act(label, () => api(`/leads/${lead.id}`, { method: "PATCH", body })))
+      toast.undo(ok, () => void update(before, "Changed back", label));
+  };
+  /** Owner changes: handing your own inquiry to someone else (you lose its contact details) asks first. */
+  const changeOwner = (raw: string) => {
+    const next = raw ? Number(raw) : null;
+    if (next === (lead.assigned_to ?? null)) return;
+    if (lead.assigned_to === user?.id && next !== user?.id) setConfirmOwner({ to: next });
+    else void updateUndoable({ assigned_to: next }, { assigned_to: lead.assigned_to ?? null }, "Owner updated", "owner");
+  };
 
   async function send() {
     setBusy("send");
@@ -232,7 +245,7 @@ export function LeadDetailPage() {
   function changeStatus(next: string) {
     if (next === lead.status) return;
     if (next === "closed" || next === "opted_out") setConfirmStatus(next);
-    else void update({ status: next }, lead.status === "closed" ? "Inquiry reopened" : "Status updated", "status");
+    else void updateUndoable({ status: next }, { status: lead.status }, lead.status === "closed" ? "Inquiry reopened" : "Status updated", "status");
   }
 
   return (
@@ -491,7 +504,7 @@ export function LeadDetailPage() {
                 label="Owner"
                 value={lead.assigned_to ?? ""}
                 disabled={!!busy}
-                onChange={(e) => void update({ assigned_to: e.target.value ? Number(e.target.value) : null }, "Owner updated", "owner")}
+                onChange={(e) => changeOwner(e.target.value)}
                 options={ownerOptions}
                 hint={!can("leads.view_all") ? "You can take an inquiry yourself or hand it back." : undefined}
               />
@@ -499,14 +512,14 @@ export function LeadDetailPage() {
                 label="Category"
                 value={lead.category}
                 disabled={!!busy}
-                onChange={(e) => void update({ category: e.target.value }, "Category updated", "category")}
+                onChange={(e) => void updateUndoable({ category: e.target.value }, { category: lead.category }, "Category updated", "category")}
                 options={[...categories, ...(categories.some((c) => c.value === lead.category) ? [] : [{ value: lead.category, label: lead.categoryLabel }])]}
               />
               <SelectField
                 label="Priority"
                 value={lead.priority}
                 disabled={!!busy}
-                onChange={(e) => void update({ priority: e.target.value }, "Priority updated", "priority")}
+                onChange={(e) => void updateUndoable({ priority: e.target.value }, { priority: lead.priority }, "Priority updated", "priority")}
                 options={["low", "normal", "high", "urgent"].map((p) => ({ value: p, label: p[0].toUpperCase() + p.slice(1) }))}
               />
               {!optedOut && (
@@ -575,6 +588,23 @@ export function LeadDetailPage() {
         >
           {confirmStatus === "opted_out" && <p className="small muted" style={{ margin: "0 0 8px" }}>Use this when the person asked us, by phone or in writing, to stop contacting them. It's recorded in their consent history.</p>}
         </ConfirmModal>
+      )}
+      {confirmOwner && (
+        <ConfirmModal
+          title={confirmOwner.to ? `Hand ${lead.ref} to ${ownerOptions.find((o) => o.value === confirmOwner.to)?.label ?? "someone else"}?` : `Hand ${lead.ref} back?`}
+          warning={
+            can("leads.view_all")
+              ? "They become its owner and follow it up from now on."
+              : "It won't be yours any more, so you won't see the person's contact details unless it's assigned to you again."
+          }
+          confirmLabel={confirmOwner.to ? "Hand it over" : "Hand it back"}
+          busy={busy === "owner"}
+          onClose={() => setConfirmOwner(null)}
+          onConfirm={async () => {
+            const ok = await update({ assigned_to: confirmOwner.to }, "Owner updated", "owner");
+            if (ok) setConfirmOwner(null);
+          }}
+        />
       )}
       {editing && (
         <Modal

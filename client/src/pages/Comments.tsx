@@ -5,7 +5,7 @@ import { ago, fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { PlatformIcon } from "../components/Platforms";
 import { CommentRulesButton } from "../components/CommentRules";
-import { Alert, Button, ConfirmModal, Empty, LoadError, Modal, PageHead, Seg, Skeleton, Tabs, Tag, TextArea } from "../components/ui";
+import { Button, ConfirmModal, Empty, LoadError, Modal, PageHead, Seg, Skeleton, Tabs, Tag, TextArea } from "../components/ui";
 import "../styles/inquiries.css";
 
 // Comments inbox: comments on the Facebook Page's, Instagram account's and YouTube channel's posts, questions first.
@@ -91,13 +91,6 @@ export function CommentsPage() {
           </>
         }
       />
-      {d?.testMode && (
-        <div style={{ marginBottom: 16 }}>
-          <Alert tone="info" title="Test mode">
-            Replies (including auto-replies) and hiding are recorded here but not sent to Facebook, Instagram or YouTube.
-          </Alert>
-        </div>
-      )}
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 16 }}>
         <Tabs
           filter="Show"
@@ -105,7 +98,7 @@ export function CommentsPage() {
           onChange={(v) => set("show", v === "inquiries" ? null : v)}
           tabs={[
             { value: "inquiries", label: "Questions", n: d?.counts.inquiries },
-            { value: "review", label: "For the pharma team", n: d?.counts.review },
+            { value: "review", label: "For the pharmaceutical team", n: d?.counts.review },
             { value: "open", label: "All open", n: d?.counts.open },
             { value: "done", label: "Done" },
             { value: "all", label: "Everything" },
@@ -238,7 +231,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
             {c.is_inquiry && <Tag tone="info">Question</Tag>}
             {c.needs_review && (
               <Tag tone="warn" title={c.review_reasons.join(", ")}>
-                Pharma team
+                Pharmaceutical team
               </Tag>
             )}
             {open && !c.is_inquiry && !c.needs_review && <Tag tone="mute">Open</Tag>}
@@ -283,7 +276,15 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                 <Button size="sm" variant="quiet" icon="eye-off" loading={busy === "hide"} disabled={!!busy && busy !== "hide"} onClick={() => setConfirmHide(true)}>
                   Hide
                 </Button>
-                <Button size="sm" variant="quiet" icon="check" loading={busy === "done"} disabled={!!busy && busy !== "done"} onClick={() => act("done", "status", { status: "dismissed" }, "Marked as done")}>
+                <Button size="sm" variant="quiet" icon="check" loading={busy === "done"} disabled={!!busy && busy !== "done"} onClick={async () => {
+                    // Like other quick actions, Mark done can be undone straight away (the comment opens again).
+                    if (await act("done", "status", { status: "dismissed" }, "Marked as done"))
+                      toast.undo("Comment marked as done", () =>
+                        void api(`/comments/${c.id}/status`, { method: "POST", body: { status: "open" } })
+                          .then(reload)
+                          .catch((e) => toast.err("Couldn't open it again", (e as Error).message)),
+                      );
+                  }}>
                   Mark done
                 </Button>
               </div>

@@ -161,6 +161,8 @@ export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged:
 
   const showTimes = open && pending.length > 1;
   const showExpiry = !post.expired_at && post.status !== "cancelled";
+  // Same rule as the server: once approved, an end date (which cancels or takes down) is for people who schedule.
+  const mayExpiry = can("posts.edit") && (["draft", "changes_requested", "in_review"].includes(post.status) || can("posts.schedule"));
   if (post.status === "cancelled" && !post.expired_at) return null;
   const timesChanged = pending.some((t) => (times[t.platform] || "") !== toBizInput(t.scheduled_at ?? null));
   // Every platform's own time is checked for a no-post date, not just the first.
@@ -240,11 +242,17 @@ export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged:
               optional
               type="datetime-local"
               value={expiry}
-              disabled={!can("posts.edit")}
+              disabled={!mayExpiry}
               onChange={(e) => setExpiry(e.target.value)}
-              hint="For promotions. Not out yet by then: it's cancelled. Already out: it's taken down from Facebook, and you're told to remove it from the other platforms."
+              hint={
+                mayExpiry
+                  ? "For promotions. Not out yet by then: it's cancelled. Already out: it's taken down from Facebook, and you're told to remove it from the other platforms."
+                  : can("posts.edit")
+                    ? "Once a post is approved, only people who can schedule posts can change its end date."
+                    : undefined
+              }
             />
-            {can("posts.edit") && (
+            {mayExpiry && (
               <div className="row" style={{ gap: 8 }}>
                 <Button
                   size="sm"
@@ -322,7 +330,7 @@ function EvergreenSwitch({ post, onChanged }: { post: ToolsPost; onChanged: () =
   const days = post.evergreen_days ?? 60;
   return (
     <div className="stackv" style={{ gap: 8 }}>
-      <Check label="Evergreen: post it again later" checked={!!post.evergreen} onChange={(v) => can("posts.edit") && !busy && void save(v, days)} />
+      <Check label="Evergreen: post it again later" checked={!!post.evergreen} disabled={!can("posts.edit") || busy} onChange={(v) => void save(v, days)} />
       {post.evergreen && (
         <div className="row" style={{ gap: 8, alignItems: "center" }}>
           <span className="small muted">Every</span>

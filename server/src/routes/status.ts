@@ -5,6 +5,7 @@ import { getBrand, getMetaPage } from "../lib/settings.js";
 import { aiStatus } from "../services/ai.js";
 import { getPause } from "../services/schedule.js";
 import { notOwnWorkSql } from "../services/fourEyes.js";
+import { signoffQueue } from "../services/signoff.js";
 import { userCan } from "../middleware/auth.js";
 import { errMsg, log } from "../lib/logger.js";
 
@@ -88,5 +89,8 @@ statusRouter.get("/badges", async (req, res) => {
     comments = r?.n ?? 0;
   }
 
-  res.json({ review, leads, comments });
+  // The pharmaceutical team: posts whose wording waits on their sign-off.
+  const signoff = userCan(req, "posts.compliance_signoff") ? (await signoffQueue(u.id)).length : 0;
+
+  res.json({ review, leads, comments, signoff });
 });

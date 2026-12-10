@@ -2,12 +2,12 @@ import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { bizToday, BUSINESS_TZ_LABEL, fmtBiz, fromBizInput, toBizInput } from "../lib/format";
+import { bizToday, BUSINESS_TZ_LABEL, fmtBiz, fromBizInput, soonTodayPh, toBizInput } from "../lib/format";
 import { DOW_SHORT, EVENT_KIND, fmtDay, fmtHHMM, fmtRange, type CalEvent, type Series, type Slot, type Upcoming } from "../lib/schedule";
 import { useToast } from "./Toast";
 import { Icon } from "./Icons";
 import { PLATFORM, PLATFORM_KEYS, PlatformIcon, type PlatformKey } from "./Platforms";
-import { Alert, Button, Check, IconButton, Modal, SelectField, Switch, Tag, TextArea, TextField } from "./ui";
+import { Alert, Button, Check, ConfirmModal, IconButton, Modal, SelectField, Switch, Tag, TextArea, TextField } from "./ui";
 import "../styles/posts.css";
 
 const FROM = { from: { to: "/calendar", label: "Calendar" } };
@@ -300,6 +300,7 @@ export function SeriesModal({ onClose, onChanged }: { onClose: () => void; onCha
   const [edit, setEdit] = useState<{ id: number | null; f: SeriesForm } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const manage = can("campaigns.manage");
+  const [delSeries, setDelSeries] = useState<Series | null>(null);
 
   async function run(label: string, fn: () => Promise<unknown>, ok: string) {
     setBusy(label);
@@ -466,10 +467,7 @@ export function SeriesModal({ onClose, onChanged }: { onClose: () => void; onCha
                       icon="trash"
                       label={`Delete ${s.name}`}
                       disabled={!!busy}
-                      onClick={() => {
-                        if (window.confirm(`Delete "${s.name}" and its open slots? Posts already written stay.`))
-                          void run(`del-${s.id}`, () => api(`/schedule/series/${s.id}`, { method: "DELETE" }), "Series deleted");
-                      }}
+                      onClick={() => setDelSeries(s)}
                     />
                   </>
                 )}
@@ -487,6 +485,18 @@ export function SeriesModal({ onClose, onChanged }: { onClose: () => void; onCha
           </div>
         )}
       </div>
+      {delSeries && (
+        <ConfirmModal
+          title={`Delete "${delSeries.name}"?`}
+          warning="Its open slots go too. Posts already written from it stay."
+          confirmLabel="Delete series"
+          busy={busy === `del-${delSeries.id}`}
+          onClose={() => setDelSeries(null)}
+          onConfirm={async () => {
+            if (await run(`del-${delSeries.id}`, () => api(`/schedule/series/${delSeries.id}`, { method: "DELETE" }), "Series deleted")) setDelSeries(null);
+          }}
+        />
+      )}
     </Modal>
   );
 }
@@ -498,7 +508,7 @@ export function SeriesModal({ onClose, onChanged }: { onClose: () => void; onCha
 function defaultTime(day: string) {
   if (day !== bizToday()) return "09:00";
   const h = new Date(Date.now() + 8 * 3_600_000).getUTCHours() + 1;
-  return h > 23 ? "23:30" : `${String(h).padStart(2, "0")}:00`;
+  return h > 23 ? soonTodayPh() : `${String(h).padStart(2, "0")}:00`;
 }
 
 export function ReserveSlot({ day, onDone }: { day: string; onDone: () => void }) {
@@ -713,5 +723,118 @@ export function YearView({ year, onOpenDay }: { year: number; onOpenDay: (day: s
         );
       })}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- the queue
+
+interface QueuedPost {
+  id: number;
+  title: string;
+  scheduled_at: string;
+  campaign_name: string | null;
+  platforms: PlatformKey[] | null;
+  queued: boolean;
+}
+
+/**
+ * The queue: scheduled posts still to go out, in order. People who schedule can move a post earlier or later (it swaps
+ * times with its neighbour) or take it out (back to "approved", with Undo).
+ */
+export function QueueModal({ onClose, onChanged }: { onClose: () => void; onChanged: () => void }) {
+  const { can } = useAuth();
+  const toast = useToast();
+  const nav = useNavigate();
+  const list = useLoad(() => api<{ posts: QueuedPost[] }>("/posts/queue"), []);
+  const [busy, setBusy] = useState<string | null>(null);
+  const mayChange = can("posts.schedule");
+  const posts = list.data?.posts ?? [];
+
+  async function act(key: string, fn: () => Promise<unknown>, ok?: string) {
+    setBusy(key);
+    try {
+      await fn();
+      if (ok) toast.ok(ok);
+      list.reload();
+      onChanged();
+    } catch (e) {
+      toast.err("That didn't work", (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+  const swap = (a: QueuedPost, b: QueuedPost) => act(`swap-${a.id}-${b.id}`, () => api("/posts/queue/swap", { body: { a: a.id, b: b.id } }), "Order changed");
+  const takeOut = (p: QueuedPost) =>
+    act(`out-${p.id}`, async () => {
+      await api(`/posts/${p.id}/unschedule`, { body: {} });
+      toast.undo(`"${p.title}" taken out of the queue`, () => {
+        void api(`/posts/${p.id}/schedule`, { body: { scheduledAt: p.scheduled_at } })
+          .then(() => {
+            toast.ok("Put back in the queue");
+            list.reload();
+            onChanged();
+          })
+          .catch((e) => toast.err("Couldn't put it back", (e as Error).message));
+      });
+    });
+
+  return (
+    <Modal
+      wide
+      title="The queue"
+      onClose={onClose}
+      actions={
+        <Button variant="primary" onClick={onClose}>
+          Done
+        </Button>
+      }
+    >
+      <p className="muted mt0">
+        Scheduled posts still to go out (next 90 days), in order. Times are {BUSINESS_TZ_LABEL}.{" "}
+        {mayChange ? "Earlier and Later swap a post's time with its neighbour's; Take out keeps it approved but unscheduled." : ""}
+      </p>
+      {list.error ? (
+        <Alert tone="bad">{list.error}</Alert>
+      ) : !list.data ? (
+        <p className="note">Loading…</p>
+      ) : !posts.length ? (
+        <p className="note">Nothing is scheduled. Approved posts go here with "Add to queue" or a time.</p>
+      ) : (
+        <ol className="queue-list">
+          {posts.map((p, i) => (
+            <li key={p.id}>
+              <div className="q-when">
+                <b>{fmtBiz(p.scheduled_at)}</b>
+                {p.queued && <Tag tone="outline">Queue time</Tag>}
+              </div>
+              <div className="q-what">
+                <button type="button" className="linklike" onClick={() => nav(`/posts/${p.id}`)}>
+                  {p.title}
+                </button>
+                <span className="row" style={{ gap: 4 }}>
+                  {(p.platforms ?? []).map((pf) => (
+                    <PlatformIcon key={pf} p={pf} size={16} label={PLATFORM[pf]?.label ?? pf} />
+                  ))}
+                  {p.campaign_name && <span className="small muted">{p.campaign_name}</span>}
+                </span>
+              </div>
+              {mayChange && (
+                <div className="q-act">
+                  <Button size="sm" variant="quiet" disabled={i === 0 || !!busy} loading={busy === `swap-${posts[i - 1]?.id}-${p.id}`} onClick={() => void swap(posts[i - 1], p)}>
+                    Earlier
+                  </Button>
+                  <Button size="sm" variant="quiet" disabled={i === posts.length - 1 || !!busy} loading={busy === `swap-${p.id}-${posts[i + 1]?.id}`} onClick={() => void swap(p, posts[i + 1])}>
+                    Later
+                  </Button>
+                  <Button size="sm" variant="soft" disabled={!!busy} loading={busy === `out-${p.id}`} onClick={() => void takeOut(p)}>
+                    Take out
+                  </Button>
+                </div>
+              )}
+            </li>
+          ))}
+        </ol>
+      )}
+    </Modal>
   );
 }

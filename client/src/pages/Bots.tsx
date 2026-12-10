@@ -377,6 +377,9 @@ export function BotsPage() {
         title="AI bots"
         sub="Six bots that turn your notes into scheduled posts: one writes captions, one learns your style, one revises to your standards, one picks times, one checks everything and one hands the posts over. Another manager still approves every post."
       />
+      <p className="note mt0" style={{ marginBottom: 12 }}>
+        Which AI tool? <b>AI bots</b> (here): a whole set of posts at once. For one post or a few quick ideas, use the <Link to="/studio">AI studio</Link>.
+      </p>
       {o.dryRun && (
         <div style={{ marginBottom: 16 }}>
           <Alert tone="info" title="Test mode">Posts the bots line up go through the whole workflow, but nothing is sent to any platform while Test mode is on.</Alert>

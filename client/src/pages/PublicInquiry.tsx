@@ -171,6 +171,8 @@ export function PublicInquiryPage() {
               Tell us which medicine you're looking for and where. We only ask for what we need to reply. Please don't include medical records or diagnoses.
             </p>
           </div>
+          {/* First, before anyone starts typing: this form isn't for emergencies. */}
+          <Alert tone="warn">If this is a medical emergency, contact your local emergency services now. We can't give medical advice.</Alert>
           {err && <Alert tone="bad">{err}</Alert>}
           {/* Said out loud when a send finds problems; each field's own message is read when focus reaches it. */}
           {tried && errCount > 0 && (
@@ -233,7 +235,6 @@ export function PublicInquiryPage() {
               </p>
             )}
           </div>
-          <Alert tone="info">If this is a medical emergency, contact your local emergency services. We can't give medical advice.</Alert>
           <Button variant="primary" type="submit" loading={busy}>
             Send inquiry
           </Button>

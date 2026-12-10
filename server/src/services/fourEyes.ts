@@ -23,7 +23,7 @@ export async function mayDecide(
 ): Promise<{ ok: boolean; reason: string | null; onlyOne: boolean }> {
   const authors = authorsOf(post);
   if (!authors.includes(userId)) return { ok: true, reason: null, onlyOne: false };
-  const others = await usersWithPerm(perm, authors);
+  const others = await usersWithPerm(perm, authors, { strict: true });
   if (!others.length) return { ok: true, reason: null, onlyOne: true };
   const what = perm === "posts.approve" ? "approve this post" : "sign off this wording";
   return {

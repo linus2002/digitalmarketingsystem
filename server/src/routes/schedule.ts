@@ -1,3 +1,4 @@
+import { ownVideoCopy, removeFiles } from "../services/media.js";
 import { Router } from "express";
 import { z } from "zod";
 import { one, q, tx } from "../lib/db.js";
@@ -416,6 +417,7 @@ scheduleRouter.post("/campaigns/:id/copy", requirePerm("campaigns.manage"), asyn
   const moveDay = (d: string | null) => (d ? addDays(d, shiftDays) : null);
   const today = phToday();
 
+  const files: string[] = [];
   const result = await tx(async (c) => {
     const camp = await one<{ id: number }>(
       "INSERT INTO campaigns (name, objective, description, start_date, end_date, status, created_by) VALUES ($1,$2,$3,$4,$5,'planned',$6) RETURNING id",
@@ -435,7 +437,8 @@ scheduleRouter.post("/campaigns/:id/copy", requirePerm("campaigns.manage"), asyn
         `INSERT INTO posts (title, message, hashtags, image_url, image_prompt, link_url, campaign_id, scheduled_at, source_topic, created_by, last_edited_by,
                             video_url, media_id, extra_media_ids, ig_format, captions)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,$13,$14,$15) RETURNING id`,
-        [p.title, p.message, p.hashtags, p.image_url, p.image_prompt, p.link_url, camp!.id, at, `Copied from campaign "${src.name}"`, req.user!.id, p.video_url, p.media_id,
+        [p.title, p.message, p.hashtags, p.image_url, p.image_prompt, p.link_url, camp!.id, at, `Copied from campaign "${src.name}"`, req.user!.id, p.video_url,
+          await ownVideoCopy(p.media_id, c, files),
           p.extra_media_ids ?? [], p.ig_format ?? "feed", JSON.stringify(p.captions ?? {})],
         c,
       );
@@ -450,6 +453,9 @@ scheduleRouter.post("/campaigns/:id/copy", requirePerm("campaigns.manage"), asyn
       c,
     );
     return { id: camp!.id, copied, undated, slots: slots.length };
+  }).catch(async (err) => {
+    await removeFiles(files);
+    throw err;
   });
   await audit(req, "campaign.copied", "campaign", result.id, { from: id, shiftDays, posts: result.copied });
   res.status(201).json({ campaign: { id: result.id }, posts: result.copied, undated: result.undated, slots: result.slots, shiftDays });

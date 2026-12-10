@@ -75,7 +75,12 @@ export function AnalyticsPage() {
     <>
       <PageHead
         title="Analytics"
-        sub={data?.pageName ? `How your posts are doing on every platform, plus the Facebook Page ${data.pageName} in detail.` : "How your posts are doing on every platform, plus your Facebook Page in detail."}
+        sub={
+          <>
+            {data?.pageName ? `How your posts are doing on every platform, plus the Facebook Page ${data.pageName} in detail.` : "How your posts are doing on every platform, plus your Facebook Page in detail."}{" "}
+            Results by campaign and publishing reliability are in <Link to="/reports">Reports</Link>.
+          </>
+        }
         actions={
           <>
             <Seg label="Period" value={days} onChange={setDays} options={[{ value: "7", label: "7 days" }, { value: "28", label: "28 days" }, { value: "90", label: "90 days" }]} />
@@ -127,6 +132,10 @@ export function AnalyticsPage() {
             />
             <KpiCard title="Posts" sub={`Published in ${days} days`} value={fmtNum(t?.posts)} note={`${fmtCompact(t?.shares)} shares · ${fmtCompact(t?.comments)} comments`} />
           </div>
+          {/* One name per number, explained once: reach is people, views are times shown. */}
+          <p className="note mt0" style={{ marginTop: 8 }}>
+            Reach: how many people saw it. Views: how many times it was shown (one person can see it more than once).
+          </p>
           <div className="board mt24">
             <div className="spread" style={{ marginBottom: 12 }}>
               <h2 className="section">Daily trend</h2>

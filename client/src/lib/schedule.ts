@@ -93,7 +93,7 @@ export function blackoutOf(e: unknown): CalEvent | null {
 /** "9:00 AM" from "09:00". */
 export function fmtHHMM(t: string) {
   const [h, m] = t.split(":").map(Number);
-  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`;
+  return `${((h + 11) % 12) + 1}:${String(m).padStart(2, "0")} ${h < 12 ? "AM" : "PM"}`; // same style as fmtPh
 }
 
 export const checkAt = (q: { at: string; postId?: number; platforms?: string[]; text?: string }) =>

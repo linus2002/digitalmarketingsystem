@@ -15,7 +15,7 @@ import { LeadsPage } from "./pages/Leads";
 import { TemplatesPage } from "./pages/Templates";
 import { UsersPage } from "./pages/Users";
 import { PublicInquiryPage } from "./pages/PublicInquiry";
-import { AccountPage } from "./pages/Account";
+import { AccountPage, PasswordForm } from "./pages/Account";
 import { CommentsPage } from "./pages/Comments";
 
 // The biggest pages load only when first opened, so the first screen doesn't wait for all of them.
@@ -138,6 +138,8 @@ export function App() {
     );
   // Signed out: the home address shows the one-page overview, every other address asks to sign in.
   if (!user) return loc.pathname === "/" ? <LandingPage /> : <LoginPage />;
+  // First sign-in with a password an administrator set: choose your own before anything else.
+  if (user.mustChangePassword) return <FirstPasswordPage />;
 
   return (
     <>
@@ -184,4 +186,26 @@ export function App() {
 function PerRecord({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
   return <Fragment key={pathname}>{children}</Fragment>;
+}
+
+/** Shown instead of the app until someone signed in with a password an administrator set chooses their own. */
+function FirstPasswordPage() {
+  const { user, refresh, logout } = useAuth();
+  useDocTitle("Choose your password");
+  return (
+    <main className="first-pw">
+      <div className="card soft stackv" style={{ gap: 14 }}>
+        <h1 className="section" style={{ margin: 0 }}>
+          Welcome, {user?.name.split(" ")[0]}
+        </h1>
+        <p className="muted mt0">
+          An administrator set your password, so choose your own before you start. Only you will know it.
+        </p>
+        <PasswordForm currentLabel="Password you signed in with" onDone={() => void refresh()} />
+        <Button variant="quiet" icon="logout" onClick={() => void logout()}>
+          Sign out
+        </Button>
+      </div>
+    </main>
+  );
 }

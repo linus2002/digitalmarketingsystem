@@ -54,3 +54,19 @@
 .rule-try { display: flex; align-items: end; gap: 8px; margin-top: 8px; }
 .rule-try > :first-child { flex: 1; }
 .rule-plats { border: 0; padding: 0; margin: 0; display: flex; gap: 16px; flex-wrap: wrap; }
+
+/* Phones: each comment is a stacked card, with its actions under the text instead of off-screen to the side. */
+@media (max-width: 600px) {
+  .cm-table, .cm-table tbody, .cm-table tr, .cm-table td { display: block; width: 100%; }
+  .cm-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .cm-table tr.cm-row { padding: 12px 14px; border-bottom: 1px solid var(--rule); }
+  .cm-table tr.cm-reply-row td { padding: 0 14px 12px; }
+  .cm-table tr.cm-row td { padding: 0; border: 0; }
+  .cm-table td.cm-from, .cm-table td.cm-tags, .cm-table td.cm-act { width: 100%; white-space: normal; }
+  .cm-table td.cm-body { min-width: 0; margin-top: 8px; }
+  .cm-table td.cm-tags { margin-top: 8px; }
+  .cm-table td.cm-act { margin-top: 10px; }
+  .cm-table .cm-actions { grid-template-columns: 1fr 1fr; }
+  .cm-table .cm-actions > * { width: 100%; }
+  .cm-from .name, .cm-from .sub { white-space: normal; }
+}

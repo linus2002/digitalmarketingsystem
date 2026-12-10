@@ -481,6 +481,8 @@ td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; }
 .toast { display: flex; gap: 12px; align-items: center; background: var(--ink); color: #fff; padding: 12px 14px 12px 18px; border-radius: var(--r-card); width: 360px; max-width: calc(100vw - 32px); box-shadow: 0 10px 30px rgba(20,20,20,.18); animation: rise .18s ease-out; }
 .toast .tick { width: 26px; height: 26px; border-radius: 50%; background: var(--green); color: #fff; display: grid; place-items: center; flex: none; }
 .toast .tick.bad { background: #f3a69e; }
+.toast .tick.info { background: var(--info); color: var(--canvas); }
+.toast .tick.warn { background: var(--warn); color: var(--canvas); }
 .toast .t { flex: 1; font-size: 13.5px; }
 .toast .t span { display: block; color: #bdbdbd; font-size: 12.5px; }
 .toast button { background: none; border: 0; color: #bdbdbd; cursor: pointer; font-size: 18px; line-height: 1; }
@@ -857,3 +859,19 @@ html:has(.lp) { scroll-behavior: smooth; scroll-padding-top: 76px; }
 .tabs-links a[aria-current=page] { color: var(--ink); font-weight: 500; }
 .tabs-links a[aria-current=page]::after { content: ""; position: absolute; left: 10px; right: 10px; bottom: -1px; height: 3px; border-radius: 3px 3px 0 0; background: var(--primary); }
 .tabs-links a:focus-visible { outline: 2px solid var(--primary); outline-offset: -2px; border-radius: 8px; }
+
+/* Home on a phone: what needs you comes first, and the numbers are a compact 2 × 2 grid under it. */
+.home-stack { display: flex; flex-direction: column; }
+@media (max-width: 640px) {
+  .home-stack > .home-main { order: -1; margin-top: 0; margin-bottom: 16px; }
+  .home-kpis { grid-template-columns: 1fr 1fr !important; gap: 10px; }
+  .home-kpis .glow { padding: 12px 14px 14px; }
+  .home-kpis .glow .glow-sub, .home-kpis .glow .note { display: none; }
+  .home-kpis .glow .chip-ico { width: 30px; height: 30px; }
+  .home-kpis .glow .glow-value { margin-top: 10px; font-size: 22px; }
+  .home-kpis .glow .glow-title { font-size: 13px; }
+}
+
+/* First sign-in: choosing your own password */
+.first-pw { min-height: 100vh; display: grid; place-items: center; padding: 24px; background: var(--soft); }
+.first-pw > .card { width: min(460px, 100%); }

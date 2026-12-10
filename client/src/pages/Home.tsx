@@ -12,6 +12,12 @@ interface Dash {
   posts?: { scheduled_week: number; published_month: number; in_review: number; failed: number; my_drafts: number };
   upcoming?: { id: number; title: string; scheduled_at: string; status: string }[];
   attentionPosts?: { id: number; title: string; status: string; last_error: string | null; updated_at: string }[];
+  /** How many there are in all (the list shows the latest few). */
+  attentionPostsTotal?: number;
+  /** The pharmaceutical team: posts whose wording waits on their sign-off. */
+  signoffPosts?: { id: number; title: string; updated_at: string }[];
+  signoffTotal?: number;
+  attentionLeadsTotal?: number;
   engagement?: { reach: number; engagement: number; posts: number };
   trends?: { at: string; topics: { rank: number; label: string; category: string; mentions: number }[] } | null;
   leads?: { open: number; needs_review: number; overdue: number; new: number };
@@ -19,6 +25,55 @@ interface Dash {
 }
 
 /** For administrators: is everything the team needs set up? Each line links to where it's fixed. */
+/** First-run guidance for everyone but administrators: what their role does here, until they hide it. */
+function GettingStarted() {
+  const { user, can } = useAuth();
+  const key = `home.started.${user?.id ?? 0}`;
+  const [hidden, setHidden] = useState(() => {
+    try {
+      return localStorage.getItem(key) === "1";
+    } catch {
+      return false;
+    }
+  });
+  if (hidden) return null;
+  const steps: { text: string; to: string; link: string }[] = [];
+  if (can("posts.edit")) steps.push({ text: "Write a post, or plan one on the calendar, then press Send for review. Another person approves it before it goes out.", to: "/posts/new", link: "New post" });
+  if (can("posts.approve")) steps.push({ text: "Posts waiting for your approval are counted next to Posts in the menu. You can't approve your own.", to: "/posts?status=in_review&for=me", link: "Waiting for you" });
+  if (can("posts.compliance_signoff")) steps.push({ text: "Wording the compliance check blocks waits for your sign-off. It's counted next to Posts in the menu.", to: "/posts?status=review&for=signoff", link: "Needs your sign-off" });
+  if (can("leads.view")) steps.push({ text: "Answer inquiries and comments. Prescription, medical and availability questions go to the pharmaceutical team first.", to: "/leads", link: "Inquiries" });
+  if (can("reports.view") || can("analytics.view")) steps.push({ text: "See how posts are doing, and read the morning brief each day.", to: can("reports.view") ? "/brief" : "/analytics", link: can("reports.view") ? "Morning brief" : "Analytics" });
+  if (!steps.length) return null;
+  return (
+    <div className="board mt24">
+      <div className="spread">
+        <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Getting started as {user?.roleLabel}</h3>
+        <button
+          type="button"
+          className="btn btn-quiet btn-sm"
+          onClick={() => {
+            try {
+              localStorage.setItem(key, "1");
+            } catch {
+              /* private mode: hidden for this visit only */
+            }
+            setHidden(true);
+          }}
+        >
+          Hide
+        </button>
+      </div>
+      <ol className="stackv mt16" style={{ paddingLeft: 18, margin: 0 }}>
+        {steps.map((st) => (
+          <li key={st.link}>
+            {st.text} <Link to={st.to}>{st.link}</Link>
+          </li>
+        ))}
+      </ol>
+    </div>
+  );
+}
+
 function SetupCard() {
   const { data: st } = useLoad(() => api<SystemStatus>("/status"), []);
   if (!st) return null;
@@ -60,7 +115,8 @@ function SetupCard() {
         <h2 id="setup-h" style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>
           Setup
         </h2>
-        {todo ? <Tag tone="warn" dot>{todo} to do</Tag> : <Tag tone="good" dot>All set</Tag>}
+        {/* Not "All set" while test mode holds things back: nothing is really going out yet. */}
+        {todo ? <Tag tone="warn" dot>{todo} to do</Tag> : test ? <Tag tone="info" dot>Ready, in test mode</Tag> : <Tag tone="good" dot>All set</Tag>}
       </div>
       <ul className="setup-list">
         {items.map((i) => (
@@ -111,6 +167,13 @@ export function HomePage() {
       title: p.status === "failed" ? `Post didn't publish: ${p.title}` : p.status === "in_review" ? `Waiting on your approval: ${p.title}` : `Changes asked on ${p.title}`,
       meta: p.status === "failed" ? p.last_error ?? "Publishing failed" : `Updated ${ago(p.updated_at)}`,
     })),
+    ...(data?.signoffPosts ?? []).map((p) => ({
+      key: `s${p.id}`,
+      to: `/posts/${p.id}`,
+      icon: "shield" as const,
+      title: `Needs your sign-off: ${p.title}`,
+      meta: `Updated ${ago(p.updated_at)}`,
+    })),
     ...(data?.attentionLeads ?? []).map((l) => ({
       key: `l${l.id}`,
       to: `/leads/${l.id}`,
@@ -119,6 +182,11 @@ export function HomePage() {
       meta: `INQ-${String(l.id).padStart(6, "0")} · ${l.destination_country ?? "country not given"}${l.follow_up_at ? ` · due ${ago(l.follow_up_at)}` : ""}`,
     })),
   ];
+  // The full count (the lists hold the latest six of each), so this matches the badges in the sidebar.
+  const postsMore = Math.max(0, (data?.attentionPostsTotal ?? 0) - (data?.attentionPosts?.length ?? 0));
+  const leadsMore = Math.max(0, (data?.attentionLeadsTotal ?? 0) - (data?.attentionLeads?.length ?? 0));
+  const signoffMore = Math.max(0, (data?.signoffTotal ?? 0) - (data?.signoffPosts?.length ?? 0));
+  const attentionTotal = attention.length + postsMore + leadsMore + signoffMore;
 
   return (
     <>
@@ -146,11 +214,11 @@ export function HomePage() {
         <Skeleton rows={4} />
       ) : (
         data && (
-          <>
+          <div className="home-stack">
             {(() => {
               const kpis = (data.posts ? 2 : 0) + (data.engagement ? 1 : 0) + (data.leads ? 1 : 0);
               return kpis ? (
-            <div className={`grid ${gridFor(kpis)}`}>
+            <div className={`grid ${gridFor(kpis)} home-kpis`}>
               {data.posts && (
                 <>
                   <GlowCard
@@ -168,8 +236,15 @@ export function HomePage() {
                     title="Published"
                     sub="This month"
                     value={data.posts.published_month}
-                    to={data.posts.failed ? "/posts?status=failed" : "/posts"}
-                    note={data.posts.failed ? <span style={{ color: "var(--bad)" }}>{data.posts.failed} failed to publish: see them</span> : "No failed posts"}
+                    to={data.posts.failed && can("posts.schedule") ? "/posts?status=failed" : "/posts"}
+                    note={
+                      // Failed posts are for the people who can retry them; the others don't need the alarm.
+                      !can("posts.schedule") ? undefined : data.posts.failed ? (
+                        <span style={{ color: "var(--bad)" }}>{data.posts.failed} failed to publish: see them</span>
+                      ) : (
+                        "No failed posts"
+                      )
+                    }
                   />
                 </>
               )}
@@ -210,13 +285,13 @@ export function HomePage() {
               ) : null;
             })()}
 
-            {user?.role === "admin" && <SetupCard />}
+            {user?.role === "admin" ? <SetupCard /> : <GettingStarted />}
 
-            <div className={`grid ${gridFor(1 + (data.upcoming ? 1 : 0) + (data.trends !== undefined ? 1 : 0))} mt24`}>
+            <div className={`grid ${gridFor(1 + (data.upcoming ? 1 : 0) + (data.trends !== undefined ? 1 : 0))} mt24 home-main`}>
               <div className="panel attention">
                 <div className="spread">
                   <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Needs your attention</h3>
-                  <Tag tone="outline">{attention.length}</Tag>
+                  <Tag tone="outline">{attentionTotal}</Tag>
                 </div>
                 {attention.length ? (
                   <>
@@ -237,6 +312,27 @@ export function HomePage() {
                       <button type="button" className="attention-more" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
                         {showAll ? "Show less" : `See all (${attention.length})`}
                       </button>
+                    )}
+                    {(postsMore > 0 || leadsMore > 0 || signoffMore > 0) && (
+                      <p className="note small">
+                        {signoffMore > 0 && (
+                          <>
+                            <Link to="/posts?status=review&for=signoff">{signoffMore} more waiting for your sign-off</Link>
+                            {(postsMore > 0 || leadsMore > 0) && " · "}
+                          </>
+                        )}
+                        {postsMore > 0 && (
+                          <Link to="/posts">
+                            {postsMore} more post{postsMore === 1 ? "" : "s"} in Posts
+                          </Link>
+                        )}
+                        {postsMore > 0 && leadsMore > 0 && " · "}
+                        {leadsMore > 0 && (
+                          <Link to="/leads">
+                            {leadsMore} more inquir{leadsMore === 1 ? "y" : "ies"} in Inquiries
+                          </Link>
+                        )}
+                      </p>
                     )}
                   </>
                 ) : (
@@ -312,7 +408,7 @@ export function HomePage() {
                 </div>
               )}
             </div>
-          </>
+          </div>
         )
       )}
     </>

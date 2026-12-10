@@ -1,5 +1,5 @@
 import { api, useLoad } from "../lib/api";
-import { BUSINESS_TZ, toBizInput } from "../lib/format";
+import { BUSINESS_TZ, fmtPh, toBizInput } from "../lib/format";
 import { Icon } from "./Icons";
 
 // Best time to post (server: services/bestTimes.ts). Times are Philippine time.
@@ -22,7 +22,7 @@ const hourLabel = (h: number) => `${h % 12 || 12}${h < 12 ? " AM" : " PM"}`;
 export const useBestTimes = () => useLoad(() => api<BestTimes>("/analytics/best-times"), []);
 
 const slotLabel = (iso: string) =>
-  new Intl.DateTimeFormat("en-PH", { timeZone: BUSINESS_TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).format(new Date(iso));
+  fmtPh(new Date(iso), { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }, BUSINESS_TZ);
 
 const basisNote = (d: BestTimes) =>
   d.basis === "your_posts"

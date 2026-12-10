@@ -3,7 +3,7 @@ import { Link } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { bizToday, BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtCompact, fmtNum, SOURCE_LABEL } from "../lib/format";
 import { BarChart } from "../components/Chart";
-import { Alert, Empty, KpiCard, LoadError, PageHead, Skeleton, StatusTag, TextField } from "../components/ui";
+import { Alert, Empty, KpiCard, LoadError, PageHead, Seg, Skeleton, StatusTag, TextField } from "../components/ui";
 import { ReportsNav } from "../components/ReportsNav";
 import { Icon } from "../components/Icons";
 
@@ -35,7 +35,8 @@ const phDay = (n: number) => {
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
 
 export function ReportsPage() {
-  const [from, setFrom] = useState(() => phDay(-30));
+  // Starts on the same period as Analytics (the last 28 days, today included).
+  const [from, setFrom] = useState(() => phDay(-27));
   const [to, setTo] = useState(() => bizToday());
   const rangeErr = isDay(from) && isDay(to) && from > to ? "The start date can't be after the end date." : null;
   // Empty or invalid fields fall back to the server's defaults (last 30 days, up to today).
@@ -45,6 +46,13 @@ export function ReportsPage() {
     [query.from, query.to, rangeErr],
   );
   const links = useLoad(() => (rangeErr ? Promise.resolve(null) : api<LinkReport>("/reports/links", { query })), [query.from, query.to, rangeErr]);
+  // The same period buttons as Analytics; picking dates by hand shows "Custom".
+  const preset = to === bizToday() ? (["7", "28", "90"] as const).find((n) => from === phDay(-(Number(n) - 1))) : undefined;
+  const pickPreset = (n: string) => {
+    if (n === "custom") return;
+    setFrom(phDay(-(Number(n) - 1)));
+    setTo(bizToday());
+  };
   const csvQs = new URLSearchParams(Object.entries(query).filter((e): e is [string, string] => !!e[1])).toString();
 
   const total = (data?.attempts.ok ?? 0) + (data?.attempts.errors ?? 0);
@@ -54,13 +62,26 @@ export function ReportsPage() {
     <>
       <PageHead
         title="Reports"
-        sub={`Published posts, reach and engagement by campaign, plus how reliably scheduled posts went out. Dates are ${BUSINESS_TZ_LABEL}; both days are included.`}
-        actions={
+        sub={
           <>
-            <Link className="btn btn-secondary" style={{ alignSelf: "flex-end" }} to="/reports/digest">
-              <Icon name="doc" />
-              Weekly digests
-            </Link>
+            Published posts, reach and engagement by campaign, plus how reliably scheduled posts went out. Dates are {BUSINESS_TZ_LABEL}; both days are included. For
+            the Page's day-by-day numbers and each platform, see <Link to="/analytics">Analytics</Link>.
+          </>
+        }
+      />
+      <ReportsNav />
+      <div className="row" style={{ alignItems: "flex-end", marginBottom: 16 }}>
+            <Seg
+              label="Period"
+              value={preset ?? "custom"}
+              onChange={pickPreset}
+              options={[
+                { value: "7", label: "7 days" },
+                { value: "28", label: "28 days" },
+                { value: "90", label: "90 days" },
+                { value: "custom", label: "Custom" },
+              ]}
+            />
             <TextField label="From" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} error={rangeErr} />
             <TextField label="To (included)" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
             {rangeErr ? (
@@ -74,10 +95,7 @@ export function ReportsPage() {
                 Export to Excel (CSV)
               </a>
             )}
-          </>
-        }
-      />
-      <ReportsNav />
+      </div>
       {error && !rangeErr && <LoadError error={error} retry={reload} />}
       {loading && !data && !rangeErr && <Skeleton rows={4} />}
       {data && (

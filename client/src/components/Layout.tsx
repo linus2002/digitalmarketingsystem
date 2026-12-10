@@ -177,15 +177,16 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
     setHidden((h) => ({ ...h, [k]: true }));
   };
   const test = status.publishTestMode || status.messengerTestMode;
+  // One accurate message for every channel (the Comments page relies on it rather than adding its own).
   const testText =
     status.publishTestMode && status.messengerTestMode
-      ? "Posts aren't sent to any social platform, and Messenger replies aren't sent."
+      ? "Posts aren't sent to any social platform. Messenger and Instagram replies, comment replies and hiding comments are recorded but not sent."
       : status.publishTestMode
-        ? "Posts aren't sent to any social platform. Messenger replies are sent for real."
-        : "Posts are published for real. Only Messenger replies are held back (logged, not sent).";
+        ? "Posts aren't sent to any social platform. Messenger and Instagram replies and comment replies are sent for real."
+        : "Posts are published for real. Messenger and Instagram replies, comment replies and hiding comments are recorded but not sent.";
   const notices: { key: string; tone: "info" | "warn"; badge: BadgeKind; title: string; text: string; link?: { to: string; label: string } }[] = [];
   if (test && !hidden.test)
-    notices.push({ key: "test", tone: "info", badge: "test", title: status.publishTestMode && status.messengerTestMode ? "Test mode is on" : status.publishTestMode ? "Posting is in test mode" : "Messenger is in test mode", text: testText, link: isAdmin ? { to: "/settings", label: "Settings" } : undefined });
+    notices.push({ key: "test", tone: "info", badge: "test", title: status.publishTestMode && status.messengerTestMode ? "Test mode is on" : status.publishTestMode ? "Posting is in test mode" : "Messenger is in test mode", text: `${testText} Set by the server administrator in the server's .env file.`, link: isAdmin ? { to: "/settings?tab=facebook", label: "See the status" } : undefined });
   if (!status.ai.ready && !hidden.ai)
     notices.push({
       key: "ai",
@@ -244,7 +245,7 @@ export function Layout() {
       saveCollapsed(!c);
       return !c;
     });
-  const [counts, setCounts] = useState<{ review?: number; leads?: number; comments?: number }>({});
+  const [counts, setCounts] = useState<{ review?: number; leads?: number; comments?: number; signoff?: number }>({});
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [pause, setPause] = useState<PauseInfo | null>(null);
   const sideRef = useRef<HTMLElement>(null);
@@ -254,8 +255,8 @@ export function Layout() {
 
   const canPosts = can("posts.view");
   const loadBadges = useCallback(() => {
-    api<{ review: number; leads: number; comments?: number }>("/status/badges")
-      .then((r) => setCounts({ review: r.review, leads: r.leads, comments: r.comments }))
+    api<{ review: number; leads: number; comments?: number; signoff?: number }>("/status/badges")
+      .then((r) => setCounts({ review: r.review, leads: r.leads, comments: r.comments, signoff: r.signoff }))
       .catch(() => undefined);
     // Whether publishing is paused: everyone who works with posts sees it on every page.
     if (canPosts)
@@ -326,7 +327,7 @@ export function Layout() {
     {
       items: [
         { to: "/", label: "Home", icon: "home", end: true },
-        { to: "/brief", label: "Morning brief", icon: "note", perm: "reports.view" },
+        { to: "/brief", label: "Morning brief", icon: "sun", perm: "reports.view" },
       ],
     },
     {
@@ -338,7 +339,8 @@ export function Layout() {
       ],
     },
     {
-      title: "Create",
+      // "Content", not "Create": read-only roles (the pharmaceutical team, viewers) see their Posts here too.
+      title: "Content",
       items: [
         { to: "/studio", label: "AI studio", icon: "spark", perm: "content.generate" },
         { to: "/bots", label: "AI bots", icon: "bot", perm: "content.generate" },
@@ -347,9 +349,10 @@ export function Layout() {
           label: "Posts",
           icon: "doc",
           perm: "posts.view",
-          count: counts.review,
-          countTo: "/posts?status=in_review&for=me",
-          countLabel: "waiting for your approval",
+          // Approvals waiting on this person, and for the pharmaceutical team, wording waiting on their sign-off.
+          count: (counts.review ?? 0) + (counts.signoff ?? 0) || undefined,
+          countTo: counts.review ? "/posts?status=in_review&for=me" : "/posts?status=review&for=signoff",
+          countLabel: counts.review && counts.signoff ? "waiting on you" : counts.review ? "waiting for your approval" : "waiting for your sign-off",
         },
       ],
     },
@@ -366,7 +369,7 @@ export function Layout() {
       items: [
         { to: "/leads", label: "Inquiries", icon: "inbox", perm: "leads.view", count: counts.leads, countTo: can("leads.review") ? "/leads?filter=review" : "/leads?filter=mine", countLabel: "waiting on you" },
         { to: "/comments", label: "Comments", icon: "msg", perm: "leads.view", count: counts.comments, countTo: "/comments", countLabel: "questions in comments" },
-        { to: "/templates", label: "Reply templates", icon: "doc", perm: "templates.view" },
+        { to: "/templates", label: "Reply templates", icon: "reply", perm: "templates.view" },
       ],
     },
     {
@@ -439,12 +442,16 @@ export function Layout() {
                     {g.title}
                   </p>
                 )}
-                {items.map((i) => (
+                {items.map((i) => {
+                  // Pages that belong under this item (the publish log under Reports) mark it current, for screen readers too.
+                  const alsoHere = !!i.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`));
+                  return (
                   <div key={i.to} className="nav-row">
                     <NavLink
                       to={i.to}
                       end={i.end}
-                      className={i.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`)) ? "is-current" : undefined}
+                      className={alsoHere ? "is-current" : undefined}
+                      {...(alsoHere ? { "aria-current": "page" as const } : {})}
                       onMouseEnter={showTip(i.label)}
                       onMouseLeave={hideTip}
                       onFocus={showTip(i.label)}
@@ -463,7 +470,8 @@ export function Layout() {
                         <span className="count">{i.count}</span>
                       ))}
                   </div>
-                ))}
+                  );
+                })}
               </div>
             );
           })}

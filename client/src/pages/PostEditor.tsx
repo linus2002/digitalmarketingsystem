@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fmtNum, fromBizInput, POST_STATUS, toBizInput } from "../lib/format";
+import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fmtNum, fromBizInput, POST_STATUS, soonTodayPh, toBizInput } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
 import { Alert, Avatar, Button, ConfirmModal, LoadError, Modal, PageHead, Seg, SelectField, Skeleton, StatusTag, Steps, Tag, TextArea, TextField } from "../components/ui";
@@ -114,8 +114,10 @@ export function defaultSlot(day: string) {
   if (day !== bizToday()) return `${day}T09:00`;
   const phHour = new Date(Date.now() + 8 * 3_600_000).getUTCHours();
   const h = Math.max(9, phHour + 1);
-  return h > 23 ? `${day}T23:30` : `${day}T${String(h).padStart(2, "0")}:00`;
+  // Late in the evening the next full hour is tomorrow: the soonest time still today instead.
+  return h > 23 ? `${day}T${soonTodayPh()}` : `${day}T${String(h).padStart(2, "0")}:00`;
 }
+
 
 const futureBizInput = (v: string | null | undefined) => toBizInput(v && new Date(v).getTime() > Date.now() + 60_000 ? v : new Date(Date.now() + 3600_000));
 
@@ -290,6 +292,10 @@ export function PostEditorPage() {
   const [videoBroken, setVideoBroken] = useState(false);
   /** Someone who approves allowed this post on a no-post date. */
   const [allowBlackout, setAllowBlackout] = useState(false);
+  /** Publish now has its own "allow the no-post date" tick: one given for a scheduled time doesn't carry over. */
+  const [allowNow, setAllowNow] = useState(false);
+  /** Retrying on a no-post date: asks (in the app's own dialog) before sending anyway. */
+  const [retryBlackout, setRetryBlackout] = useState<string | null>(null);
   /** New post written for a reserved calendar slot (?slot=). */
   const [slotId, setSlotId] = useState<number | null>(null);
   const slotPlatforms = useRef(false);
@@ -322,6 +328,25 @@ export function PostEditorPage() {
   }, [postKey, dirty, loadedKey]);
   const serverChanged = !!post && !!loadedKey && postKey !== loadedKey && dirty;
 
+  // Settings → Scheduling: approving without a time puts the post in the queue (for people who can schedule).
+  const scheduling = useLoad(() => (isNew ? Promise.resolve(null) : api<{ settings: { autoQueue: boolean } }>("/schedule/settings")), [isNew]);
+  const autoQueue = !!scheduling.data?.settings.autoQueue && can("posts.schedule");
+
+  // An allowance is for one no-post date: a different time needs it again.
+  useEffect(() => setAllowBlackout(false), [schedAt]);
+
+  // A video change (cover, subtitles) sent posts back to draft: show this post's new status straight away.
+  useEffect(() => {
+    if (isNew) return;
+    const onReopened = () => {
+      ownChange.current = true;
+      void detail.reload();
+    };
+    window.addEventListener("posts-reopened", onReopened);
+    return () => window.removeEventListener("posts-reopened", onReopened);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isNew]);
+
   // New post: prefill from ?date= (a Philippine day) and ?campaign=
   useEffect(() => {
     if (!isNew) return;
@@ -330,6 +355,9 @@ export function PostEditorPage() {
     setForm({ ...EMPTY, planned: d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? defaultSlot(d) : "", campaign_id: params.get("campaign") ?? "" });
     setSchedAt(futureBizInput(null));
     setDirty(false);
+    dirtyRef.current = false;
+    // A fresh form takes the default platforms again (a previous slot's platforms don't carry over).
+    slotPlatforms.current = false;
     // A reserved slot: its time, topic, platforms and campaign, and the series' starting text.
     const sid = Number(params.get("slot"));
     setSlotId(null);
@@ -548,9 +576,307 @@ export function PostEditorPage() {
   /** Blocking compliance problems without a valid sign-off: approving and scheduling are refused. */
   const complianceBlocked = !!compliance && !compliance.cleared;
 
+  const canSubmitHere = can("posts.edit") && (isNew || status === "draft" || status === "changes_requested");
+  const whyNotValid = !form.title.trim()
+    ? "Add a title to save."
+    : !form.message.trim()
+      ? "Add the post text to save."
+      : (imageErr ?? videoErr ?? (bothMedia ? "Use either an upload, an image link or a video link, not more than one." : plannedErr) ?? "");
+  /** Saves (creating the post if it's new) and sends it for review, in one step. */
+  async function submitFromHeader() {
+    if (!isNew) {
+      await saveThen("submit", {}, "Sent for review");
+      return;
+    }
+    setBusy("submit");
+    try {
+      const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
+      setDirty(false);
+      dirtyRef.current = false;
+      try {
+        await api(`/posts/${r.post.id}/submit`, { body: {} });
+        toast.ok("Sent for review");
+      } catch (e) {
+        toast.err("Saved as a draft, but couldn't send it for review", (e as Error).message);
+      }
+      nav(`/posts/${r.post.id}`, { replace: true, state: location.state });
+    } catch (e) {
+      toast.err("Couldn't save", (e as Error).message);
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  // The post's workflow: where it is, and the decisions (approve, sign off, schedule…).
+  const workflowBoard = post ? (
+
+            <div className="board">
+              <p className="label">Where it is</p>
+              <Steps steps={["Draft", "Review", "Approved", "Scheduled", "Published"]} current={stepIndex(status)} failed={status === "failed"} vertical />
+              {/* While one action runs (approving, scheduling…), the others wait: pressing them meanwhile only gave errors. */}
+              <fieldset className="stackv mt24 plain-fieldset" disabled={!!busy} aria-busy={!!busy}>
+                {compliance && compliance.blocking > 0 && !["published", "cancelled", "publishing"].includes(status) && (
+                  <div className="cc-signoff">
+                    {compliance.signoff?.valid ? (
+                      <Alert tone="good" icon="shield" title={`Wording signed off by ${compliance.signoff.byName}`}>
+                        {ago(compliance.signoff.at)}: “{compliance.signoff.note}”. Editing the title, text, hashtags or link needs a new sign-off.
+                      </Alert>
+                    ) : (
+                      <Alert tone="bad" icon="shield" title={`The compliance check blocks approval (${compliance.blocking})`}>
+                        {compliance.signoff
+                          ? `${compliance.signoff.byName} signed off an earlier version, but the wording changed since. It needs a new sign-off, or fix the problems.`
+                          : "Fix the problems listed under the text, or the pharmaceutical team can sign the wording off."}
+                      </Alert>
+                    )}
+                    {!compliance.signoff?.valid &&
+                      canSignOffThis &&
+                      (signoffOpen ? (
+                        <>
+                          <TextArea
+                            label="Why this wording is acceptable"
+                            value={signoffNote}
+                            onChange={(e) => setSignoffNote(e.target.value)}
+                            rows={3}
+                            maxLength={1000}
+                            autoFocus
+                            hint="Saved with the post and in the audit log. It covers this exact wording only."
+                          />
+                          <div className="row" style={{ justifyContent: "flex-end" }}>
+                            <Button variant="quiet" onClick={() => setSignoffOpen(false)}>
+                              Cancel
+                            </Button>
+                            <Button
+                              variant="primary"
+                              icon="shield"
+                              loading={busy === "signoff"}
+                              disabled={signoffNote.trim().length < 5 || dirty}
+                              onClick={async () => {
+                                if (await run("signoff", () => api(`/posts/${id}/compliance-signoff`, { body: { note: signoffNote.trim() } }), "Wording signed off")) {
+                                  setSignoffOpen(false);
+                                  setSignoffNote("");
+                                }
+                              }}
+                            >
+                              Sign off wording
+                            </Button>
+                          </div>
+                        </>
+                      ) : (
+                        <Button variant="secondary" icon="shield" disabled={dirty} onClick={() => setSignoffOpen(true)}>
+                          Sign off as the pharmaceutical team
+                        </Button>
+                      ))}
+                  </div>
+                )}
+                {compliance && compliance.blocking > 0 && !compliance.signoff?.valid && can("posts.compliance_signoff") && !canSignOffThis && decide?.signoff.reason && (
+                  <p className="note mt0">{decide.signoff.reason}</p>
+                )}
+                {testMode && ["approved", "scheduled", "publishing", "failed"].includes(status) && (
+                  <Alert tone="warn" title="Test mode is on">
+                    It will be marked published but not sent to any platform.
+                  </Alert>
+                )}
+                {(status === "draft" || status === "changes_requested") && can("posts.edit") && (
+                  <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid} onClick={() => void saveThen("submit", {}, "Sent for review")}>
+                    Send for review
+                  </Button>
+                )}
+                {status === "in_review" &&
+                  (canApproveThis ? (
+                    <>
+                      {decide?.approve.onlyOne && (
+                        <p className="note mt0">You're approving your own post because nobody else on the team can approve. Add a second approver on the Users page.</p>
+                      )}
+                      <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
+                      <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
+                      <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
+                      {can("posts.schedule") && (
+                        <Button
+                          variant="primary"
+                          loading={busy === "approve"}
+                          disabled={dirty || !schedIso || complianceBlocked}
+                          onClick={() => void run("approve", () => api(`/posts/${id}/approve`, { body: { scheduleAt: schedIso, override: allowBlackout } }), "Approved and scheduled")}
+                        >
+                          Approve and schedule
+                        </Button>
+                      )}
+                      <Button
+                        variant="secondary"
+                        loading={busy === "approve-only"}
+                        disabled={dirty || complianceBlocked}
+                        onClick={() =>
+                          void run("approve-only", async () => {
+                            const r = await api<{ queuedAt?: string | null; queueNote?: string | null }>(`/posts/${id}/approve`, { body: {} });
+                            if (r.queuedAt) toast.ok("Approved and queued", `It goes out ${fmtBiz(r.queuedAt)} (${BUSINESS_TZ_LABEL}).`);
+                            // Approved all the same: a note, not an error.
+                            else if (r.queueNote) toast.info("Approved", r.queueNote);
+                            else toast.ok("Approved", "Schedule it when you're ready.");
+                          })
+                        }
+                      >
+                        {/* Says what happens: with automatic queueing on, approving also puts it in the queue. */}
+                        {autoQueue ? "Approve and add to queue" : "Approve, schedule later"}
+                      </Button>
+                      <Button variant="quiet" onClick={() => setChangesOpen(true)}>
+                        Ask for changes
+                      </Button>
+                      {dirty && <p className="note mt0">Save your edits first: they'll need another review.</p>}
+                    </>
+                  ) : (
+                    <Alert tone="info" title="Waiting for approval">
+                      {can("posts.approve") && ownWork
+                        ? (decide?.approve.reason ?? `Someone else has to approve this, because you ${isAuthor ? "wrote it" : "made the latest changes"}.`)
+                        : isAuthor
+                          ? "A marketing manager will review it. You'll see their comments here."
+                          : "Only marketing managers can approve posts."}
+                    </Alert>
+                  ))}
+                {status === "approved" && can("posts.schedule") && (
+                  <>
+                    <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
+                      <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
+                    <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
+                    <Button
+                      variant="primary"
+                      icon="cal"
+                      loading={busy === "schedule"}
+                      disabled={!schedIso || complianceBlocked || dirty}
+                      onClick={() => void run("schedule", () => api(`/posts/${id}/schedule`, { body: { scheduledAt: schedIso, override: allowBlackout } }), "Scheduled")}
+                    >
+                      Schedule
+                    </Button>
+                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onDone={() => void detail.reload()} />
+                    <Button variant="secondary" disabled={complianceBlocked || dirty} onClick={() => {
+                        setAllowNow(false);
+                        setConfirm("publish");
+                      }}>
+                      Publish now
+                    </Button>
+                    {dirty && <p className="note mt0">Save your changes first: what's scheduled is the saved version.</p>}
+                  </>
+                )}
+                {status === "scheduled" && post.scheduled_at && (
+                  <>
+                    <Alert tone="info" title={`Publishes ${fmtBiz(post.scheduled_at)} (${BUSINESS_TZ_LABEL})`}>
+                      {post.attempts > 0
+                        ? `Attempt ${post.attempts} of ${post.max_attempts} failed: ${post.last_error}. Next try ${ago(post.next_attempt_at)}.`
+                        : `That's ${ago(post.scheduled_at)}. Approved by ${post.approved_by_name ?? "—"}.`}
+                    </Alert>
+                    {can("posts.schedule") && (
+                      <Button variant="secondary" icon="send" disabled={complianceBlocked || dirty} onClick={() => {
+                        setAllowNow(false);
+                        setConfirm("publish");
+                      }}>
+                        Publish now
+                      </Button>
+                    )}
+                  </>
+                )}
+                {["approved", "scheduled"].includes(status) && can("posts.schedule") && (
+                  <div className="pe-minor-actions">
+                    {status === "scheduled" && (
+                      <Button size="sm" variant="soft" icon="clock" loading={busy === "unschedule"} onClick={() => setConfirm("unschedule")}>
+                        Unschedule
+                      </Button>
+                    )}
+                    <Button size="sm" variant="soft" icon="x" loading={busy === "cancel"} onClick={() => setConfirm("cancel")}>
+                      Cancel post
+                    </Button>
+                  </div>
+                )}
+                {status === "publishing" && (
+                  <Alert tone="info" title="Publishing now">
+                    Refresh in a moment.{" "}
+                    <button type="button" className="btn btn-quiet btn-sm" onClick={() => void detail.reload()}>
+                      Refresh
+                    </button>
+                  </Alert>
+                )}
+                {status === "failed" && (
+                  <>
+                    <Alert tone="bad" title={`Didn't publish after ${post.attempts} attempt${post.attempts === 1 ? "" : "s"}`}>
+                      {post.last_error}
+                    </Alert>
+                    {can("posts.schedule") && (
+                      <>
+                        <Button variant="primary" icon="refresh" loading={busy === "retry"} onClick={() =>
+                            void run(
+                              "retry",
+                              async () => {
+                                try {
+                                  await api(`/posts/${id}/retry`, { body: {} });
+                                } catch (e) {
+                                  // Today is a no-post date: someone who approves posts can still send it, after confirming.
+                                  const ev = blackoutOf(e);
+                                  if (!ev || !can("posts.approve")) throw e;
+                                  setRetryBlackout(ev.title);
+                                }
+                              },
+                              "Retrying now",
+                            )
+                          }>
+                          Try again
+                        </Button>
+                        <Button variant="quiet" icon="x" loading={busy === "cancel"} onClick={() => setConfirm("cancel")}>
+                          Cancel post
+                        </Button>
+                      </>
+                    )}
+                  </>
+                )}
+                {status === "cancelled" && (
+                  <Alert tone="info" title="Cancelled">
+                    This post won't be published.
+                  </Alert>
+                )}
+                {DELETABLE.includes(status) && can("posts.edit") && (
+                  <Button variant="quiet" icon="trash" onClick={() => setConfirm("delete")}>
+                    {status === "draft" || status === "changes_requested" ? "Delete draft" : "Delete post"}
+                  </Button>
+                )}
+                {!!post.targets?.length && post.targets.some((t) => t.status !== "pending") && (
+                  <TargetList
+                    targets={post.targets}
+                    busy={!!busy}
+                    onCheck={
+                      can("posts.schedule")
+                        ? (pf, action) =>
+                            void run(
+                              `check-${pf}`,
+                              () => api(`/posts/${id}/targets/${pf}`, { body: { action } }),
+                              action === "posted" ? "Marked as posted" : "It will be sent again when you press Try again",
+                            )
+                        : undefined
+                    }
+                  />
+                )}
+                {status === "published" && (
+                  <>
+                    <Alert tone="good" title={`Published ${fmtBiz(post.published_at)} (${BUSINESS_TZ_LABEL})`}>
+                      {post.fb_post_id?.startsWith("dryrun_") || post.targets?.some((t) => t.url === null && t.status === "published" && testMode)
+                        ? "Test mode: this wasn't really sent to the platforms."
+                        : `On ${platformsOf(post).length} platform${platformsOf(post).length === 1 ? "" : "s"}.`}
+                    </Alert>
+                    {/* A link to the live post on each platform that gave one */}
+                    {(post.targets ?? [])
+                      .filter((tg) => tg.status === "published" && (tg.url || (tg.platform === "facebook" && detail.data?.stats?.permalink_url)))
+                      .map((tg) => (
+                        <a key={tg.platform} className="btn btn-secondary" href={(tg.platform === "facebook" && detail.data?.stats?.permalink_url) || tg.url!} target="_blank" rel="noreferrer">
+                          View on {PLATFORM[tg.platform].short}
+                        </a>
+                      ))}
+                  </>
+                )}
+              </fieldset>
+            </div>
+  ) : null;
+  // In review and waiting on this person: the decision comes first, above the preview, not several screens down.
+  const decisionFirst =
+    status === "in_review" && (canApproveThis || (canSignOffThis && !!compliance && compliance.blocking > 0 && !compliance.signoff?.valid));
+
   return (
     <>
-      <LeaveGuard when={() => dirtyRef.current} message={LEAVE_MSG} />
+      <LeaveGuard when={() => dirtyRef.current} message={LEAVE_MSG} watchSearch={isNew} />
       <PageHead
         crumbs={[{ to: back.to, label: back.label }, { label: isNew ? "New post" : post?.title ?? "" }]}
         title={isNew ? "New post" : post?.title}
@@ -579,9 +905,19 @@ export function PostEditorPage() {
         }
         actions={
           editable && (
-            <Button variant={dirty || isNew ? "primary" : "secondary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew)} onClick={save}>
-              {isNew ? "Save draft" : "Save changes"}
-            </Button>
+            <>
+              {/* Why saving isn't possible yet, instead of a greyed-out button with no reason. */}
+              {!valid && <span className="small muted">{whyNotValid}</span>}
+              <Button variant={canSubmitHere ? "secondary" : dirty || isNew ? "primary" : "secondary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew)} onClick={save}>
+                {isNew ? "Save draft" : "Save changes"}
+              </Button>
+              {/* Writers send it for review from here, in one step (saved first), rather than finding the button further down. */}
+              {canSubmitHere && (
+                <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid || !!busy} onClick={() => void submitFromHeader()}>
+                  Send for review
+                </Button>
+              )}
+            </>
           )
         }
       />
@@ -673,6 +1009,11 @@ export function PostEditorPage() {
             <MediaUpload
               value={form.media}
               disabled={!editable}
+              videoNote={
+                ["in_review", "approved", "scheduled", "failed"].includes(status)
+                  ? "Changing this video's cover or subtitles sends every post using it back to draft, to be approved again."
+                  : null
+              }
               onChange={(m) => {
                 // An upload replaces any image or video link.
                 setForm((f) => ({ ...f, media: m, ...(m ? { image_url: "", video_url: "" } : {}), ...(m?.kind === "image" ? {} : { extra: [] }) }));
@@ -791,6 +1132,7 @@ export function PostEditorPage() {
 
         {/* ---- Side panel: live preview, then the workflow ---- */}
         <aside className="stackv first-on-mobile" style={{ gap: 16 }}>
+          {decisionFirst && workflowBoard}
           <div>
             <p className="label">Preview{form.platforms.includes("facebook") ? " (as on Facebook)" : ""}</p>
             <div className="card soft">
@@ -839,258 +1181,17 @@ export function PostEditorPage() {
               onStatus={() => void detail.reload()}
             />
           )}
-          {post && <ScheduleTools post={post} onChanged={() => void detail.reload()} />}
           {post && (
-            <div className="board">
-              <p className="label">Where it is</p>
-              <Steps steps={["Draft", "Review", "Approved", "Scheduled", "Published"]} current={stepIndex(status)} failed={status === "failed"} vertical />
-              <div className="stackv mt24">
-                {compliance && compliance.blocking > 0 && !["published", "cancelled", "publishing"].includes(status) && (
-                  <div className="cc-signoff">
-                    {compliance.signoff?.valid ? (
-                      <Alert tone="good" icon="shield" title={`Wording signed off by ${compliance.signoff.byName}`}>
-                        {ago(compliance.signoff.at)}: “{compliance.signoff.note}”. Editing the title, text, hashtags or link needs a new sign-off.
-                      </Alert>
-                    ) : (
-                      <Alert tone="bad" icon="shield" title={`The compliance check blocks approval (${compliance.blocking})`}>
-                        {compliance.signoff
-                          ? `${compliance.signoff.byName} signed off an earlier version, but the wording changed since. It needs a new sign-off, or fix the problems.`
-                          : "Fix the problems listed under the text, or the pharmaceutical team can sign the wording off."}
-                      </Alert>
-                    )}
-                    {!compliance.signoff?.valid &&
-                      canSignOffThis &&
-                      (signoffOpen ? (
-                        <>
-                          <TextArea
-                            label="Why this wording is acceptable"
-                            value={signoffNote}
-                            onChange={(e) => setSignoffNote(e.target.value)}
-                            rows={3}
-                            maxLength={1000}
-                            autoFocus
-                            hint="Saved with the post and in the audit log. It covers this exact wording only."
-                          />
-                          <div className="row" style={{ justifyContent: "flex-end" }}>
-                            <Button variant="quiet" onClick={() => setSignoffOpen(false)}>
-                              Cancel
-                            </Button>
-                            <Button
-                              variant="primary"
-                              icon="shield"
-                              loading={busy === "signoff"}
-                              disabled={signoffNote.trim().length < 5 || dirty}
-                              onClick={async () => {
-                                if (await run("signoff", () => api(`/posts/${id}/compliance-signoff`, { body: { note: signoffNote.trim() } }), "Wording signed off")) {
-                                  setSignoffOpen(false);
-                                  setSignoffNote("");
-                                }
-                              }}
-                            >
-                              Sign off wording
-                            </Button>
-                          </div>
-                        </>
-                      ) : (
-                        <Button variant="secondary" icon="shield" disabled={dirty} onClick={() => setSignoffOpen(true)}>
-                          Sign off as the pharmaceutical team
-                        </Button>
-                      ))}
-                  </div>
-                )}
-                {compliance && compliance.blocking > 0 && !compliance.signoff?.valid && can("posts.compliance_signoff") && !canSignOffThis && decide?.signoff.reason && (
-                  <p className="note mt0">{decide.signoff.reason}</p>
-                )}
-                {testMode && ["approved", "scheduled", "publishing", "failed"].includes(status) && (
-                  <Alert tone="warn" title="Test mode is on">
-                    It will be marked published but not sent to any platform.
-                  </Alert>
-                )}
-                {(status === "draft" || status === "changes_requested") && can("posts.edit") && (
-                  <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid} onClick={() => void saveThen("submit", {}, "Sent for review")}>
-                    Send for review
-                  </Button>
-                )}
-                {status === "in_review" &&
-                  (canApproveThis ? (
-                    <>
-                      {decide?.approve.onlyOne && (
-                        <p className="note mt0">You're approving your own post because nobody else on the team can approve. Add a second approver on the Users page.</p>
-                      )}
-                      <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
-                      <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
-                      <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
-                      {can("posts.schedule") && (
-                        <Button
-                          variant="primary"
-                          loading={busy === "approve"}
-                          disabled={dirty || !schedIso || complianceBlocked}
-                          onClick={() => void run("approve", () => api(`/posts/${id}/approve`, { body: { scheduleAt: schedIso, override: allowBlackout } }), "Approved and scheduled")}
-                        >
-                          Approve and schedule
-                        </Button>
-                      )}
-                      <Button
-                        variant="secondary"
-                        loading={busy === "approve-only"}
-                        disabled={dirty || complianceBlocked}
-                        onClick={() =>
-                          void run("approve-only", async () => {
-                            const r = await api<{ queuedAt?: string | null; queueNote?: string | null }>(`/posts/${id}/approve`, { body: {} });
-                            if (r.queuedAt) toast.ok("Approved and queued", `It goes out ${fmtBiz(r.queuedAt)} (${BUSINESS_TZ_LABEL}).`);
-                            else if (r.queueNote) toast.err("Approved", r.queueNote);
-                          }, "Approved")
-                        }
-                      >
-                        Approve only
-                      </Button>
-                      <Button variant="quiet" onClick={() => setChangesOpen(true)}>
-                        Ask for changes
-                      </Button>
-                      {dirty && <p className="note mt0">Save your edits first: they'll need another review.</p>}
-                    </>
-                  ) : (
-                    <Alert tone="info" title="Waiting for approval">
-                      {can("posts.approve") && ownWork
-                        ? (decide?.approve.reason ?? `Someone else has to approve this, because you ${isAuthor ? "wrote it" : "made the latest changes"}.`)
-                        : isAuthor
-                          ? "A marketing manager will review it. You'll see their comments here."
-                          : "Only marketing managers can approve posts."}
-                    </Alert>
-                  ))}
-                {status === "approved" && can("posts.schedule") && (
-                  <>
-                    <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
-                      <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
-                    <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
-                    <Button
-                      variant="primary"
-                      icon="cal"
-                      loading={busy === "schedule"}
-                      disabled={!schedIso || complianceBlocked || dirty}
-                      onClick={() => void run("schedule", () => api(`/posts/${id}/schedule`, { body: { scheduledAt: schedIso, override: allowBlackout } }), "Scheduled")}
-                    >
-                      Schedule
-                    </Button>
-                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onDone={() => void detail.reload()} />
-                    <Button variant="secondary" disabled={complianceBlocked || dirty} onClick={() => setConfirm("publish")}>
-                      Publish now
-                    </Button>
-                    {dirty && <p className="note mt0">Save your changes first: what's scheduled is the saved version.</p>}
-                  </>
-                )}
-                {status === "scheduled" && post.scheduled_at && (
-                  <>
-                    <Alert tone="info" title={`Publishes ${fmtBiz(post.scheduled_at)} (${BUSINESS_TZ_LABEL})`}>
-                      {post.attempts > 0
-                        ? `Attempt ${post.attempts} of ${post.max_attempts} failed: ${post.last_error}. Next try ${ago(post.next_attempt_at)}.`
-                        : `That's ${ago(post.scheduled_at)}. Approved by ${post.approved_by_name ?? "—"}.`}
-                    </Alert>
-                    {can("posts.schedule") && (
-                      <Button variant="secondary" icon="send" disabled={complianceBlocked || dirty} onClick={() => setConfirm("publish")}>
-                        Publish now
-                      </Button>
-                    )}
-                  </>
-                )}
-                {["approved", "scheduled"].includes(status) && can("posts.schedule") && (
-                  <div className="pe-minor-actions">
-                    {status === "scheduled" && (
-                      <Button size="sm" variant="soft" icon="clock" loading={busy === "unschedule"} onClick={() => setConfirm("unschedule")}>
-                        Unschedule
-                      </Button>
-                    )}
-                    <Button size="sm" variant="soft" icon="x" loading={busy === "cancel"} onClick={() => setConfirm("cancel")}>
-                      Cancel post
-                    </Button>
-                  </div>
-                )}
-                {status === "publishing" && (
-                  <Alert tone="info" title="Publishing now">
-                    Refresh in a moment.{" "}
-                    <button type="button" className="btn btn-quiet btn-sm" onClick={() => void detail.reload()}>
-                      Refresh
-                    </button>
-                  </Alert>
-                )}
-                {status === "failed" && (
-                  <>
-                    <Alert tone="bad" title={`Didn't publish after ${post.attempts} attempt${post.attempts === 1 ? "" : "s"}`}>
-                      {post.last_error}
-                    </Alert>
-                    {can("posts.schedule") && (
-                      <>
-                        <Button variant="primary" icon="refresh" loading={busy === "retry"} onClick={() =>
-                            void run(
-                              "retry",
-                              async () => {
-                                try {
-                                  await api(`/posts/${id}/retry`, { body: {} });
-                                } catch (e) {
-                                  // Today is a no-post date: someone who approves posts can still send it, after confirming.
-                                  const ev = blackoutOf(e);
-                                  if (!ev || !can("posts.approve") || !window.confirm(`Today is a no-post date (${ev.title}). Send it anyway?`)) throw e;
-                                  await api(`/posts/${id}/retry`, { body: { override: true } });
-                                }
-                              },
-                              "Retrying now",
-                            )
-                          }>
-                          Try again
-                        </Button>
-                        <Button variant="quiet" icon="x" loading={busy === "cancel"} onClick={() => setConfirm("cancel")}>
-                          Cancel post
-                        </Button>
-                      </>
-                    )}
-                  </>
-                )}
-                {status === "cancelled" && (
-                  <Alert tone="info" title="Cancelled">
-                    This post won't be published.
-                  </Alert>
-                )}
-                {DELETABLE.includes(status) && can("posts.edit") && (
-                  <Button variant="quiet" icon="trash" onClick={() => setConfirm("delete")}>
-                    {status === "draft" || status === "changes_requested" ? "Delete draft" : "Delete post"}
-                  </Button>
-                )}
-                {!!post.targets?.length && post.targets.some((t) => t.status !== "pending") && (
-                  <TargetList
-                    targets={post.targets}
-                    busy={!!busy}
-                    onCheck={
-                      can("posts.schedule")
-                        ? (pf, action) =>
-                            void run(
-                              `check-${pf}`,
-                              () => api(`/posts/${id}/targets/${pf}`, { body: { action } }),
-                              action === "posted" ? "Marked as posted" : "It will be sent again when you press Try again",
-                            )
-                        : undefined
-                    }
-                  />
-                )}
-                {status === "published" && (
-                  <>
-                    <Alert tone="good" title={`Published ${fmtBiz(post.published_at)} (${BUSINESS_TZ_LABEL})`}>
-                      {post.fb_post_id?.startsWith("dryrun_") || post.targets?.some((t) => t.url === null && t.status === "published" && testMode)
-                        ? "Test mode: this wasn't really sent to the platforms."
-                        : `On ${platformsOf(post).length} platform${platformsOf(post).length === 1 ? "" : "s"}.`}
-                    </Alert>
-                    {/* A link to the live post on each platform that gave one */}
-                    {(post.targets ?? [])
-                      .filter((tg) => tg.status === "published" && (tg.url || (tg.platform === "facebook" && detail.data?.stats?.permalink_url)))
-                      .map((tg) => (
-                        <a key={tg.platform} className="btn btn-secondary" href={(tg.platform === "facebook" && detail.data?.stats?.permalink_url) || tg.url!} target="_blank" rel="noreferrer">
-                          View on {PLATFORM[tg.platform].short}
-                        </a>
-                      ))}
-                  </>
-                )}
-              </div>
-            </div>
+            <ScheduleTools
+              post={post}
+              onChanged={() => {
+                // Our own change: its new version isn't "someone else changed this post".
+                ownChange.current = true;
+                void detail.reload();
+              }}
+            />
           )}
+          {!decisionFirst && workflowBoard}
 
           {detail.data?.stats && (
             <div className="board">
@@ -1279,6 +1380,19 @@ export function PostEditorPage() {
           </p>
         </Modal>
       )}
+      {retryBlackout && (
+        <ConfirmModal
+          title="Today is a no-post date"
+          warning={`${retryBlackout}: posts aren't meant to go out today. Send this one anyway?`}
+          confirmLabel="Send it anyway"
+          cancelLabel="Keep it held"
+          busy={busy === "retry"}
+          onClose={() => setRetryBlackout(null)}
+          onConfirm={async () => {
+            if (await run("retry", () => api(`/posts/${id}/retry`, { body: { override: true } }), "Retrying now")) setRetryBlackout(null);
+          }}
+        />
+      )}
       {confirm === "publish" && (
         <Modal
           title={testMode ? "Publish now (Test mode)?" : `Publish to ${platformNames(form.platforms)} now?`}
@@ -1292,7 +1406,7 @@ export function PostEditorPage() {
                 variant="primary"
                 loading={busy === "publish-now"}
                 onClick={async () => {
-                  if (await run("publish-now", () => api(`/posts/${id}/publish-now`, { body: { override: allowBlackout } }), testMode ? "Will be marked published within a minute (Test mode)" : "Publishing within a minute")) setConfirm(null);
+                  if (await run("publish-now", () => api(`/posts/${id}/publish-now`, { body: { override: allowNow } }), testMode ? "Will be marked published within a minute (Test mode)" : "Publishing within a minute")) setConfirm(null);
                 }}
               >
                 Publish now
@@ -1300,7 +1414,7 @@ export function PostEditorPage() {
             </>
           }
         >
-          {post && <ScheduleCheckNote at={nowIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />}
+          {post && <ScheduleCheckNote at={nowIso} postId={post.id} allow={allowNow} onAllow={setAllowNow} />}
           {testMode ? (
             <Alert tone="warn" title="Test mode is on">
               It will be marked published on {platformNames(form.platforms)}, but nothing is sent.

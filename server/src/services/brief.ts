@@ -381,14 +381,24 @@ export async function createBrief(day: string, userId: number | null, opts: { no
       summary = rulesBrief(stats);
       writtenBy = "rules";
     }
-    const row = await one<{ id: number }>(
-      `INSERT INTO briefs (day, stats, summary, actions, written_by, ai_error, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)
-       ON CONFLICT (day) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, actions=EXCLUDED.actions,
-         written_by=EXCLUDED.written_by, ai_error=EXCLUDED.ai_error, updated_at=now()
-       RETURNING id`,
-      [day, JSON.stringify(stats), JSON.stringify(summary), JSON.stringify(actions), writtenBy, aiError, userId],
-    );
+    // Saved under a lock, with the decisions read again at that moment: ideas approved or skipped while the AI was
+    // writing keep their decision (and aren't offered again as pending).
+    const row = await tx(async (c) => {
+      const cur = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1 FOR UPDATE", [day], c);
+      if (cur) {
+        const decided = new Map(cur.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
+        actions = [...actions.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !actions.some((x) => x.id === a.id))];
+      }
+      return one<{ id: number }>(
+        `INSERT INTO briefs (day, stats, summary, actions, written_by, ai_error, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (day) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, actions=EXCLUDED.actions,
+           written_by=EXCLUDED.written_by, ai_error=EXCLUDED.ai_error, updated_at=now()
+         RETURNING id`,
+        [day, JSON.stringify(stats), JSON.stringify(summary), JSON.stringify(actions), writtenBy, aiError, userId],
+        c,
+      );
+    });
     if (opts.notifyTeam !== false) {
       const team = await usersWithPerm("reports.view");
       const ideas = actions.filter((a) => a.kind === "post" && a.status === "pending").length;
@@ -396,7 +406,7 @@ export async function createBrief(day: string, userId: number | null, opts: { no
         kind: "report.brief",
         level: "info",
         title: "Your morning brief is ready",
-        body: `${summary.headline}${ideas ? ` ${plural(ideas, "post idea")} waiting for your approval.` : ""}`,
+        body: `${summary.headline}${ideas ? ` ${plural(ideas, "post idea")} ready to send to the AI bots.` : ""}`,
         link: `/brief/${row!.id}`,
       });
     }
@@ -475,7 +485,7 @@ export async function approveIdeas(briefId: number, ids: string[], user: { id: n
       note = `The bots couldn't start: ${errMsg(err)}`;
     }
   }
-  await activity("posting", `Morning brief: ${plural(result.count, "post idea")} approved by ${user.name}${started ? "; the bots are writing them now" : ""}.`, {
+  await activity("posting", `Morning brief: ${plural(result.count, "post idea")} sent to the bots by ${user.name}${started ? "; the bots are writing them now" : ""}.`, {
     batchId: result.batchId,
     userId: user.id,
   });

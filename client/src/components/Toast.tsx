@@ -6,10 +6,14 @@ interface ToastItem {
   title: string;
   detail?: string;
   bad?: boolean;
+  /** A neutral note or a warning (not a success, not an error). */
+  tone?: "info" | "warn";
   /** A button in the toast, e.g. Undo. Pressing it closes the toast. */
   action?: { label: string; onClick: () => void };
   /** How long it stays, in ms. */
   ms?: number;
+  /** Called when it goes without its action being pressed (timed out, dismissed or pushed out by newer toasts). */
+  onGone?: () => void;
 }
 
 const Ctx = createContext<(t: Omit<ToastItem, "id">) => void>(() => undefined);
@@ -22,17 +26,24 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const paused = useRef(false);
   const hover = useRef(false);
   const focus = useRef(false);
-  const remove = useCallback((id: number) => {
+  const gone = useRef(new Map<number, () => void>());
+  const remove = useCallback((id: number, viaAction = false) => {
     window.clearTimeout(timers.current.get(id)?.timer);
     timers.current.delete(id);
+    const after = gone.current.get(id);
+    gone.current.delete(id);
+    if (!viaAction) after?.();
     setItems((xs) => xs.filter((x) => x.id !== id));
   }, []);
   const push = useCallback(
     (t: Omit<ToastItem, "id">) => {
       const id = Date.now() + Math.random();
-      setItems((xs) => [...xs.slice(-3), { ...t, id }]);
+      setItems((xs) => [...xs, { ...t, id }]);
       const ms = t.ms ?? (t.bad ? 8000 : 4500);
       timers.current.set(id, { due: Date.now() + ms, left: ms, timer: paused.current ? undefined : window.setTimeout(() => remove(id), ms) });
+      if (t.onGone) gone.current.set(id, t.onGone);
+      // At most four at a time: the oldest go (and their "gone" step runs, e.g. a delayed delete).
+      for (const old of [...timers.current.keys()].slice(0, -4)) remove(old);
     },
     [remove],
   );
@@ -90,8 +101,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       >
         {items.map((t) => (
           <div key={t.id} className="toast">
-            <span className={`tick ${t.bad ? "bad" : ""}`}>
-              <Icon name={t.bad ? "alert" : "check"} size={14} />
+            <span className={`tick ${t.bad ? "bad" : (t.tone ?? "")}`}>
+              <Icon name={t.bad || t.tone === "warn" ? "alert" : t.tone === "info" ? "bell" : "check"} size={14} />
             </span>
             <div className="t">
               {t.title}
@@ -103,7 +114,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
                 className="toast-action"
                 onClick={() => {
                   t.action!.onClick();
-                  remove(t.id);
+                  remove(t.id, true);
                 }}
               >
                 {t.action.label}
@@ -126,8 +137,14 @@ export function useToast() {
     () => ({
       ok: (title: string, detail?: string) => push({ title, detail }),
       err: (title: string, detail?: string) => push({ title, detail, bad: true }),
-      /** A message with an Undo button, shown for `ms` (default 6 seconds). */
-      undo: (title: string, onUndo: () => void, ms = 6000) => push({ title, action: { label: "Undo", onClick: onUndo }, ms }),
+      /** Neither success nor error: something to know (e.g. "approved, but not queued"). */
+      info: (title: string, detail?: string) => push({ title, detail, tone: "info", ms: 6500 }),
+      warn: (title: string, detail?: string) => push({ title, detail, tone: "warn", ms: 8000 }),
+      /**
+       * A message with an Undo button, shown for `ms` (default 6 seconds; longer while the pointer or focus is on it).
+       * `onGone` runs when it closes without Undo, so the change is made only once Undo can no longer be pressed.
+       */
+      undo: (title: string, onUndo: () => void, ms = 6000, onGone?: () => void) => push({ title, action: { label: "Undo", onClick: onUndo }, ms, onGone }),
     }),
     [push],
   );

@@ -1,3 +1,4 @@
+import { fmtPh } from "./bots.js";
 import { env } from "../config/env.js";
 import { one, q } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
@@ -96,7 +97,7 @@ export async function totals(from: string, to: string): Promise<Totals> {
 }
 
 const whenPh = (d: Date) =>
-  new Intl.DateTimeFormat("en-PH", { timeZone: "Asia/Manila", weekday: "short", hour: "numeric", minute: "2-digit" }).format(d);
+  fmtPh(d, "Asia/Manila", { weekday: "short", hour: "numeric", minute: "2-digit" });
 
 export async function gatherStats(weekStart: string): Promise<DigestStats> {
   const weekEnd = addDays(weekStart, 6);

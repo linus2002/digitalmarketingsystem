@@ -7,39 +7,6 @@ import { Alert, Avatar, Button, PageHead, TextField } from "../components/ui";
 /** The signed-in person's own account: who they are, and changing their password. */
 export function AccountPage() {
   const { user, logout } = useAuth();
-  const toast = useToast();
-  const [current, setCurrent] = useState("");
-  const [next, setNext] = useState("");
-  const [confirm, setConfirm] = useState("");
-  const [errs, setErrs] = useState<{ current?: string; next?: string; confirm?: string }>({});
-  const [error, setError] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  async function submit(e: FormEvent) {
-    e.preventDefault();
-    if (busy) return;
-    const fe: typeof errs = {};
-    if (!current) fe.current = "Enter your current password.";
-    if (next.length < 12) fe.next = "Use at least 12 characters.";
-    else if (!/[a-zA-Z]/.test(next) || !/\d/.test(next)) fe.next = "Use letters and at least one number.";
-    else if (next === current) fe.next = "Choose a password you haven't been using.";
-    if (!fe.next && confirm !== next) fe.confirm = "The two new passwords don't match.";
-    setErrs(fe);
-    if (fe.current || fe.next || fe.confirm) return;
-    setBusy(true);
-    setError(null);
-    try {
-      await api("/auth/change-password", { body: { current, next } });
-      setCurrent("");
-      setNext("");
-      setConfirm("");
-      toast.ok("Password changed", "You've been signed out on your other devices.");
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
 
   return (
     <>
@@ -74,9 +41,54 @@ export function AccountPage() {
           <h2 id="acct-pw" className="section" style={{ marginBottom: 14 }}>
             Change password
           </h2>
+          <PasswordForm />
+        </section>
+      </div>
+    </>
+  );
+}
+
+/** Changing your own password (also the first sign-in step when an administrator set it). */
+export function PasswordForm({ onDone, currentLabel = "Current password" }: { onDone?: () => void; currentLabel?: string }) {
+  const toast = useToast();
+  const [current, setCurrent] = useState("");
+  const [next, setNext] = useState("");
+  const [confirm, setConfirm] = useState("");
+  const [errs, setErrs] = useState<{ current?: string; next?: string; confirm?: string }>({});
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  async function submit(e: FormEvent) {
+    e.preventDefault();
+    if (busy) return;
+    const fe: typeof errs = {};
+    if (!current) fe.current = "Enter your current password.";
+    if (next.length < 12) fe.next = "Use at least 12 characters.";
+    else if (!/[a-zA-Z]/.test(next) || !/\d/.test(next)) fe.next = "Use letters and at least one number.";
+    else if (next === current) fe.next = "Choose a password you haven't been using.";
+    if (!fe.next && confirm !== next) fe.confirm = "The two new passwords don't match.";
+    setErrs(fe);
+    if (fe.current || fe.next || fe.confirm) return;
+    setBusy(true);
+    setError(null);
+    try {
+      await api("/auth/change-password", { body: { current, next } });
+      setCurrent("");
+      setNext("");
+      setConfirm("");
+      toast.ok("Password changed", "You've been signed out on your other devices.");
+      onDone?.();
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
           <form className="stackv" onSubmit={submit} noValidate>
             {error && <Alert tone="bad">{error}</Alert>}
-            <TextField label="Current password" type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={errs.current} />
+            <TextField label={currentLabel} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={errs.current} />
             <TextField
               label="New password"
               type="password"
@@ -94,8 +106,5 @@ export function AccountPage() {
               </Button>
             </div>
           </form>
-        </section>
-      </div>
-    </>
   );
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useNavigate } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago, fmtDate } from "../lib/format";
@@ -86,7 +86,13 @@ export function TrendsPage() {
   // Kept in a ref so the polling timer isn't rebuilt every time the page renders.
   const toastRef = useRef(toast);
   toastRef.current = toast;
-  const sourcesHint = can("settings.brand") ? "Edit the sources in Settings." : "Ask an administrator if you'd like other sources.";
+  const sourcesHint = can("settings.brand") ? (
+    <>
+      Edit the sources in <Link to="/settings?tab=sources">Settings → Trend sources</Link>.
+    </>
+  ) : (
+    "Ask an administrator if you'd like other sources."
+  );
 
   async function refresh() {
     setBusy(true);

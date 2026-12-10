@@ -60,7 +60,9 @@ const accountCeiling = rateLimit({
  * email address could otherwise lock its owner (an administrator, say) out on purpose. In this process's memory.
  */
 const lockouts = new Map<string, { fails: number; until: number }>();
-const lockKey = (userId: number, ip: string | undefined) => `${userId}|${ip ?? "-"}`;
+// By the email typed (not the account), so an address that has no account locks the same way and the lock gives
+// nothing away about which emails exist.
+const lockKey = (email: string, ip: string | undefined) => `${email}|${ip ?? "-"}`;
 const lockedHere = (key: string) => (lockouts.get(key)?.until ?? 0) > Date.now();
 function failedHere(key: string) {
   const now = Date.now();
@@ -68,7 +70,7 @@ function failedHere(key: string) {
   const fails = (cur && cur.until <= now && cur.until > 0 ? 0 : (cur?.fails ?? 0)) + 1;
   lockouts.set(key, fails >= MAX_FAILS ? { fails: 0, until: now + LOCK_MINUTES * 60_000 } : { fails, until: 0 });
   // Keep the map small: forget entries whose lock ended long ago.
-  if (lockouts.size > 5000) for (const [k, v] of lockouts) if (v.until && v.until < now - 3_600_000) lockouts.delete(k);
+  if (lockouts.size > 5000) for (const [k, v] of lockouts) if (v.until < now - 3_600_000) lockouts.delete(k);
 }
 
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password-0", 12);
@@ -77,18 +79,20 @@ const LOCK_MINUTES = 15;
 
 authRouter.post("/login", loginLimiter, accountLimiter, accountCeiling, async (req, res) => {
   const body = parse(z.object({ email: z.string().email(), password: z.string().min(1).max(200) }), req.body);
-  const user = await one("SELECT * FROM users WHERE email=$1", [body.email.toLowerCase()]);
+  const email = body.email.toLowerCase();
+  const user = await one("SELECT * FROM users WHERE email=$1", [email]);
   // One answer for unknown email, wrong password and turned-off account, so the form can't be used to find accounts.
   const generic = new HttpError(401, "That email and password don't match.");
+  const key = lockKey(email, req.ip);
+  const ok = await bcrypt.compare(body.password, user?.password_hash ?? DUMMY_HASH); // same timing either way
+  // While locked, every try gets the same answer, right password or wrong, so guessing can't go on meanwhile.
+  if (lockedHere(key)) throw new HttpError(429, "Too many wrong passwords from here. Try again in a few minutes.");
   if (!user) {
-    await bcrypt.compare(body.password, DUMMY_HASH); // same timing whether or not the email exists
+    failedHere(key);
     throw generic;
   }
-  const ok = await bcrypt.compare(body.password, user.password_hash);
-  const key = lockKey(user.id, req.ip);
-  const locked = lockedHere(key);
   if (!ok) {
-    if (user.is_active && !locked) failedHere(key);
+    failedHere(key);
     // Counted for the record (shown nowhere as a lock): the lock itself is per address, above.
     await q("UPDATE users SET failed_logins = failed_logins + 1 WHERE id=$1", [user.id]);
     await audit(req, "auth.login_failed", "user", user.id);
@@ -98,8 +102,6 @@ authRouter.post("/login", loginLimiter, accountLimiter, accountCeiling, async (r
     await audit(req, "auth.login_failed", "user", user.id, { reason: "inactive" });
     throw generic;
   }
-  // Only someone who knows the password learns the account is locked.
-  if (locked) throw new HttpError(429, "Too many wrong passwords from here. Try again in a few minutes.");
   lockouts.delete(key);
   // Remember this address as one they sign in from (only its keyed hash).
   if (req.ip)
@@ -108,7 +110,7 @@ authRouter.post("/login", loginLimiter, accountLimiter, accountCeiling, async (r
       [user.id, hmac(req.ip)],
     ).catch(() => undefined);
   await q("UPDATE users SET failed_logins=0, locked_until=NULL, last_login_at=now() WHERE id=$1", [user.id]);
-  const session = { id: user.id, email: user.email, name: user.name, role: user.role as Role };
+  const session = { id: user.id, email: user.email, name: user.name, role: user.role as Role, mustChangePassword: !!user.must_change_password };
   res.cookie(SESSION_COOKIE, signSession(session, Number(user.token_version ?? 0)), sessionCookieOptions());
   req.user = session;
   await audit(req, "auth.login", "user", user.id);
@@ -141,7 +143,8 @@ authRouter.post("/change-password", authenticate, async (req, res) => {
   const body = parse(z.object({ current: z.string(), next: passwordRule }), req.body);
   const user = await one("SELECT password_hash FROM users WHERE id=$1", [req.user!.id]);
   if (!user || !(await bcrypt.compare(body.current, user.password_hash))) throw new HttpError(400, "Your current password isn't right.");
-  await q("UPDATE users SET password_hash=$2, updated_at=now() WHERE id=$1", [req.user!.id, await bcrypt.hash(body.next, 12)]);
+  if (body.next === body.current) throw new HttpError(400, "Choose a password you haven't been using.");
+  await q("UPDATE users SET password_hash=$2, must_change_password=false, updated_at=now() WHERE id=$1", [req.user!.id, await bcrypt.hash(body.next, 12)]);
   // End every other session, then keep this one signed in with a fresh token.
   const tv = await bumpTokenVersion(req.user!.id);
   res.cookie(SESSION_COOKIE, signSession(req.user!, tv), sessionCookieOptions());

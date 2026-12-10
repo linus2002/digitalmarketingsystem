@@ -181,7 +181,8 @@ export async function publishOne(post: Row) {
     const label = PLATFORM_LABEL[t.platform];
     // Paused while this post was going out (a slow upload on the platform before): the rest wait. They're "waiting"
     // below, so the post goes back to scheduled, and the paused publisher leaves it alone until someone resumes.
-    if ((await getPause().catch(() => ({ paused: false }))).paused) {
+    // If the switch can't be read, it may be on: the rest wait rather than risk going out during a pause.
+    if ((await getPause().catch(() => ({ paused: true }))).paused) {
       log.warn("Publishing paused mid-post: the remaining platforms wait", { postId: post.id });
       break;
     }
@@ -429,15 +430,31 @@ export async function publishDuePosts() {
     );
     // Posts wait their turn in this batch: keep them all fresh so the stale sweep never takes one that is only queued.
     const ids = due.map((p) => p.id as number);
+    const putBack = (from: number) =>
+      q("UPDATE posts SET status='scheduled', updated_at=now() WHERE id = ANY($1::int[]) AND status='publishing'", [ids.slice(from)]).catch((err) =>
+        log.error("Couldn't put waiting posts back; they'll be checked after 30 minutes", { error: errMsg(err) }),
+      );
     for (const [i, post] of due.entries()) {
       // Paused (or the server is stopping) while earlier posts in this batch went out: the rest go back to scheduled.
-      if (stopRequested || (await getPause()).paused) {
-        await q("UPDATE posts SET status='scheduled', updated_at=now() WHERE id = ANY($1::int[]) AND status='publishing'", [ids.slice(i)]);
+      // If the pause switch can't be read, nothing more goes out this round (it may be on).
+      const paused = stopRequested || (await getPause().then((x) => x.paused).catch(() => true));
+      if (paused) {
+        await putBack(i);
         log.warn("Publishing paused: posts not started yet were put back", { count: ids.length - i });
         break;
       }
-      await q("UPDATE posts SET updated_at=now() WHERE id = ANY($1::int[]) AND status='publishing'", [ids.slice(i)]);
-      await publishOne(post);
+      let started = false;
+      try {
+        await q("UPDATE posts SET updated_at=now() WHERE id = ANY($1::int[]) AND status='publishing'", [ids.slice(i)]);
+        started = true;
+        await publishOne(post);
+      } catch (err) {
+        // One post's trouble (a database blip, say) doesn't hold up the rest of the batch. A post that never started
+        // goes back to scheduled; one that did stays for the 30-minute check, since a platform may have it.
+        log.error("Publishing a post failed; going on with the rest", { postId: post.id, error: errMsg(err) });
+        if (!started) await putBack(i).then(() => undefined);
+        if (!started) break;
+      }
     }
   } catch (err) {
     log.error("Publisher tick failed", { error: errMsg(err) });

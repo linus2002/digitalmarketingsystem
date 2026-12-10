@@ -29,7 +29,8 @@ usersRouter.post("/", requirePerm("users.manage"), async (req, res) => {
     req.body,
   );
   const user = await one(
-    "INSERT INTO users (email, name, role, password_hash) VALUES ($1,$2,$3,$4) RETURNING id, email, name, role, is_active, created_at",
+    // They choose their own password at their first sign-in (the administrator knows this one).
+    "INSERT INTO users (email, name, role, password_hash, must_change_password) VALUES ($1,$2,$3,$4,true) RETURNING id, email, name, role, is_active, created_at",
     [b.email.toLowerCase(), b.name, b.role, await bcrypt.hash(b.password, 12)],
   );
   await audit(req, "user.created", "user", user!.id, { role: b.role });
@@ -48,8 +49,11 @@ usersRouter.patch("/:id", requirePerm("users.manage"), async (req, res) => {
   await q(
     `UPDATE users SET name=COALESCE($2,name), role=COALESCE($3,role), is_active=COALESCE($4,is_active),
        password_hash=COALESCE($5,password_hash), failed_logins=CASE WHEN $5 IS NULL THEN failed_logins ELSE 0 END,
-       locked_until=CASE WHEN $5 IS NULL THEN locked_until END, updated_at=now() WHERE id=$1`,
-    [id, b.name ?? null, b.role ?? null, b.is_active ?? null, b.password ? await bcrypt.hash(b.password, 12) : null],
+       locked_until=CASE WHEN $5 IS NULL THEN locked_until END,
+       -- Someone else's password reset by an administrator: they choose their own at their next sign-in.
+       must_change_password=CASE WHEN $5 IS NOT NULL AND $6 THEN true ELSE must_change_password END,
+       updated_at=now() WHERE id=$1`,
+    [id, b.name ?? null, b.role ?? null, b.is_active ?? null, b.password ? await bcrypt.hash(b.password, 12) : null, id !== req.user!.id],
   );
   // A password reset or turning the account off signs the person out everywhere.
   if (b.password || b.is_active === false) {

@@ -2,7 +2,7 @@
 export type IconName =
   | "home" | "users" | "pin" | "doc" | "deal" | "cal" | "mail" | "search" | "plus" | "edit" | "trash" | "bell"
   | "clock" | "alert" | "info" | "check" | "filter" | "more" | "phone" | "spark" | "chart" | "inbox" | "settings"
-  | "logout" | "shield" | "trend" | "send" | "refresh" | "list" | "menu" | "download" | "eye" | "eye-off" | "x" | "chev-l" | "chev-r" | "msg" | "globe" | "flag" | "bot" | "note";
+  | "logout" | "shield" | "trend" | "send" | "refresh" | "list" | "menu" | "download" | "eye" | "eye-off" | "x" | "chev-l" | "chev-r" | "msg" | "globe" | "flag" | "bot" | "note" | "sun" | "upload" | "reply";
 
 export function Icon({ name, size, className }: { name: IconName; size?: number; className?: string }) {
   return (
@@ -49,6 +49,9 @@ export function IconSprite() {
         <symbol id="i-list" viewBox="0 0 24 24" {...S}><path d="M9 6h11M9 12h11M9 18h11M4.5 6h.01M4.5 12h.01M4.5 18h.01" /></symbol>
         <symbol id="i-menu" viewBox="0 0 24 24" {...S}><path d="M4 7h16M4 12h16M4 17h16" /></symbol>
         <symbol id="i-download" viewBox="0 0 24 24" {...S}><path d="M12 4v11M7 10l5 5 5-5M5 20h14" /></symbol>
+        <symbol id="i-upload" viewBox="0 0 24 24" {...S}><path d="M12 15V4M7 9l5-5 5 5M5 20h14" /></symbol>
+        <symbol id="i-sun" viewBox="0 0 24 24" {...S}><circle cx="12" cy="12" r="4" /><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4L6 18M18 6l1.4-1.4" /></symbol>
+        <symbol id="i-reply" viewBox="0 0 24 24" {...S}><path d="M9 7L4 12l5 5M4 12h11a5 5 0 0 1 5 5v1" /></symbol>
         <symbol id="i-eye" viewBox="0 0 24 24" {...S}><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z" /><circle cx="12" cy="12" r="3" /></symbol>
         <symbol id="i-eye-off" viewBox="0 0 24 24" {...S}><path d="M3 3l18 18" /><path d="M10.6 5.6A10.5 10.5 0 0 1 12 5.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.9 3.7M6.6 6.6C4 8.3 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.3-1.1" /><path d="M9.9 9.9a3 3 0 0 0 4.2 4.2" /></symbol>
         <symbol id="i-x"viewBox="0 0 24 24" {...S} strokeWidth={2}><path d="M6 6l12 12M18 6 6 18" /></symbol>

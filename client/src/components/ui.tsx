@@ -206,7 +206,8 @@ export function Tabs<T extends string>({
   filter,
   idBase,
 }: {
-  value: T;
+  /** null: none of the tabs is selected (the list shows something none of them stands for, e.g. a custom filter). */
+  value: T | null;
   onChange: (v: T) => void;
   tabs: { value: T; label: string; n?: number }[];
   /** Set when the "tabs" only filter one list (no separate panels): they're then a group of pressed/unpressed
@@ -219,7 +220,9 @@ export function Tabs<T extends string>({
   const listRef = useRef<HTMLDivElement>(null);
   const autoId = useId();
   const baseId = idBase ?? autoId;
-  const current = tabs.some((t) => t.value === value) ? value : tabs[0]?.value;
+  const current = value === null ? null : tabs.some((t) => t.value === value) ? value : tabs[0]?.value;
+  // With nothing selected, the first tab is still where Tab lands.
+  const focusable = current ?? tabs[0]?.value;
   if (filter)
     return (
       <div className="tabs" role="group" aria-label={filter}>
@@ -254,7 +257,7 @@ export function Tabs<T extends string>({
           type="button"
           aria-selected={current === t.value}
           aria-controls={idBase ? `${idBase}-panel` : undefined}
-          tabIndex={current === t.value ? 0 : -1}
+          tabIndex={focusable === t.value ? 0 : -1}
           onClick={() => onChange(t.value)}
         >
           {t.label}
@@ -405,7 +408,23 @@ export function Avatar({ name, white, size }: { name?: string | null; white?: bo
   return <span className={`av ${white ? "w" : ""} ${size ?? ""}`}>{initials(name)}</span>;
 }
 
-export function Empty({ title, children, action, art = "calendar" }: { title: string; children?: ReactNode; action?: ReactNode; art?: "calendar" | "lost" }) {
+/** An empty list or page. The art fits the place: "calendar" where things are planned, "lost" for a missing page,
+ *  and a neutral empty tray everywhere else. */
+export function Empty({ title, children, action, art = "tray" }: { title: string; children?: ReactNode; action?: ReactNode; art?: "calendar" | "lost" | "tray" }) {
+  if (art === "tray")
+    return (
+      <div className="empty">
+        <svg width="120" height="92" viewBox="0 0 120 92" aria-hidden="true">
+          <ellipse cx="60" cy="84" rx="44" ry="5" fill="#d9e6fd" />
+          <path d="M24 50l10-28h52l10 28v22a6 6 0 0 1-6 6H30a6 6 0 0 1-6-6z" fill="#fff" stroke="#1f5fd6" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M24 50h22l4 8h20l4-8h22" fill="none" stroke="#1f5fd6" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M48 34h24M52 42h16" stroke="#1f5fd6" strokeWidth="2" strokeLinecap="round" />
+        </svg>
+        <h3>{title}</h3>
+        {children && <p>{children}</p>}
+        {action}
+      </div>
+    );
   if (art === "lost")
     return (
       <div className="empty">

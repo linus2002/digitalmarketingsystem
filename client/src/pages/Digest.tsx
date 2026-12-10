@@ -99,10 +99,6 @@ export function DigestPage() {
         sub="Every Monday at 8:00 AM, last week's results with what worked, what didn't, and three things to do this week. The numbers come from the system; the AI writes the explanation."
         actions={
           <>
-            <Link className="btn btn-quiet" to="/reports">
-              <Icon name="chev-l" />
-              Reports
-            </Link>
             {list.data && list.data.digests.length > 0 && (
               <SelectField
                 label="Week"
@@ -168,7 +164,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
   const m = d.stats.measured !== false;
   const kpis: [string, number, number, boolean][] = [
     ["Posts published", t.published, p.published, true],
-    ["People reached", t.reach, p.reach, m],
+    ["Reach", t.reach, p.reach, m],
     ["Engagement", t.engagement, p.engagement, m],
     ["Inquiries", t.inquiries, p.inquiries, true],
   ];

@@ -101,7 +101,11 @@ function useNotifications() {
           .filter((n) => n.id > (lastMax.current ?? 0) && !n.read_at)
           .slice(0, 3)
           .reverse()
-          .forEach((n) => toast.ok(n.bot ? `${BOTS[n.bot].name}` : n.title, n.bot ? n.body ?? undefined : n.body ?? undefined));
+          .forEach((n) => {
+            // The toast's tone follows the notification's level: a failed post isn't a green tick.
+            const show = n.level === "bad" ? toast.err : n.level === "warn" ? toast.warn : n.level === "good" ? toast.ok : toast.info;
+            show(n.bot ? `${BOTS[n.bot].name}` : n.title, n.body ?? undefined);
+          });
       }
       lastMax.current = Math.max(lastMax.current ?? 0, max);
     } catch {
@@ -303,30 +307,32 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
     if (!gone) return;
     const putBack = () => store.setNotes((xs) => (xs.some((n) => n.id === id) ? xs : [...xs, gone].sort((p, q) => p.id - q.id)));
     store.setNotes((xs) => xs.filter((n) => n.id !== id));
-    let undone = false;
-    toast.undo("Note deleted", () => {
-      undone = true;
-      putBack();
-    });
-    window.setTimeout(async () => {
-      if (undone) return;
+    // Deleted on the server only once the toast closes without Undo (its timer pauses while it's being pointed at).
+    toast.undo("Note deleted", putBack, 6000, async () => {
       try {
         await api(`/notes/${id}`, { method: "DELETE" });
       } catch (e) {
         putBack();
         toast.err("Couldn't delete the note", (e as Error).message);
       }
-    }, 6000);
+    });
   }
-  async function clearDone() {
+  /** Like a single note, finished ones are hidden at once and deleted only when Undo can't be pressed any more. */
+  function clearDone() {
     const before = store.notes;
+    const done = before.filter((n) => n.done);
+    if (!done.length) return;
     store.setNotes((xs) => xs.filter((n) => !n.done));
-    try {
-      await api("/notes", { method: "DELETE" });
-    } catch (e) {
-      store.setNotes(before);
-      toast.err("Couldn't clear finished notes", (e as Error).message);
-    }
+    const putBack = () => store.setNotes((xs) => [...xs, ...done.filter((d) => !xs.some((x) => x.id === d.id))].sort((p, q) => p.id - q.id));
+    toast.undo(`${done.length} finished note${done.length === 1 ? "" : "s"} cleared`, putBack, 6000, async () => {
+      try {
+        // Only these notes: one ticked meanwhile isn't swept away with them.
+        for (const n of done) await api(`/notes/${n.id}`, { method: "DELETE" });
+      } catch (e) {
+        putBack();
+        toast.err("Couldn't clear finished notes", (e as Error).message);
+      }
+    });
   }
 
   return (

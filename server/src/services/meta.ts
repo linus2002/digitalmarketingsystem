@@ -173,7 +173,8 @@ export async function publishToPage(post: {
       const form = new FormData();
       form.append("source", new Blob([new Uint8Array(f.data)], { type: f.mime }), f.name);
       form.append("published", "false");
-      const r = await graph<{ id: string }>(`${page.pageId}/photos`, { method: "POST", token: page.token, form, timeoutMs: 120_000 });
+      // Unpublished: a timeout here can't have made anything public, so it's simply tried again later.
+      const r = await graph<{ id: string }>(`${page.pageId}/photos`, { method: "POST", token: page.token, form, timeoutMs: 120_000, notPublic: true });
       ids.push(r.id);
     }
     const r = await graph<{ id: string }>(`${page.pageId}/feed`, {
