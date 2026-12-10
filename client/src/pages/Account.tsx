@@ -49,7 +49,7 @@ export function AccountPage() {
 }
 
 /** Changing your own password (also the first sign-in step when an administrator set it). */
-export function PasswordForm({ onDone, currentLabel = "Current password" }: { onDone?: () => void; currentLabel?: string }) {
+export function PasswordForm({ onDone, currentLabel = "Current password", autoFocus }: { onDone?: () => void; currentLabel?: string; autoFocus?: boolean }) {
   const toast = useToast();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -88,7 +88,7 @@ export function PasswordForm({ onDone, currentLabel = "Current password" }: { on
   return (
           <form className="stackv" onSubmit={submit} noValidate>
             {error && <Alert tone="bad">{error}</Alert>}
-            <TextField label={currentLabel} type="password" autoComplete="current-password" value={current} onChange={(e) => setCurrent(e.target.value)} error={errs.current} />
+            <TextField label={currentLabel} type="password" autoComplete="current-password" autoFocus={autoFocus} value={current} onChange={(e) => setCurrent(e.target.value)} error={errs.current} />
             <TextField
               label="New password"
               type="password"

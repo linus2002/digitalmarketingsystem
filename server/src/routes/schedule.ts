@@ -1,5 +1,5 @@
 import { ownVideoCopy, removeFiles } from "../services/media.js";
-import { Router } from "express";
+import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { one, q, tx } from "../lib/db.js";
 import { badRequest, conflict, forbidden, intParam, notFound, parse, patchOf } from "../lib/http.js";
@@ -284,7 +284,9 @@ scheduleRouter.delete("/series/:id", requirePerm("campaigns.manage"), async (req
 // ---------------------------------------------------------------- checks and the queue
 
 /** What to know before scheduling a post at a time: no-post date, too many posts that day, a product repeated too soon. */
-scheduleRouter.get("/check", requirePerm("posts.view"), async (req, res) => {
+// GET (short questions) or POST (with the post's text: in a query string a long post, or one with bold letters or
+// emoji, can be too long for the server or a proxy, and the check would silently fail).
+const checkHandler = async (req: Request, res: Response) => {
   const f = parse(
     z.object({
       at: z.string().datetime({ offset: true }),
@@ -292,7 +294,7 @@ scheduleRouter.get("/check", requirePerm("posts.view"), async (req, res) => {
       platforms: z.string().max(200).optional(),
       text: z.string().max(12_000).optional(),
     }),
-    req.query,
+    req.method === "POST" ? (req.body ?? {}) : req.query,
   );
   let platforms = (f.platforms ?? "").split(",").filter((p) => (PLATFORM_IDS as readonly string[]).includes(p));
   let text = f.text ?? "";
@@ -303,7 +305,9 @@ scheduleRouter.get("/check", requirePerm("posts.view"), async (req, res) => {
     if (!text) text = postText(post);
   }
   res.json(await checkSchedule({ postId: f.postId ?? null, at: new Date(f.at), platforms, text }));
-});
+};
+scheduleRouter.get("/check", requirePerm("posts.view"), checkHandler);
+scheduleRouter.post("/check", requirePerm("posts.view"), checkHandler);
 
 /** The next open queue time (shown on the post page before queueing). */
 scheduleRouter.get("/queue/next", requirePerm("posts.view"), async (req, res) => {

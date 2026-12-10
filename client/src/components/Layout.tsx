@@ -49,20 +49,6 @@ function useNarrow() {
   return narrow;
 }
 
-function sessionGet(key: string) {
-  try {
-    return sessionStorage.getItem(key);
-  } catch {
-    return null;
-  }
-}
-function sessionSet(key: string, v: string) {
-  try {
-    sessionStorage.setItem(key, v);
-  } catch {
-    /* private mode etc.: the banner just comes back on reload */
-  }
-}
 
 type BadgeKind = "test" | "ai";
 
@@ -165,18 +151,33 @@ function ConnectionBanner() {
   );
 }
 
-/** Slim notices about how the system is set up: Test mode, AI not ready. Each can be hidden for this browser session. */
+/**
+ * Slim notices about how the system is set up: Test mode, AI not ready. Hiding one is remembered on this computer for
+ * as long as the setting stays the same (a change of test mode shows it again). On a phone, one line with "Details".
+ */
 function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmin: boolean }) {
-  const [hidden, setHidden] = useState<Record<string, boolean>>(() => ({
-    test: sessionGet("banner.test") === "1",
-    ai: sessionGet("banner.ai") === "1",
-  }));
+  const [, rerender] = useState(0);
+  const [details, setDetails] = useState(false);
+  const narrow = useNarrow();
   if (!status) return null;
-  const hide = (k: string) => {
-    sessionSet(`banner.${k}`, "1");
-    setHidden((h) => ({ ...h, [k]: true }));
-  };
   const test = status.publishTestMode || status.messengerTestMode;
+  const modeKey: Record<string, string> = { test: `${status.publishTestMode ? "p" : ""}${status.messengerTestMode ? "m" : ""}`, ai: status.ai.ready ? "ok" : "down" };
+  const isHidden = (k: string) => {
+    try {
+      return localStorage.getItem(`banner.${k}`) === modeKey[k];
+    } catch {
+      return false;
+    }
+  };
+  const hide = (k: string) => {
+    try {
+      localStorage.setItem(`banner.${k}`, modeKey[k]);
+    } catch {
+      /* private mode: hidden for now only */
+    }
+    rerender((n) => n + 1);
+  };
+  const hidden = { test: isHidden("test"), ai: isHidden("ai") };
   // One accurate message for every channel (the Comments page relies on it rather than adding its own).
   const testText =
     status.publishTestMode && status.messengerTestMode
@@ -186,7 +187,7 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
         : "Posts are published for real. Messenger and Instagram replies, comment replies and hiding comments are recorded but not sent.";
   const notices: { key: string; tone: "info" | "warn"; badge: BadgeKind; title: string; text: string; link?: { to: string; label: string } }[] = [];
   if (test && !hidden.test)
-    notices.push({ key: "test", tone: "info", badge: "test", title: status.publishTestMode && status.messengerTestMode ? "Test mode is on" : status.publishTestMode ? "Posting is in test mode" : "Messenger is in test mode", text: `${testText} Set by the server administrator in the server's .env file.`, link: isAdmin ? { to: "/settings?tab=facebook", label: "See the status" } : undefined });
+    notices.push({ key: "test", tone: "info", badge: "test", title: status.publishTestMode && status.messengerTestMode ? "Test mode is on" : status.publishTestMode ? "Posting is in test mode" : "Messenger is in test mode", text: `${testText} ${isAdmin ? "Set in the server's .env file (PUBLISH_DRY_RUN, MESSENGER_DRY_RUN)." : "Your administrator turned this on."}`, link: isAdmin ? { to: "/settings?tab=facebook", label: "See the status" } : undefined });
   if (!status.ai.ready && !hidden.ai)
     notices.push({
       key: "ai",
@@ -203,15 +204,21 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
           <BannerBadge kind={n.badge} />
           <span className="grow sys-body">
             <strong className="sys-title">{n.title}</strong>
-            <span className="sys-text">
-              {n.text}
-              {n.link && (
-                <>
-                  {" "}
-                  <Link to={n.link.to}>{n.link.label}</Link>
-                </>
-              )}
-            </span>
+            {narrow && !details ? (
+              <button type="button" className="linklike sys-more" onClick={() => setDetails(true)}>
+                Details
+              </button>
+            ) : (
+              <span className="sys-text">
+                {n.text}
+                {n.link && (
+                  <>
+                    {" "}
+                    <Link to={n.link.to}>{n.link.label}</Link>
+                  </>
+                )}
+              </span>
+            )}
           </span>
           <button type="button" className="sys-x" aria-label="Hide this notice" onClick={() => hide(n.key)}>
             <Icon name="x" size={14} />
@@ -306,12 +313,19 @@ export function Layout() {
 
   // Drawer (phones and small tablets): hidden from keyboard and screen readers while closed
   const drawerHidden = narrow && !open;
+  const colRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = sideRef.current;
     if (!el) return;
     if (drawerHidden) el.setAttribute("inert", "");
     else el.removeAttribute("inert");
-  }, [drawerHidden]);
+    // While the phone menu is open, the page behind it can't be reached (Tab stays in the menu, like a dialog).
+    const col = colRef.current;
+    if (col) {
+      if (narrow && open) col.setAttribute("inert", "");
+      else col.removeAttribute("inert");
+    }
+  }, [drawerHidden, narrow, open]);
 
   useEffect(() => {
     if (!open || !narrow) return;
@@ -367,15 +381,16 @@ export function Layout() {
     {
       title: "Conversations",
       items: [
-        { to: "/leads", label: "Inquiries", icon: "inbox", perm: "leads.view", count: counts.leads, countTo: can("leads.review") ? "/leads?filter=review" : "/leads?filter=mine", countLabel: "waiting on you" },
-        { to: "/comments", label: "Comments", icon: "msg", perm: "leads.view", count: counts.comments, countTo: "/comments", countLabel: "questions in comments" },
+        { to: "/leads", label: "Inquiries", icon: "inbox", perm: "leads.view", count: counts.leads, countTo: can("leads.review") ? "/leads?filter=review" : "/leads?filter=waiting", countLabel: "waiting on you" },
+        { to: "/comments", label: "Comments", icon: "msg", perm: "comments.view", count: counts.comments, countTo: "/comments", countLabel: "questions in comments" },
         { to: "/templates", label: "Reply templates", icon: "reply", perm: "templates.view" },
       ],
     },
     {
-      title: "Admin",
+      // "Admin" only for administrators; others see just Settings here, under a plain heading.
+      title: can("users.manage") ? "Admin" : "Settings",
       items: [
-        { to: "/settings", label: "Settings", icon: "settings", anyOf: ["settings.manage", "settings.brand"] },
+        { to: "/settings", label: "Settings", icon: "settings", anyOf: ["settings.manage", "settings.brand", "posts.compliance_signoff"] },
         { to: "/users", label: "Users", icon: "users", perm: "users.manage" },
         { to: "/logs/audit", label: "Audit log", icon: "shield", perm: "audit.view" },
       ],
@@ -390,7 +405,15 @@ export function Layout() {
       </a>
       {/* Pointer-only dismiss: keyboard users close with Escape or the Close button */}
       {open && <div className="scrim" aria-hidden="true" onClick={() => closeDrawer(true)} />}
-      <aside className="side" id="side-nav" ref={sideRef} aria-hidden={drawerHidden || undefined} aria-label="Menu" onScroll={hideTip}>
+      <aside
+        className="side"
+        id="side-nav"
+        ref={sideRef}
+        aria-hidden={drawerHidden || undefined}
+        aria-label="Menu"
+        {...(narrow && open ? { role: "dialog", "aria-modal": true } : {})}
+        onScroll={hideTip}
+      >
         <div className="brand">
           <img className="mark mark-logo" src={logoMark} alt="" />
           <div className="grow">
@@ -482,7 +505,7 @@ export function Layout() {
           {tip.label}
         </div>
       )}
-      <div className="app-col">
+      <div className="app-col" ref={colRef}>
         <TopBar
           org={status?.businessName ?? BRAND.org}
           start={

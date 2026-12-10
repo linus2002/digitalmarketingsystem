@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
+import { useAuth } from "../lib/auth";
 import { ago, fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { PlatformIcon } from "../components/Platforms";
@@ -47,6 +48,9 @@ const PRIVATE_REPLY_MS = 7 * 86_400_000;
 
 export function CommentsPage() {
   const toast = useToast();
+  const { can } = useAuth();
+  /** Marketing managers read comments only; answering is for the inquiry and pharmaceutical teams. */
+  const canAnswer = can("leads.view");
   const [params, setParams] = useSearchParams();
   const raw = params.get("show") as Show | null;
   const show: Show = raw && SHOWS.includes(raw) ? raw : "inquiries";
@@ -83,14 +87,18 @@ export function CommentsPage() {
         title="Comments"
         sub="Comments on your Facebook Page, Instagram and YouTube posts. Questions are listed first so nobody asking about a medicine gets missed."
         actions={
-          <>
-            <CommentRulesButton />
-            <Button icon="refresh" loading={checking} onClick={check}>
-              Check for new comments
-            </Button>
-          </>
+          // Read-only for marketing managers: the inbox's tools are for the people who answer.
+          canAnswer && (
+            <>
+              <CommentRulesButton />
+              <Button icon="refresh" loading={checking} onClick={check}>
+                Check for new comments
+              </Button>
+            </>
+          )
         }
       />
+      {!canAnswer && <p className="note mt0" style={{ marginBottom: 12 }}>You can read the comments here; the inquiry team and the pharmaceutical team answer them.</p>}
       <div className="row" style={{ justifyContent: "space-between", marginBottom: 16 }}>
         <Tabs
           filter="Show"
@@ -159,17 +167,20 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
   const [reply, setReply] = useState("");
   const [confirmHide, setConfirmHide] = useState(false);
   const [confirmPrivate, setConfirmPrivate] = useState(false);
+  // The exact text, shown in the confirmation before it's sent.
+  const privateText = useLoad(() => (confirmPrivate ? api<{ text: string }>("/comments/private-reply-text") : Promise.resolve(null)), [confirmPrivate]);
   const name = PLATFORM_NAME[c.platform];
   const open = c.status === "open";
   const privateOk = c.platform !== "youtube" && !c.private_reply_at && Date.now() - new Date(c.commented_at).getTime() < PRIVATE_REPLY_MS;
   const publicBlocked = c.needs_review && !canReview;
   const note = testMode ? " (test mode: not sent)" : "";
 
-  const act = async (key: string, path: string, body: unknown, done: string) => {
+  /** done null: the caller shows its own message (e.g. an Undo toast), so there aren't two. */
+  const act = async (key: string, path: string, body: unknown, done: string | null) => {
     setBusy(key);
     try {
       await api(`/comments/${c.id}/${path}`, { method: "POST", body });
-      toast.ok(done + note);
+      if (done !== null) toast.ok(done + note);
       reload();
       return true;
     } catch (e) {
@@ -278,8 +289,8 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                 </Button>
                 <Button size="sm" variant="quiet" icon="check" loading={busy === "done"} disabled={!!busy && busy !== "done"} onClick={async () => {
                     // Like other quick actions, Mark done can be undone straight away (the comment opens again).
-                    if (await act("done", "status", { status: "dismissed" }, "Marked as done"))
-                      toast.undo("Comment marked as done", () =>
+                    if (await act("done", "status", { status: "dismissed" }, null))
+                      toast.undo(`Comment marked as done${note}`, () =>
                         void api(`/comments/${c.id}/status`, { method: "POST", body: { status: "open" } })
                           .then(reload)
                           .catch((e) => toast.err("Couldn't open it again", (e as Error).message)),
@@ -298,11 +309,17 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                         : c.private_reply_at
                           ? "A private message was already sent."
                           : "Private messages close 7 days after the comment."),
-                    publicBlocked && "The pharmaceutical team answers this one in public.",
+                    publicBlocked && "The pharmaceutical team answers this one in public: it's in their tab.",
                   ]
                     .filter(Boolean)
                     .join(" ")}
                 </p>
+              )}
+              {/* Neither reply is open to you: the way forward is to make sure the pharmaceutical team sees it. */}
+              {publicBlocked && !privateOk && (
+                <Button size="sm" variant="soft" icon="shield" loading={busy === "ask"} disabled={!!busy} onClick={() => void act("ask", "ask-pharma", {}, "The pharmaceutical team was asked to answer it")}>
+                  Ask the pharmaceutical team
+                </Button>
               )}
               </>
             ) : (
@@ -334,9 +351,11 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                   </>
                 }
               >
+                <p className="mt0">This message goes to their {name} inbox:</p>
+                <blockquote className="cm-quote">{privateText.data?.text ?? (privateText.error ? "(The message couldn't be loaded. It's the approved \"Comments: private reply\" text.)" : "Loading…")}</blockquote>
                 <p>
-                  This sends the approved "Comments: private reply" message to their {name} inbox. Meta allows only one per comment. If they answer it, the inquiry assistant
-                  takes over and the conversation appears under Inquiries.
+                  Meta allows only one per comment. If they answer it, the inquiry assistant takes over and the conversation appears under Inquiries. The wording is set
+                  under Reply templates.
                 </p>
               </Modal>
             )}

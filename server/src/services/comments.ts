@@ -1,5 +1,5 @@
 import { env } from "../config/env.js";
-import { encrypt } from "../lib/crypto.js";
+import { encrypt, safeDecrypt } from "../lib/crypto.js";
 import { one, pool, q, type Row } from "../lib/db.js";
 import { HttpError, notFound } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
@@ -57,6 +57,13 @@ export async function ingestComment(c: IncomingComment, opts: { notifyIfInquiry:
   const cls = classifyInquiry(text);
   const inquiry = looksLikeInquiry(text);
   const at = c.at && !Number.isNaN(c.at.getTime()) ? c.at : new Date();
+  // Already saved with the same text (and its post link): nothing to write. Compared as text, since each encryption
+  // of the same words comes out different.
+  const have = await one<{ body_enc: string | null; post_url: string | null }>("SELECT body_enc, post_url FROM social_comments WHERE platform=$1 AND external_id=$2", [
+    c.platform,
+    c.externalId,
+  ]);
+  if (have && have.post_url && safeDecrypt(have.body_enc) === text.slice(0, 5000)) return false;
   const row = await one<{ id: number; inserted: boolean }>(
     `INSERT INTO social_comments (platform, external_id, post_external_id, post_url, parent_external_id, author_id, author_name_enc, body_enc,
        is_inquiry, needs_review, review_reasons, commented_at)
@@ -92,9 +99,10 @@ export async function ingestComment(c: IncomingComment, opts: { notifyIfInquiry:
     // No personal details in the notification: just where to look.
     await notify(who, {
       kind: "comment.inquiry",
-      title: `A comment on ${c.platform === "instagram" ? "Instagram" : "Facebook"} looks like a question`,
+      title: `A comment on ${c.platform === "instagram" ? "Instagram" : c.platform === "youtube" ? "YouTube" : "Facebook"} looks like a question`,
       body: cls.needsReview ? "It mentions prescriptions, medical, regulatory or availability topics: the pharmaceutical team should answer." : "Answer it from the Comments inbox.",
-      link: "/comments",
+      // Straight to the tab it's in.
+      link: cls.needsReview ? "/comments?show=review" : "/comments",
       level: cls.needsReview ? "warn" : "info",
     });
   }

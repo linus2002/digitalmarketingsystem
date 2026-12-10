@@ -337,10 +337,11 @@ export function CalendarPage() {
           setDragging(true);
         }
       : undefined;
-  const warnAfterMove = (title: string, day: string, check?: ScheduleCheck, undo?: () => void) => {
-    // A planned (not yet scheduled) post may sit on a no-post date; say so, since it can't be scheduled there.
+  const warnAfterMove = (title: string, day: string, check?: ScheduleCheck, undo?: () => void, allowed = false) => {
+    // A planned (not yet scheduled) post may sit on a no-post date; say so, since it can't be scheduled there. (Not when
+    // it was just allowed there with "Move it anyway".)
     const notes = [
-      ...(check?.blackout ? [`${fmtUTC(day, { day: "numeric", month: "short" })} is a no-post date (${check.blackout.title}): it can't be scheduled there unless someone allows it.`] : []),
+      ...(check?.blackout && !allowed ? [`${fmtUTC(day, { day: "numeric", month: "short" })} is a no-post date (${check.blackout.title}): it can't be scheduled there unless someone allows it.`] : []),
       ...(check?.warnings ?? []),
     ];
     if (notes.length) toast.err(`Moved "${title}", but check this`, notes.join(" "));
@@ -349,7 +350,7 @@ export function CalendarPage() {
     else if (!notes.length) toast.ok(`Moved "${title}"`);
   };
   async function movePost(id: number, day: string, override = false, isUndo = false) {
-    if (moving) return;
+    if (moving) return void toast.info("One move at a time", "Wait for the last move to finish, then try again.");
     const p = data?.posts.find((x) => x.id === id);
     const was = p?.scheduled_at ?? null;
     setMoving(true);
@@ -358,14 +359,15 @@ export function CalendarPage() {
       const undo =
         !isUndo && was
           ? () =>
-              void api(`/posts/${id}/move`, { body: { day: phDayOf(was), time: new Date(new Date(was).getTime() + PH_MS).toISOString().slice(11, 16), override } })
+              // Back to where it was: allowed there before, so allowed again (for someone who may allow it).
+              void api(`/posts/${id}/move`, { body: { day: phDayOf(was), time: new Date(new Date(was).getTime() + PH_MS).toISOString().slice(11, 16), override: can("posts.approve") } })
                 .then(() => {
                   toast.ok("Moved back");
                   reloadAll();
                 })
                 .catch((e) => toast.err("Couldn't move it back", (e as Error).message))
           : undefined;
-      warnAfterMove(p?.title ?? "the post", day, r.check, undo);
+      warnAfterMove(p?.title ?? "the post", day, r.check, undo, override);
       setBlocked(null);
       reloadAll();
     } catch (e) {
@@ -612,6 +614,7 @@ export function CalendarPage() {
           )}
         </div>
         <ul className="pcal-key" aria-label="Colour key">
+          <li className="key-lab">Key:</li>
           {["in_review", "scheduled", "published", "failed"].map((s) => (
             <li key={s} className={`k-${s}`}>
               <i aria-hidden="true" />
@@ -796,7 +799,22 @@ export function CalendarPage() {
                 <li key={itemKey(it)}>
                   {row(it)}
                   {/* Moving without dragging: keyboard and touch can pick another day here. */}
-                  {it.kind === "post" && canDrag(it) && <MoveToDay today={today} from={openDay} busy={moving} onMove={(d) => void movePost(it.post.id, d)} />}
+                  {it.kind === "post" && canDrag(it) && (
+                    <MoveToDay
+                      today={today}
+                      from={phDayOf(it.at)}
+                      label={`Move "${it.post.title}"${it.platform ? ` (${PLATFORM[it.platform].label})` : ""} to another day`}
+                      busy={moving}
+                      // Like dragging: the whole post moves by as many days as this row's own day does.
+                      onMove={(d) => {
+                        const postDay = it.post.scheduled_at ? phDayOf(it.post.scheduled_at) : null;
+                        const delta = Math.round((Date.parse(`${d}T00:00:00Z`) - Date.parse(`${phDayOf(it.at)}T00:00:00Z`)) / 86_400_000);
+                        const target = postDay ? addDays(postDay, delta) : d;
+                        if (target < today) return toast.err("Couldn't move it", "That would put the post's own time in the past.");
+                        void movePost(it.post.id, target);
+                      }}
+                    />
+                  )}
                 </li>
               ))}
             </ul>
@@ -847,11 +865,11 @@ export function CalendarPage() {
 }
 
 /** "Move to" for a post in the day dialog: a date and a button (the keyboard and touch way to move a post). */
-function MoveToDay({ today, from, busy, onMove }: { today: string; from: string; busy: boolean; onMove: (day: string) => void }) {
+function MoveToDay({ today, from, label, busy, onMove }: { today: string; from: string; label: string; busy: boolean; onMove: (day: string) => void }) {
   const [day, setDay] = useState("");
   return (
     <span className="move-to">
-      <input className="input" type="date" min={today} value={day} aria-label="Move to another day" onChange={(e) => setDay(e.target.value)} />
+      <input className="input" type="date" min={today} value={day} aria-label={label} onChange={(e) => setDay(e.target.value)} />
       <Button size="sm" variant="soft" disabled={!day || day === from || day < today || busy} onClick={() => onMove(day)}>
         Move
       </Button>

@@ -4,8 +4,12 @@ import { env } from "../config/env.js";
 import { audit } from "../lib/audit.js";
 import { safeDecrypt } from "../lib/crypto.js";
 import { one, q } from "../lib/db.js";
-import { forbidden, intParam, parse } from "../lib/http.js";
+import { badRequest, forbidden, intParam, parse } from "../lib/http.js";
+import { getBrand } from "../lib/settings.js";
+import { checkCompliance } from "../services/guardrails.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
+import { notify, usersWithPerm } from "../services/notifications.js";
+import { systemText } from "../services/leads.js";
 import { getComment, hideComment, privateReply, publicReply, setCommentStatus, syncComments } from "../services/comments.js";
 import { createRule, deleteRule, listRules, matchesRule, RULE_PLATFORMS, updateRule } from "../services/commentRules.js";
 
@@ -20,7 +24,7 @@ const listSchema = z.object({
   platform: z.enum(["facebook", "instagram", "youtube", "all"]).default("all"),
 });
 
-commentsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
+commentsRouter.get("/", requirePerm("comments.view"), async (req, res) => {
   const f = parse(listSchema, req.query);
   const where: string[] = [];
   if (f.show === "inquiries") where.push("c.status='open' AND c.is_inquiry");
@@ -68,7 +72,7 @@ const ruleSchema = z.object({
   enabled: z.boolean().default(true),
 });
 
-commentsRouter.get("/rules", requirePerm("leads.view"), async (req, res) => {
+commentsRouter.get("/rules", requirePerm("comments.view"), async (req, res) => {
   res.json({ rules: await listRules(), canManage: userCan(req, "templates.approve") });
 });
 
@@ -114,6 +118,29 @@ async function assertCanAnswerPublicly(req: Parameters<typeof userCan>[0], id: n
     throw forbidden("This comment mentions prescriptions, medical, regulatory or availability topics, so the pharmaceutical team answers it. You can still reply privately.");
 }
 
+/** The exact private message that would be sent (shown before sending). */
+commentsRouter.get("/private-reply-text", requirePerm("leads.reply"), async (_req, res) => {
+  res.json({ text: (await systemText("comment.private_reply", null)).text });
+});
+
+/** A flagged question nobody else can answer: the pharmaceutical team is reminded (it's already in their tab). */
+commentsRouter.post("/:id/ask-pharma", requirePerm("leads.reply"), async (req, res) => {
+  const id = intParam(req.params.id);
+  const c = await getComment(id);
+  if (c.status !== "open") throw badRequest("This comment is already handled.");
+  const team = await usersWithPerm("leads.review", [req.user!.id]);
+  // No personal details in the notification: just where to look.
+  await notify(team, {
+    kind: "comment.inquiry",
+    level: "warn",
+    title: `${req.user!.name} asks you to answer a ${c.platform === "instagram" ? "Instagram" : c.platform === "youtube" ? "YouTube" : "Facebook"} comment`,
+    body: "It's a question for the pharmaceutical team, and only you can answer it in public.",
+    link: "/comments?show=review",
+  });
+  await audit(req, "comment.ask_pharma", "comment", id);
+  res.json({ ok: true, told: team.length });
+});
+
 commentsRouter.post("/:id/private-reply", requirePerm("leads.reply"), async (req, res) => {
   const id = intParam(req.params.id);
   const r = await privateReply(id, req.user!.id);
@@ -125,6 +152,10 @@ commentsRouter.post("/:id/reply", requirePerm("leads.reply"), async (req, res) =
   const id = intParam(req.params.id);
   const { text } = parse(z.object({ text: z.string().trim().min(1, "Write a reply first.").max(2000) }), req.body);
   await assertCanAnswerPublicly(req, id);
+  // A public reply goes out as the Page: the same compliance rules as posts (and auto-replies) apply.
+  const blocking = checkCompliance(text, await getBrand(), { brandDisclaimer: false }).filter((i) => i.level === "block");
+  if (blocking.length)
+    throw badRequest(`This reply can't go out in public: ${blocking.map((i) => i.text).join(" ")} Reword it, or reply privately so the assistant can take the question.`);
   const r = await publicReply(id, text, req.user!.id);
   await audit(req, "comment.public_reply", "comment", id, { dryRun: r.dryRun });
   res.json(r);

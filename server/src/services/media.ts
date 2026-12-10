@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import fs from "node:fs/promises";
 import path from "node:path";
 import sharp from "sharp";
-import { one, q, type Db, type Row } from "../lib/db.js";
+import { one, q, tx, type Db, type Row } from "../lib/db.js";
 import { HttpError, notFound } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 
@@ -209,19 +209,32 @@ export async function videoCover(videoId: number): Promise<VideoCover> {
  * would be published is no longer what was approved. Returns how many posts went back.
  */
 export async function reopenPostsUsing(mediaId: number, userId: number, what: string): Promise<number> {
-  const locked = await one(
-    "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
-    [mediaId],
-  );
-  if (locked) throw new HttpError(409, `This video is already posted (or being posted), so its ${what} can't change.`);
-  const back = await q<{ id: number }>(
-    `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=$2, updated_at=now()
-     WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id`,
-    [mediaId, userId],
-  );
-  for (const p of back)
-    await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'comment',$3)", [p.id, userId, `The video's ${what} changed after review: needs approval again.`]);
-  return back.length;
+  // One transaction holding the posts' rows: the publisher can't claim one between the check and the change.
+  return tx(async (c) => {
+    await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [mediaId], c);
+    const locked = await one(
+      "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
+      [mediaId],
+      c,
+    );
+    if (locked) throw new HttpError(409, `This video is already posted (or being posted), so its ${what} can't change.`);
+    // Whoever changes what the video says is one of its editors (so they don't approve it too), and a sign-off of the
+    // old wording no longer counts.
+    await q(
+      "UPDATE posts SET last_edited_by=$2, compliance_signoff=NULL, updated_at=now() WHERE media_id=$1 AND status IN ('draft','changes_requested')",
+      [mediaId, userId],
+      c,
+    );
+    const back = await q<{ id: number }>(
+      `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=$2, compliance_signoff=NULL, updated_at=now()
+       WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id`,
+      [mediaId, userId],
+      c,
+    );
+    for (const p of back)
+      await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'comment',$3)", [p.id, userId, `The video's ${what} changed after review: needs approval again.`], c);
+    return back.length;
+  });
 }
 
 /**
@@ -270,18 +283,18 @@ export async function checkVideoCover(videoId: number, cover: VideoCover) {
 
 export async function setVideoCover(videoId: number, cover: VideoCover): Promise<VideoCover> {
   await checkVideoCover(videoId, cover);
-  const locked = await one(
-    "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
-    [videoId],
-  );
-  if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its cover can't change.");
   const timeMs = cover.coverId != null && cover.timeMs != null ? Math.max(0, Math.round(cover.timeMs)) : null;
-  await q("UPDATE media SET cover_media_id=$2, cover_time_ms=$3, cover_by_bot=$4 WHERE id=$1", [
-    videoId,
-    cover.coverId,
-    timeMs,
-    cover.coverId != null && cover.byBot,
-  ]);
+  // Checked and changed together, with the posts' rows held, so the publisher can't start one in between.
+  await tx(async (c) => {
+    await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [videoId], c);
+    const locked = await one(
+      "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
+      [videoId],
+      c,
+    );
+    if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its cover can't change.");
+    await q("UPDATE media SET cover_media_id=$2, cover_time_ms=$3, cover_by_bot=$4 WHERE id=$1", [videoId, cover.coverId, timeMs, cover.coverId != null && cover.byBot], c);
+  });
   return { coverId: cover.coverId, timeMs, byBot: cover.coverId != null && cover.byBot };
 }
 

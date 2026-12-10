@@ -195,7 +195,7 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
   const valid = f.title.trim() && /^\d{4}-\d{2}-\d{2}$/.test(f.start) && end >= f.start;
 
   return (
-    <Modal title={`Our dates and no-post dates, ${year}`} onClose={onClose} wide guardInput={false}>
+    <Modal title={`Dates, ${year}`} onClose={onClose} wide guardInput={false}>
       <div className="stackv" style={{ gap: 16 }}>
         <p className="muted mt0">
           Awareness days, Philippine holidays and paydays are built in. Add your own dates here (a launch, a sale), and <b>no-post dates</b>: nothing is published on
@@ -781,7 +781,7 @@ export function QueueModal({ onClose, onChanged }: { onClose: () => void; onChan
   return (
     <Modal
       wide
-      title="The queue"
+      title="Queue"
       onClose={onClose}
       actions={
         <Button variant="primary" onClick={onClose}>

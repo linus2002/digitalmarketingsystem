@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { env } from "../config/env.js";
-import { one } from "../lib/db.js";
+import { one, q } from "../lib/db.js";
 import { getBrand, getMetaPage } from "../lib/settings.js";
 import { aiStatus } from "../services/ai.js";
 import { getPause } from "../services/schedule.js";
@@ -49,13 +49,14 @@ statusRouter.get("/", async (req, res) => {
 statusRouter.get("/badges", async (req, res) => {
   const u = req.user!;
   let review = 0;
+  let reviewIds: number[] = [];
   let leads = 0;
 
   if (userCan(req, "posts.approve")) {
     // Authors and last editors don't approve their own posts (administrators included, unless nobody else could),
     // so those aren't "waiting on you".
-    const r = await one<{ n: number }>(`SELECT count(*)::int AS n FROM posts p WHERE p.status='in_review' AND ${notOwnWorkSql("$1::int", "posts.approve")}`, [u.id]);
-    review = r?.n ?? 0;
+    reviewIds = (await q<{ id: number }>(`SELECT p.id FROM posts p WHERE p.status='in_review' AND ${notOwnWorkSql("$1::int", "posts.approve")}`, [u.id])).map((r) => r.id);
+    review = reviewIds.length;
   }
 
   if (userCan(req, "leads.review")) {
@@ -84,13 +85,15 @@ statusRouter.get("/badges", async (req, res) => {
 
   // Comments that look like questions and nobody has answered yet (the Comments inbox's first tab).
   let comments = 0;
-  if (userCan(req, "leads.view")) {
+  // Only for the people who answer them (managers can read comments, but the badge means "waiting on you").
+  if (userCan(req, "leads.reply")) {
     const r = await one<{ n: number }>("SELECT count(*)::int AS n FROM social_comments WHERE status='open' AND is_inquiry");
     comments = r?.n ?? 0;
   }
 
   // The pharmaceutical team: posts whose wording waits on their sign-off.
-  const signoff = userCan(req, "posts.compliance_signoff") ? (await signoffQueue(u.id)).length : 0;
+  // Not counted twice: a post already counted as waiting for this person's approval isn't added again here.
+  const signoff = userCan(req, "posts.compliance_signoff") ? (await signoffQueue(u.id)).filter((id) => !reviewIds.includes(id)).length : 0;
 
   res.json({ review, leads, comments, signoff });
 });

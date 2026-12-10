@@ -4,6 +4,7 @@ import { useAuth } from "../lib/auth";
 import { Alert, Button, TextField, useDocTitle } from "../components/ui";
 import { BRAND } from "../components/Layout";
 import loginBg from "../../images/loginbg.png";
+import logoMark from "../../images/logo-mark.png";
 
 export function LoginPage() {
   const { login } = useAuth();
@@ -50,7 +51,8 @@ export function LoginPage() {
             <p>Trends, content, the calendar and your social accounts in one place, with the pharmaceutical team in the loop.</p>
           </div>
           <div className="brand" style={{ border: 0, padding: 0, marginBottom: 8 }}>
-            <span className="mark">{BRAND.short}</span>
+            {/* The same logo as in the app (not a "GM" initials mark). */}
+            <img className="mark mark-logo" src={logoMark} alt="" />
             <div>
               <b>{BRAND.name}</b>
               <span>Sign in to continue</span>

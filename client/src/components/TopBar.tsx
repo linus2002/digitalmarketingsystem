@@ -58,6 +58,18 @@ function usePopover(open: boolean, close: () => void, wrap: RefObject<HTMLElemen
 }
 
 /** Initials in a solid circle, like the account button in most web apps. */
+
+/**
+ * Notes waiting out their Undo time. If the tab closes or reloads meanwhile, they're deleted on the way out (the
+ * person did delete them), instead of quietly coming back next time.
+ */
+const pendingDeletes = new Set<number>();
+if (typeof window !== "undefined")
+  window.addEventListener("pagehide", () => {
+    for (const id of pendingDeletes) void fetch(`/api/notes/${id}`, { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => undefined);
+    pendingDeletes.clear();
+  });
+
 export function InitialsAvatar({ name, size = 32 }: { name?: string | null; size?: number }) {
   return (
     <span className="ini-av" style={{ width: size, height: size, fontSize: Math.round(size * 0.36) }} aria-hidden="true">
@@ -75,6 +87,10 @@ const KIND_ICON: Record<string, IconName> = {
   "post.published": "globe",
   "post.failed": "alert",
   "lead.assigned": "inbox",
+  "post.compliance": "shield",
+  "post.evergreen": "refresh",
+  "comment.inquiry": "msg",
+  "platform.expiring": "alert",
 };
 const LEVEL_MOOD: Record<Notification["level"], Mood> = { info: "neutral", good: "happy", warn: "alert", bad: "sad" };
 
@@ -104,7 +120,7 @@ function useNotifications() {
           .forEach((n) => {
             // The toast's tone follows the notification's level: a failed post isn't a green tick.
             const show = n.level === "bad" ? toast.err : n.level === "warn" ? toast.warn : n.level === "good" ? toast.ok : toast.info;
-            show(n.bot ? `${BOTS[n.bot].name}` : n.title, n.body ?? undefined);
+            show(n.bot ? `${BOTS[n.bot].name}: ${n.title}` : n.title, n.body ?? undefined);
           });
       }
       lastMax.current = Math.max(lastMax.current ?? 0, max);
@@ -172,6 +188,7 @@ function NotificationsMenu() {
         type="button"
         className="tb-btn"
         aria-label={n.unread ? `Notifications, ${n.unread} unread` : "Notifications"}
+        title="Notifications"
         aria-haspopup="dialog"
         aria-expanded={open}
         onClick={toggle}
@@ -210,7 +227,9 @@ function NotificationsMenu() {
                       </span>
                     )}
                     <span className="grow">
-                      <b>{item.bot ? BOTS[item.bot].name : item.title}</b>
+                      {/* What happened first; the bot that did it as a small label. */}
+                      <b>{item.title}</b>
+                      {item.bot && <span className="tb-bot">{BOTS[item.bot].name}</span>}
                       {item.body && <span className="tb-body">{item.body}</span>}
                       <span className="tb-time">{ago(item.created_at)}</span>
                     </span>
@@ -291,13 +310,14 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
     }
   }
   async function update(id: number, patch: Partial<Pick<Note, "done" | "text" | "due_at">>) {
-    const before = store.notes;
+    const was = store.notes.find((n) => n.id === id);
     store.setNotes((xs) => xs.map((n) => (n.id === id ? { ...n, ...patch } : n)));
     try {
       const r = await api<{ note: Note }>(`/notes/${id}`, { method: "PATCH", body: patch });
       store.setNotes((xs) => xs.map((n) => (n.id === id ? r.note : n)));
     } catch (e) {
-      store.setNotes(before);
+      // Only this note goes back (not the whole list: a note deleted meanwhile mustn't come back).
+      if (was) store.setNotes((xs) => xs.map((n) => (n.id === id ? was : n)));
       toast.err("Couldn't update the note", (e as Error).message);
     }
   }
@@ -307,15 +327,26 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
     if (!gone) return;
     const putBack = () => store.setNotes((xs) => (xs.some((n) => n.id === id) ? xs : [...xs, gone].sort((p, q) => p.id - q.id)));
     store.setNotes((xs) => xs.filter((n) => n.id !== id));
+    pendingDeletes.add(id);
     // Deleted on the server only once the toast closes without Undo (its timer pauses while it's being pointed at).
-    toast.undo("Note deleted", putBack, 6000, async () => {
-      try {
-        await api(`/notes/${id}`, { method: "DELETE" });
-      } catch (e) {
+    toast.undo(
+      "Note deleted",
+      () => {
+        pendingDeletes.delete(id);
         putBack();
-        toast.err("Couldn't delete the note", (e as Error).message);
-      }
-    });
+      },
+      6000,
+      async () => {
+        try {
+          await api(`/notes/${id}`, { method: "DELETE" });
+        } catch (e) {
+          putBack();
+          toast.err("Couldn't delete the note", (e as Error).message);
+        } finally {
+          pendingDeletes.delete(id);
+        }
+      },
+    );
   }
   /** Like a single note, finished ones are hidden at once and deleted only when Undo can't be pressed any more. */
   function clearDone() {
@@ -323,16 +354,32 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
     const done = before.filter((n) => n.done);
     if (!done.length) return;
     store.setNotes((xs) => xs.filter((n) => !n.done));
-    const putBack = () => store.setNotes((xs) => [...xs, ...done.filter((d) => !xs.some((x) => x.id === d.id))].sort((p, q) => p.id - q.id));
-    toast.undo(`${done.length} finished note${done.length === 1 ? "" : "s"} cleared`, putBack, 6000, async () => {
-      try {
-        // Only these notes: one ticked meanwhile isn't swept away with them.
-        for (const n of done) await api(`/notes/${n.id}`, { method: "DELETE" });
-      } catch (e) {
-        putBack();
-        toast.err("Couldn't clear finished notes", (e as Error).message);
-      }
-    });
+    const putBack = (which: Note[]) => store.setNotes((xs) => [...xs, ...which.filter((d) => !xs.some((x) => x.id === d.id))].sort((p, q) => p.id - q.id));
+    for (const n of done) pendingDeletes.add(n.id);
+    toast.undo(
+      `${done.length} finished note${done.length === 1 ? "" : "s"} cleared`,
+      () => {
+        for (const n of done) pendingDeletes.delete(n.id);
+        putBack(done);
+      },
+      6000,
+      async () => {
+        // Only these notes (one ticked meanwhile isn't swept away), and if one fails only the ones not yet deleted
+        // come back.
+        const left = [...done];
+        try {
+          while (left.length) {
+            await api(`/notes/${left[0].id}`, { method: "DELETE" });
+            pendingDeletes.delete(left[0].id);
+            left.shift();
+          }
+        } catch (e) {
+          for (const n of left) pendingDeletes.delete(n.id);
+          putBack(left);
+          toast.err("Couldn't clear all the finished notes", (e as Error).message);
+        }
+      },
+    );
   }
 
   return (
@@ -433,6 +480,7 @@ function NotesButton() {
         type="button"
         className="tb-btn"
         aria-label={openCount ? `My notes, ${openCount} to do` : "My notes"}
+        title="My notes"
         aria-haspopup="dialog"
         onClick={() => {
           setOpen(true);

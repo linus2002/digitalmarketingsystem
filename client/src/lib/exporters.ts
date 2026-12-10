@@ -107,7 +107,7 @@ export async function exportDocx(doc: ExportDoc) {
     ],
   });
   const file = new d.Document({
-    creator: "Marketing Hub",
+    creator: "Digital Marketing",
     title: doc.title,
     sections: [
       {

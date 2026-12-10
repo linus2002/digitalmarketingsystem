@@ -10,7 +10,7 @@ export const fmtCompact = (n: number | null | undefined) =>
  * time. Every date/time formatter below goes through this, so lists, posts and reports read the same way.
  */
 export function fmtPh(d: Date, opts: Intl.DateTimeFormatOptions, timeZone = "Asia/Manila") {
-  return new Intl.DateTimeFormat("en-GB", { timeZone, ...(opts.hour ? { hour12: true } : {}), ...opts })
+  return new Intl.DateTimeFormat("en-GB", { timeZone, ...(opts.hour ? { hourCycle: "h12" as const } : {}), ...opts })
     .format(d)
     .replace(/\s?\b(am|pm)\b/i, (m) => ` ${m.trim().toUpperCase()}`);
 }
@@ -22,7 +22,7 @@ export function fmtDate(v: string | null | undefined, withTime = false) {
   const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(v);
   const d = m ? new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))) : new Date(v);
   if (Number.isNaN(d.getTime())) return "—";
-  return fmtPh(d, withTime ? { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { day: "numeric", month: "short", year: "numeric" }, m ? "UTC" : "Asia/Manila");
+  return fmtPh(d, withTime ? { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" } : { day: "numeric", month: "short", year: "numeric" }, m ? "UTC" : "Asia/Manila");
 }
 
 /** A time of day in Philippine time. */

@@ -1,7 +1,7 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { Link } from "react-router-dom";
 import { Icon, type IconName } from "./Icons";
-import { initials, type Tone } from "../lib/format";
+import { fmtBiz, fmtDate, fromBizInput, initials, type Tone } from "../lib/format";
 import { OFFLINE_MESSAGE } from "../lib/api";
 
 // ---------------- Buttons ----------------
@@ -110,9 +110,19 @@ export function TextField({ label, optional, hint, error, className, ...rest }: 
       </FieldShell>
     );
   }
+  // Date boxes show the computer's own format (e.g. 12/10/2026): the chosen date is repeated under it in the app's
+  // style, so it reads like every other date on screen. (Date-and-time boxes are Philippine time across the app.)
+  const v = typeof rest.value === "string" ? rest.value : "";
+  const readout =
+    rest.type === "datetime-local" && v && fromBizInput(v) ? fmtBiz(fromBizInput(v)) : rest.type === "date" && /^\d{4}-\d{2}-\d{2}$/.test(v) ? fmtDate(v) : null;
   return (
     <FieldShell {...{ label, optional, hint, error, className, hintId }}>
       <input className="input" {...rest} {...aria} />
+      {readout && (
+        <span className="field-readout" aria-hidden="true">
+          {readout}
+        </span>
+      )}
     </FieldShell>
   );
 }
@@ -236,7 +246,8 @@ export function Tabs<T extends string>({
     );
   // Arrow keys move between tabs (and select them); Home/End jump to the ends. Only the selected tab is in the Tab order.
   function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
-    const i = tabs.findIndex((t) => t.value === current);
+    // With no tab selected, the arrows start from the first one (as Tab does).
+    const i = Math.max(0, tabs.findIndex((t) => t.value === current));
     let next = -1;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (i + 1) % tabs.length;
     else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (i - 1 + tabs.length) % tabs.length;
@@ -256,7 +267,7 @@ export function Tabs<T extends string>({
           role="tab"
           type="button"
           aria-selected={current === t.value}
-          aria-controls={idBase ? `${idBase}-panel` : undefined}
+          aria-controls={idBase && current !== null ? `${idBase}-panel` : undefined}
           tabIndex={focusable === t.value ? 0 : -1}
           onClick={() => onChange(t.value)}
         >
@@ -353,7 +364,8 @@ export function KpiCard({
       {note && <p className="note">{note}</p>}
     </>
   );
-  const cls = `card ${strong ? "" : "soft"} ${to ? "clickable" : ""}`;
+  // "strong" marks the main number by its colour, not with an outline (an outline read as "selected").
+  const cls = `card soft ${strong ? "kpi-strong" : ""} ${to ? "clickable" : ""}`;
   return to ? (
     <Link to={to} className={cls} style={{ textDecoration: "none", color: "inherit", display: "block" }}>
       {body}
@@ -516,7 +528,8 @@ export function LoadError({ error, retry }: { error: string; retry?: () => void 
 
 // ---------------- Layout ----------------
 /** Neutral name for browser tabs (public-safe: no company or department names). */
-export const APP_TITLE = "Marketing Hub";
+// The same name as in the app's sidebar and sign-in page.
+export const APP_TITLE = "Digital Marketing";
 
 /** Sets the browser tab title for a page that has no PageHead. */
 export function useDocTitle(title: string) {
@@ -547,14 +560,14 @@ export function PageHead({
   return (
     <>
       {crumbs && (
-        <div className="crumbs">
+        <nav className="crumbs" aria-label="Breadcrumb">
           {crumbs.map((c, i) => (
             <span key={i} className="row" style={{ gap: 8 }}>
-              {i > 0 && <span>›</span>}
-              {c.to ? <Link to={c.to}>{c.label}</Link> : <span>{c.label}</span>}
+              {i > 0 && <span aria-hidden="true">›</span>}
+              {c.to && i < crumbs.length - 1 ? <Link to={c.to}>{c.label}</Link> : <span aria-current={i === crumbs.length - 1 ? "page" : undefined}>{c.label}</span>}
             </span>
           ))}
-        </div>
+        </nav>
       )}
       <div className="page-head">
         <div>
@@ -631,7 +644,10 @@ export function Modal({
         return;
       }
       if (e.key !== "Tab") return;
-      const items = Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)).filter((x) => x.getClientRects().length > 0);
+      // The toasts' buttons (Undo, ×) are part of the Tab cycle too: an Undo for something done in this dialog must be
+      // reachable without a mouse.
+      const toasts = Array.from(document.querySelectorAll<HTMLElement>(".toast-stack button"));
+      const items = [...Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)), ...toasts].filter((x) => x.getClientRects().length > 0);
       if (!items.length) {
         e.preventDefault();
         el.focus();
@@ -640,7 +656,7 @@ export function Modal({
       const firstEl = items[0];
       const lastEl = items[items.length - 1];
       const active = document.activeElement as HTMLElement | null;
-      if (!active || !el.contains(active)) {
+      if (!active || !(el.contains(active) || toasts.includes(active))) {
         e.preventDefault();
         (e.shiftKey ? lastEl : firstEl).focus();
       } else if (e.shiftKey && (active === firstEl || active === el)) {
@@ -683,6 +699,23 @@ export function Modal({
         {actions && <div className="actions">{actions}</div>}
       </div>
     </div>
+  );
+}
+
+/**
+ * A record that's gone or no longer open to this person (deleted, reassigned): a heading, a plain reason and a way
+ * back, instead of a bare error box.
+ */
+export function Gone({ status, title, back, backLabel, gone, notAllowed }: { status: number; title: string; back: string; backLabel: string; gone: string; notAllowed: string }) {
+  return (
+    <>
+      <PageHead crumbs={[{ to: back, label: backLabel }, { label: title }]} title={title} />
+      <div className="board">
+        <Empty art="lost" title={status === 404 ? "It isn't here any more" : "You can't open this one"} action={<LinkButton to={back}>Back to {backLabel}</LinkButton>}>
+          {status === 404 ? gone : notAllowed}
+        </Empty>
+      </div>
+    </>
   );
 }
 

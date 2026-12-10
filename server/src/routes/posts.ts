@@ -16,7 +16,7 @@ import { getBrand } from "../lib/settings.js";
 import { complianceSig } from "../services/guardrails.js";
 import { complianceOf, signoffQueue } from "../services/signoff.js";
 import { linksForPost } from "../services/links.js";
-import { mayDecide, notOwnWorkSql } from "../services/fourEyes.js";
+import { mayApprove, maySignOff, notOwnWorkSql } from "../services/fourEyes.js";
 import { blackoutOn, checkSchedule, dayLabel, getScheduling, nextQueueSlot, phAt, phDayOf, phTimeOf, postText, refreshNextAttempt, shiftTargetTimes } from "../services/schedule.js";
 import { connectedPlatforms, defaultPlatformsFor, getDefaultPlatforms, PLATFORM_IDS, PLATFORM_LABEL, type PlatformId } from "../services/platforms/index.js";
 
@@ -62,7 +62,25 @@ const postBody = z.object({
   /** An uploaded image or video (POST /api/media). */
   media_id: z.number().int().positive().nullable().optional(),
   image_prompt: z.string().max(2000).nullable().optional(),
-  link_url: z.string().url().max(1000).nullable().optional(),
+  // The link people are sent to (through a tracked link): a public web address only, never javascript:, data: or
+  // an address inside the office network.
+  link_url: z
+    .string()
+    .url()
+    .max(1000)
+    .superRefine((v, ctx) => {
+      let u: URL;
+      try {
+        u = new URL(v);
+      } catch {
+        return;
+      }
+      if (u.protocol !== "https:" && u.protocol !== "http:") ctx.addIssue({ code: "custom", message: "The link must be a web address starting with https://" });
+      else if (u.username || u.password) ctx.addIssue({ code: "custom", message: "The link can't contain a username or password." });
+      else if (isPrivateHost(u.hostname)) ctx.addIssue({ code: "custom", message: "The link must be a public website (not localhost or a private network)." });
+    })
+    .nullable()
+    .optional(),
   campaign_id: z.number().int().nullable().optional(),
   scheduled_at: z.string().datetime({ offset: true }).nullable().optional(),
   ai_generated: z.boolean().optional(),
@@ -190,6 +208,20 @@ async function blackoutGate(req: Request, at: Date, override?: boolean): Promise
   return true;
 }
 
+/** Refuses times at or after the post's end date: it would only be cancelled (or taken down) on that date. */
+function requireBeforeEnd(post: Row, times: (Date | string | null | undefined)[]) {
+  if (!post.expires_at) return;
+  const end = new Date(post.expires_at).getTime();
+  const late = times.filter(Boolean).map((t) => new Date(t!)).find((t) => t.getTime() >= end);
+  if (late) throw conflict(`This post ends ${fmtPh(new Date(post.expires_at))}, so it can't go out at ${fmtPh(late)}. Pick an earlier time, or change its end date.`);
+}
+
+/** The times a post's platforms will go out at, besides the post's own: each platform's own time. */
+const ownTargetTimes = async (postId: number, db?: Db) =>
+  (await q<{ scheduled_at: string }>("SELECT scheduled_at FROM post_targets WHERE post_id=$1 AND scheduled_at IS NOT NULL AND status <> 'published'", [postId], db)).map(
+    (t) => new Date(t.scheduled_at),
+  );
+
 /**
  * Schedules an approved (or already scheduled) post for `at`. Each platform's own time moves with it; one that would
  * already have passed falls back to the post's time. db: inside the caller's transaction.
@@ -207,6 +239,20 @@ async function doSchedule(req: Request, post: Row, at: Date, blackoutOk: boolean
     );
     if (post.scheduled_at) await shiftTargetTimes(post.id, at.getTime() - new Date(post.scheduled_at).getTime(), c);
     await q("UPDATE post_targets SET scheduled_at=NULL WHERE post_id=$1 AND scheduled_at < now()", [post.id], c);
+    // Every time it will go out at (the post's and each platform's own): before its end date, and a platform's own
+    // time on another, no-post day needs the same allowance as the post's own day.
+    const own = await ownTargetTimes(post.id, c);
+    requireBeforeEnd(post, [at, ...own]);
+    if (!blackoutOk)
+      for (const t of own) {
+        if (phDayOf(t) === phDayOf(at)) continue;
+        const b = await blackoutOn(phDayOf(t));
+        if (b)
+          throw new HttpError(409, `${dayLabel(phDayOf(t))} is a no-post date (${b.title}), and one platform's own time is that day. Change that platform's time, or schedule it anyway.`, {
+            code: "blackout",
+            event: b,
+          });
+      }
     await refreshNextAttempt(post.id, c);
     await review(post.id, req, "scheduled", note ?? at.toISOString(), c);
   };
@@ -430,6 +476,7 @@ postsRouter.post("/bulk/shift", requirePerm("posts.edit"), async (req, res) => {
           );
           if (!rows.length) throw conflict("It changed in the meantime.");
           await shiftTargetTimes(id, b.days * 86_400_000, c);
+          requireBeforeEnd(post!, [at, ...(await ownTargetTimes(id, c))]);
         });
       } else if (post.status === "scheduled") {
         if (!userCan(req, "posts.schedule")) throw forbidden("Only people who can schedule posts can move a scheduled one.");
@@ -505,13 +552,21 @@ postsRouter.post("/queue/swap", requirePerm("posts.schedule"), async (req, res) 
       if (p.status !== "scheduled" || !p.scheduled_at || new Date(p.scheduled_at).getTime() < Date.now() + 60_000)
         throw conflict(`"${p.title}" isn't waiting in the queue any more. Reload and try again.`);
     for (const [p, at] of [[pa, new Date(pb.scheduled_at)], [pb, new Date(pa.scheduled_at)]] as [Row, Date][]) {
-      if (p.expires_at && new Date(p.expires_at).getTime() <= at.getTime()) throw conflict(`"${p.title}" ends before ${fmtPh(at)}, so it can't move there.`);
-      const block = await blackoutOn(phDayOf(at));
-      if (block && !p.blackout_ok) throw conflict(`${dayLabel(phDayOf(at))} is a no-post date (${block.title}): "${p.title}" can't move there.`);
+      // Every time the post will go out at after the swap: its own, and each platform's own time moved by as much.
+      const delta = at.getTime() - new Date(p.scheduled_at).getTime();
+      const own = await q<{ scheduled_at: string }>("SELECT scheduled_at FROM post_targets WHERE post_id=$1 AND scheduled_at IS NOT NULL AND status <> 'published'", [p.id], c);
+      const times = [at, ...own.map((t) => new Date(new Date(t.scheduled_at).getTime() + delta))];
+      for (const t of times) {
+        if (t.getTime() < Date.now() + 60_000) throw conflict(`"${p.title}" has a platform time that would be in the past after the swap. Change its platform times first.`);
+        if (p.expires_at && new Date(p.expires_at).getTime() <= t.getTime()) throw conflict(`"${p.title}" ends before ${fmtPh(t)}, so it can't move there.`);
+        // An allowance for one no-post date never carries over to another.
+        const block = await blackoutOn(phDayOf(t));
+        if (block) throw conflict(`${dayLabel(phDayOf(t))} is a no-post date (${block.title}): "${p.title}" can't move there.`);
+      }
     }
     for (const [p, other] of [[pa, pb], [pb, pa]] as [Row, Row][]) {
       const at = new Date(other.scheduled_at);
-      await q("UPDATE posts SET scheduled_at=$2, next_attempt_at=$2, updated_at=now() WHERE id=$1", [p.id, at], c);
+      await q("UPDATE posts SET scheduled_at=$2, next_attempt_at=$2, blackout_ok=false, updated_at=now() WHERE id=$1", [p.id, at], c);
       await shiftTargetTimes(p.id, at.getTime() - new Date(p.scheduled_at).getTime(), c);
       await refreshNextAttempt(p.id, c);
       await review(p.id, req, "scheduled", `Swapped places in the queue with "${String(other.title).slice(0, 120)}"`, c);
@@ -545,7 +600,7 @@ postsRouter.get("/:id", requirePerm("posts.view"), async (req, res) => {
     linksForPost(id),
   ]);
   // Whether this person may approve or sign off this post under the two-person rule (the screen shows why not).
-  const [approve, signoff] = await Promise.all([mayDecide(post, req.user!.id, "posts.approve"), mayDecide(post, req.user!.id, "posts.compliance_signoff")]);
+  const [approve, signoff] = await Promise.all([mayApprove(post, req.user!.id), maySignOff(post, req.user!)]);
   res.json({
     post,
     reviews,
@@ -601,6 +656,8 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
     k === "captions"
       ? Object.entries((v ?? {}) as Record<string, string>).filter(([, t]) => String(t ?? "").trim()).sort(([a], [c]) => a.localeCompare(c))
       : (v ?? null);
+  // A planned time after the post's end date would only be cancelled on that date.
+  if ("scheduled_at" in b && b.scheduled_at) requireBeforeEnd(post, [b.scheduled_at]);
   const contentChanged =
     platformsChanged || CONTENT_FIELDS.some((k) => k in b && JSON.stringify(sameForm(k, (b as Row)[k])) !== JSON.stringify(sameForm(k, post[k])));
   const resetApproval = contentChanged && ["approved", "scheduled", "in_review", "failed"].includes(post.status);
@@ -720,7 +777,7 @@ postsRouter.post("/:id/compliance-signoff", requirePerm("posts.compliance_signof
   const check = await compliance(post);
   if (!check.blocking) throw badRequest("The compliance check doesn't block this post, so it doesn't need a sign-off.");
   // Nobody signs off their own wording (unless there's no one else on the pharmaceutical side).
-  const four = await mayDecide(post, req.user!.id, "posts.compliance_signoff");
+  const four = await maySignOff(post, req.user!);
   if (!four.ok) throw forbidden(four.reason!);
   const signoff = {
     by: req.user!.id,
@@ -754,7 +811,7 @@ postsRouter.post("/:id/approve", requirePerm("posts.approve"), async (req, res) 
   const post = await load(id);
   requireStatus(post, ["in_review"], "approved");
   // The two-person rule applies to everyone, administrators included (unless nobody else could approve it).
-  const four = await mayDecide(post, req.user!.id, "posts.approve");
+  const four = await mayApprove(post, req.user!.id);
   if (!four.ok) throw forbidden(four.reason!);
   if (b.scheduleAt && !userCan(req, "posts.schedule")) throw forbidden("You can approve but not schedule.");
   if (b.scheduleAt && new Date(b.scheduleAt).getTime() < Date.now() - 60_000) throw badRequest("Pick a time in the future.");
@@ -884,6 +941,15 @@ postsRouter.post("/:id/retry", requirePerm("posts.schedule"), async (req, res) =
   // Past its end date nothing more goes out (the publisher skips it), so it would sit in "scheduled" forever.
   if (post.expires_at && new Date(post.expires_at).getTime() <= Date.now())
     throw conflict("This post's end date has passed, so it can't go out any more. Change or remove the end date first.");
+  // Something must be left to send: platforms that may already be live are skipped until someone checks them.
+  const tg = (post.targets ?? []) as { platform: PlatformId; status: string; uncertain?: boolean }[];
+  const unsure = tg.filter((t) => t.status === "failed" && t.uncertain);
+  if (tg.length && !tg.some((t) => t.status === "pending" || (t.status === "failed" && !t.uncertain)))
+    throw conflict(
+      unsure.length
+        ? `It may already be live on ${unsure.map((t) => PLATFORM_LABEL[t.platform]).join(", ")}. Check there and mark what you found before trying again.`
+        : "There's nothing left to send.",
+    );
   // The same checks as scheduling: the wording must still pass the compliance check.
   await requireCompliant(post);
   await requirePlatformsReady(post);
@@ -931,8 +997,9 @@ postsRouter.post("/:id/targets/:platform", requirePerm("posts.schedule"), async 
   requireStatus(post, ["failed", "approved", "scheduled", "cancelled"], "changed");
   const rows = await q(
     action === "posted"
-      ? "UPDATE post_targets SET status='published', uncertain=false, last_error=NULL, published_at=COALESCE(published_at, now()), updated_at=now() WHERE post_id=$1 AND platform=$2 AND status='failed' RETURNING id"
-      : "UPDATE post_targets SET uncertain=false, updated_at=now() WHERE post_id=$1 AND platform=$2 AND status='failed' RETURNING id",
+      // Only a platform that may be live is checked like this: one that really failed is never marked as posted.
+      ? "UPDATE post_targets SET status='published', uncertain=false, last_error=NULL, published_at=COALESCE(published_at, now()), updated_at=now() WHERE post_id=$1 AND platform=$2 AND status='failed' AND uncertain RETURNING id"
+      : "UPDATE post_targets SET uncertain=false, updated_at=now() WHERE post_id=$1 AND platform=$2 AND status='failed' AND uncertain RETURNING id",
     [id, platform],
   );
   if (!rows.length) throw conflict("That platform isn't waiting for a check any more. Reload to see the latest.");
@@ -976,6 +1043,7 @@ postsRouter.post("/:id/move", requirePerm("posts.edit"), async (req, res) => {
       );
       if (!rows.length) throw conflict("This post changed in the meantime. Reload and try again.");
       if (post.scheduled_at) await shiftTargetTimes(id, at.getTime() - new Date(post.scheduled_at).getTime(), c);
+      requireBeforeEnd(post, [at, ...(await ownTargetTimes(id, c))]);
     });
   } else if (post.status === "scheduled") {
     if (!userCan(req, "posts.schedule")) throw forbidden("Only people who can schedule posts can move a scheduled one.");
@@ -1028,6 +1096,7 @@ postsRouter.patch("/:id/target-times", requirePerm("posts.edit"), async (req, re
     if (new Date(iso).getTime() < Date.now() - 60_000) throw badRequest(`The ${PLATFORM_LABEL[platform as PlatformId]} time has already passed.`);
     if (post.status === "scheduled") blackoutOk = (await blackoutGate(req, new Date(iso), b.override)) || blackoutOk;
   }
+  requireBeforeEnd(post, Object.values(b.times));
   await tx(async (c) => {
     for (const [platform, iso] of Object.entries(b.times))
       await q("UPDATE post_targets SET scheduled_at=$3, updated_at=now() WHERE post_id=$1 AND platform=$2 AND status <> 'published'", [id, platform, iso], c);

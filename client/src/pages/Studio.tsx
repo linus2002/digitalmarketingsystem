@@ -222,7 +222,7 @@ export function StudioPage() {
       <LeaveGuard when={() => !!items?.length && !leaving.current} message="The AI's results on this page aren't saved anywhere. Leave without saving them?" />
       <PageHead
         title="AI studio"
-        sub={`Original captions, campaign ideas, hashtags and image prompts${ai ? ` from ${ai.label}` : ""}, written to your brand guidelines. Everything is saved as a draft for a person to check and approve.`}
+        sub="Original captions, campaign ideas, hashtags and image prompts written by the AI to your brand guidelines. Everything is saved as a draft for a person to check and approve."
       />
       <p className="note mt0 studio-scope">
         Which AI tool? <b>AI studio</b> (here): one post or a few ideas at a time. <Link to="/bots">AI bots</Link>: a whole set of posts (a week, a campaign),

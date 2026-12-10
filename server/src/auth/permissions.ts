@@ -26,6 +26,8 @@ export const PERMISSIONS = [
   "reports.view",
   "logs.view",
   "leads.view",
+  // The public comments under our posts (not the private inquiries): marketing managers read the reaction to their posts
+  "comments.view",
   "leads.view_all",
   "leads.manage",
   "leads.reply",
@@ -58,6 +60,8 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     "campaigns.manage",
     "logs.view",
     "settings.brand",
+    // Read-only: they see the comments on their posts; answering stays with the inquiry team.
+    "comments.view",
   ],
   marketer: [...marketingRead, "trends.refresh", "content.generate", "posts.edit"],
   // The pharmaceutical team reviews prescription, medical, regulatory and availability questions
@@ -66,6 +70,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     "posts.view",
     "posts.compliance_signoff",
     "leads.view",
+    "comments.view",
     "leads.view_all",
     "leads.manage",
     "leads.reply",
@@ -75,7 +80,7 @@ const GRANTS: Record<Role, readonly Permission[]> = {
     "templates.manage",
     "templates.approve",
   ],
-  lead_agent: ["leads.view", "leads.manage", "leads.reply", "templates.view"],
+  lead_agent: ["leads.view", "comments.view", "leads.manage", "leads.reply", "templates.view"],
   viewer: marketingRead,
 };
 

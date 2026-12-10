@@ -5,7 +5,7 @@ import { useAuth } from "../lib/auth";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fmtNum, fromBizInput, POST_STATUS, soonTodayPh, toBizInput } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
-import { Alert, Avatar, Button, ConfirmModal, LoadError, Modal, PageHead, Seg, SelectField, Skeleton, StatusTag, Steps, Tag, TextArea, TextField } from "../components/ui";
+import { Alert, Avatar, Button, ConfirmModal, Gone, LoadError, Modal, PageHead, Seg, SelectField, Skeleton, StatusTag, Steps, Tag, TextArea, TextField } from "../components/ui";
 import { MediaPreview, MediaUpload, type UploadedMedia } from "../components/MediaUpload";
 import { GalleryPicker } from "../components/GalleryPicker";
 import { RevisionModal } from "../components/EditorBot";
@@ -299,6 +299,7 @@ export function PostEditorPage() {
   /** New post written for a reserved calendar slot (?slot=). */
   const [slotId, setSlotId] = useState<number | null>(null);
   const slotPlatforms = useRef(false);
+  const slotReq = useRef(0);
   /** The form as it is now, to tell whether it changed while a save was on its way. */
   const formRef = useRef(form);
   formRef.current = form;
@@ -306,7 +307,9 @@ export function PostEditorPage() {
   const post = detail.data?.post;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
   /** Set by our own successful actions, so the version they produce isn't reported as someone else's change. */
-  const ownChange = useRef(false);
+  // When our own action last changed the post (0: none). Only a version arriving soon after counts as ours, so a reload
+  // that brought nothing new can't leave a stale "ours" waiting to swallow a colleague's change later.
+  const ownChange = useRef(0);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
 
@@ -316,12 +319,12 @@ export function PostEditorPage() {
   useEffect(() => {
     if (!post || !postKey || postKey === loadedKey) return;
     if (!dirty) {
-      ownChange.current = false;
+      ownChange.current = 0;
       setLoadedKey(postKey);
       setForm(formFrom(post));
       setSchedAt(futureBizInput(post.scheduled_at));
-    } else if (ownChange.current) {
-      ownChange.current = false;
+    } else if (Date.now() - ownChange.current < 15_000) {
+      ownChange.current = 0;
       setLoadedKey(postKey);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -339,7 +342,7 @@ export function PostEditorPage() {
   useEffect(() => {
     if (isNew) return;
     const onReopened = () => {
-      ownChange.current = true;
+      ownChange.current = Date.now();
       void detail.reload();
     };
     window.addEventListener("posts-reopened", onReopened);
@@ -361,10 +364,14 @@ export function PostEditorPage() {
     // A reserved slot: its time, topic, platforms and campaign, and the series' starting text.
     const sid = Number(params.get("slot"));
     setSlotId(null);
+    // Only the newest slot's answer counts, and never over what the writer has started typing.
+    const slotSeq = ++slotReq.current;
     if (sid > 0)
       api<{ slot: Slot }>(`/schedule/slots/${sid}`)
         .then(({ slot }) => {
+          if (slotSeq !== slotReq.current) return;
           if (slot.post_id) return toast.err("A post was already written for this slot", "Open it from the calendar.");
+          if (dirtyRef.current) return toast.err("The slot's details weren't filled in", "You'd already started writing. Open the slot again to start from it.");
           setSlotId(slot.id);
           setForm((f) => ({
             ...f,
@@ -436,7 +443,7 @@ export function PostEditorPage() {
     const sent = formRef.current;
     try {
       await fn();
-      ownChange.current = true;
+      ownChange.current = Date.now();
       // Anything typed while the save was on its way stays (and stays unsaved), instead of being replaced by the saved copy.
       if (opts.saved && formRef.current === sent) setDirty(false);
       if (okMsg) toast.ok(okMsg);
@@ -480,14 +487,22 @@ export function PostEditorPage() {
 
   async function saveThen(action: string, body?: unknown, okMsg?: string) {
     const hadEdits = dirty;
+    const sent = formRef.current;
     return run(
       action,
       async () => {
         if (hadEdits) {
           await api(`/posts/${id}`, { method: "PATCH", body: payload() });
-          setDirty(false);
+          // Only what was sent counts as saved: anything typed meanwhile stays (and stays unsaved).
+          if (formRef.current === sent) setDirty(false);
         }
-        await api(`/posts/${id}/${action}`, { body: body ?? {} });
+        try {
+          await api(`/posts/${id}/${action}`, { body: body ?? {} });
+        } catch (e) {
+          // The edits were saved; say so rather than "That didn't work" for everything.
+          if (hadEdits) throw new Error(`Your changes were saved, but: ${(e as Error).message}`);
+          throw e;
+        }
       },
       okMsg,
     );
@@ -514,6 +529,8 @@ export function PostEditorPage() {
   }
 
   if (!isNew && detail.loading && !detail.data) return <Skeleton rows={5} />;
+  if (detail.error && !detail.data && (detail.errorStatus === 404 || detail.errorStatus === 403))
+    return <Gone status={detail.errorStatus} title="Post" back="/posts" backLabel="Posts" gone="This post was deleted." notAllowed="Your role can't open this post." />;
   if (detail.error && !detail.data) return <LoadError error={detail.error} retry={detail.reload} />;
 
   const status = post?.status ?? "draft";
@@ -745,7 +762,7 @@ export function PostEditorPage() {
                     >
                       Schedule
                     </Button>
-                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onDone={() => void detail.reload()} />
+                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onBusy={(b) => setBusy(b ? "queue" : null)} onDone={() => void detail.reload()} />
                     <Button variant="secondary" disabled={complianceBlocked || dirty} onClick={() => {
                         setAllowNow(false);
                         setConfirm("publish");
@@ -799,22 +816,22 @@ export function PostEditorPage() {
                     </Alert>
                     {can("posts.schedule") && (
                       <>
-                        <Button variant="primary" icon="refresh" loading={busy === "retry"} onClick={() =>
-                            void run(
-                              "retry",
-                              async () => {
-                                try {
-                                  await api(`/posts/${id}/retry`, { body: {} });
-                                } catch (e) {
-                                  // Today is a no-post date: someone who approves posts can still send it, after confirming.
-                                  const ev = blackoutOf(e);
-                                  if (!ev || !can("posts.approve")) throw e;
-                                  setRetryBlackout(ev.title);
-                                }
-                              },
-                              "Retrying now",
-                            )
-                          }>
+                        <Button variant="primary" icon="refresh" loading={busy === "retry"} onClick={async () => {
+                            // "Retrying now" only when it really is: on a no-post date it first asks (see retryBlackout).
+                            setBusy("retry");
+                            try {
+                              await api(`/posts/${id}/retry`, { body: {} });
+                              ownChange.current = Date.now();
+                              toast.ok("Retrying now");
+                              await detail.reload();
+                            } catch (e) {
+                              const ev = blackoutOf(e);
+                              if (ev && can("posts.approve")) setRetryBlackout(ev.title);
+                              else toast.err("That didn't work", (e as Error).message);
+                            } finally {
+                              setBusy(null);
+                            }
+                          }}>
                           Try again
                         </Button>
                         <Button variant="quiet" icon="x" loading={busy === "cancel"} onClick={() => setConfirm("cancel")}>
@@ -922,8 +939,31 @@ export function PostEditorPage() {
         }
       />
 
+      {/* Phones: Save and Send for review stay at hand at the bottom while editing (the header is far up). */}
+      {editable && (dirty || canSubmitHere) && (
+        <div className="pe-phone-bar">
+          <Button variant={canSubmitHere ? "secondary" : "primary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew)} onClick={save}>
+            {isNew ? "Save draft" : "Save"}
+          </Button>
+          {canSubmitHere && (
+            <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid || !!busy} onClick={() => void submitFromHeader()}>
+              Send for review
+            </Button>
+          )}
+        </div>
+      )}
       <div className="grid g-side">
         <div className="stackv" style={{ gap: 20 }}>
+          {/* What the reviewer asked for, where the writer works (not only in the history further down). */}
+          {status === "changes_requested" &&
+            (() => {
+              const asked = (detail.data?.reviews ?? []).find((r) => r.decision === "changes_requested"); // newest first
+              return asked ? (
+                <Alert tone="warn" title={`${asked.user_name ?? "A reviewer"} asked for changes`}>
+                  {asked.comment ? `"${asked.comment}"` : "No comment was left."} Edit the post, then press Send for review.
+                </Alert>
+              ) : null;
+            })()}
           {serverChanged && (
             <Alert tone="warn" title="Someone else changed this post">
               Your unsaved edits are based on an older version. Saving will overwrite their changes.{" "}
@@ -1131,8 +1171,9 @@ export function PostEditorPage() {
         </div>
 
         {/* ---- Side panel: live preview, then the workflow ---- */}
-        <aside className="stackv first-on-mobile" style={{ gap: 16 }}>
-          {decisionFirst && workflowBoard}
+        {/* On narrow screens the side column comes after the form, except a decision waiting on you, which comes first. */}
+        <aside className="stackv pe-aside" style={{ gap: 16 }}>
+          {decisionFirst && <div className="pe-first">{workflowBoard}</div>}
           <div>
             <p className="label">Preview{form.platforms.includes("facebook") ? " (as on Facebook)" : ""}</p>
             <div className="card soft">
@@ -1186,7 +1227,7 @@ export function PostEditorPage() {
               post={post}
               onChanged={() => {
                 // Our own change: its new version isn't "someone else changed this post".
-                ownChange.current = true;
+                ownChange.current = Date.now();
                 void detail.reload();
               }}
             />

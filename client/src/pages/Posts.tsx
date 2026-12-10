@@ -99,6 +99,8 @@ export function PostsPage() {
       if (v === "all") n.delete("status");
       else n.set("status", v);
       n.delete("for");
+      // A tab is a fresh view: "past their planned time" doesn't carry over into it.
+      n.delete("overdue");
       return n;
     });
   const showAllInTab = () =>
@@ -109,10 +111,11 @@ export function PostsPage() {
     });
 
   const counts = useLoad(() => api<{ counts: Record<string, number>; overdue?: number }>("/posts/counts"), []);
+  // As JSON, so a search containing "|" (or anything else) can't be mistaken for another part of the key.
+  const filterKey = JSON.stringify([filter.statuses, q, forMe ?? "", overdue ?? ""]);
   // The pharmaceutical team's queue: wording that waits on their sign-off.
-  const badges = useLoad(() => (can("posts.compliance_signoff") ? api<{ signoff?: number }>("/status/badges") : Promise.resolve(null)), []);
+  const badges = useLoad(() => (can("posts.compliance_signoff") ? api<{ signoff?: number }>("/status/badges") : Promise.resolve(null)), [filterKey]);
   const signoffN = badges.data?.signoff ?? 0;
-  const filterKey = `${filter.statuses}|${q}|${forMe ?? ""}|${overdue ?? ""}`;
   const setOverdue = (on: boolean) =>
     setParams((p) => {
       const n = new URLSearchParams(p);
@@ -136,7 +139,8 @@ export function PostsPage() {
   const [moreBusy, setMoreBusy] = useState(false);
   const extra = more && more.base === data ? more : null;
   // Rows from a different tab are never shown while the new tab loads; a new search on the same tab just dims them.
-  const sameTab = data?.key.split("|")[0] === filter.statuses && data?.key.split("|")[3] === (overdue ?? "");
+  const loadedKey = data ? (JSON.parse(data.key) as string[]) : null;
+  const sameTab = !!loadedKey && loadedKey[0] === filter.statuses && loadedKey[3] === (overdue ?? "");
   const rows = data && sameTab ? (extra ? [...data.posts, ...extra.posts] : data.posts) : null;
   const hasMore = extra ? extra.hasMore : !!data?.hasMore;
   const showMore = async () => {
@@ -198,6 +202,7 @@ export function PostsPage() {
       setShiftOpen(false);
       void reload();
       void counts.reload();
+      void badges.reload();
     } catch (e) {
       toast.err("That didn't work", (e as Error).message);
     } finally {
@@ -213,7 +218,7 @@ export function PostsPage() {
     <>
       <PageHead
         title="Posts"
-        sub="Every post goes draft → review → approved → scheduled. Editing an approved post sends it back for approval."
+        sub="Every post goes draft → review (and the pharmaceutical team's sign-off when the compliance check asks for it) → approved → scheduled. Editing an approved post sends it back for approval."
         actions={
           <>
             <ExportMenu build={buildExport} pngTarget={() => tableRef.current} />
@@ -237,6 +242,8 @@ export function PostsPage() {
           onDone={() => {
             void reload();
             void counts.reload();
+            void badges.reload();
+      void badges.reload();
           }}
         />
       )}
@@ -290,13 +297,14 @@ export function PostsPage() {
           {overdue ? (
             <span className="row" style={{ gap: 6 }}>
               <Tag tone="bad">Past their planned time</Tag>
-              <span className="note mt0">Tick them and use Move dates, or open each one to approve it and pick a new time.</span>
+              {can("posts.edit") && <span className="note mt0">Tick them and use Move dates, or open each one to approve it and pick a new time.</span>}
               <Button size="sm" variant="quiet" onClick={() => setOverdue(false)}>
                 Show all
               </Button>
             </span>
           ) : (
-            !!counts.data?.overdue && (
+            // For the people who can do something about it.
+            !!counts.data?.overdue && can("posts.edit") && (
               <button type="button" className="overdue-link" onClick={() => setOverdue(true)}>
                 {counts.data.overdue} post{counts.data.overdue === 1 ? " is" : "s are"} past {counts.data.overdue === 1 ? "its" : "their"} planned time and won't go out. Show them
               </button>
@@ -323,7 +331,7 @@ export function PostsPage() {
             <span className="row" style={{ gap: 6 }}>
               <Tag tone="outline">{forMe === "signoff" ? "Waiting on the pharmaceutical team's sign-off" : "Only posts you can approve"}</Tag>
               <Button size="sm" variant="quiet" onClick={showAllInTab}>
-                Show everyone's
+                {forMe === "signoff" ? "Show all in review" : "Show everyone's"}
               </Button>
             </span>
           )}
@@ -429,7 +437,17 @@ export function PostsPage() {
           </div>
         ) : (
           <Empty title={q ? "No posts match your search" : "No posts here"} action={can("posts.edit") && !q ? <LinkButton to="/posts/new" variant="primary" size="sm" icon="plus">New post</LinkButton> : undefined}>
-            {q ? "Try other words, or look in another tab." : filter.view === "review" ? "Nothing is waiting for approval." : filter.view === "failed" ? "Nothing has failed to publish." : "Posts you create or save from the AI studio appear here."}
+            {q
+              ? "Try other words, or look in another tab."
+              : forMe === "signoff"
+                ? "Nothing is waiting for your sign-off."
+                : filter.view === "review"
+                  ? "Nothing is waiting for approval."
+                  : filter.view === "failed"
+                    ? "Nothing has failed to publish."
+                    : can("posts.edit")
+                      ? "Posts you create or save from the AI studio appear here."
+                      : "Nothing here yet. Posts the team writes appear here."}
           </Empty>
         )}
       </div>

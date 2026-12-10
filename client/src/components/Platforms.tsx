@@ -1,4 +1,4 @@
-import { useId } from "react";
+import { useId, useState } from "react";
 import { api, useLoad } from "../lib/api";
 import type { PlatformKey } from "../lib/platformRules";
 import "../styles/platforms.css";
@@ -115,14 +115,23 @@ export function PlatformPicker({
   const conn = useConnectedPlatforms();
   const connected = conn.data?.connected;
   const testMode = conn.data?.testMode ?? true;
+  const [needOne, setNeedOne] = useState(false);
   const toggle = (p: PlatformKey) => {
     if (locked.includes(p)) return;
     const next = value.includes(p) ? value.filter((x) => x !== p) : [...value, p];
-    if (next.length) onChange(PLATFORM_KEYS.filter((k) => next.includes(k)));
+    // The last one can't be taken off: say why instead of silently ignoring the click.
+    if (!next.length) return setNeedOne(true);
+    setNeedOne(false);
+    onChange(PLATFORM_KEYS.filter((k) => next.includes(k)));
   };
   return (
     <fieldset className="pf-pick" disabled={disabled}>
       <legend className="lab">Post to</legend>
+      {needOne && (
+        <p className="note mt0 pf-need" role="status">
+          Pick at least one platform. Tick another first, then untick this one.
+        </p>
+      )}
       <div className="pf-grid">
         {PLATFORM_KEYS.map((p) => {
           const on = value.includes(p);
@@ -141,7 +150,8 @@ export function PlatformPicker({
         })}
       </div>
       {value.some((p) => problems[p]) && (
-        <ul className="pf-problems" role="alert">
+        // Polite: announced when it changes, without interrupting typing (role="alert" re-read it on every keystroke).
+        <ul className="pf-problems" aria-live="polite">
           {value
             .filter((p) => problems[p])
             .map((p) => (

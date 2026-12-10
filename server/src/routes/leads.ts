@@ -147,7 +147,7 @@ const INT4_MAX = 2_147_483_647;
 leadsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
   const f = parse(
     z.object({
-      view: z.enum(["all", "review", "mine", "unassigned", "followups", "closed"]).default("all"),
+      view: z.enum(["all", "review", "mine", "waiting", "unassigned", "followups", "closed"]).default("all"),
       category: z.string().max(60).optional(),
       q: z.string().max(100).optional(),
     }),
@@ -158,6 +158,13 @@ leadsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
   if (f.view === "review")
     where.push("(l.needs_review OR EXISTS (SELECT 1 FROM lead_messages m WHERE m.lead_id=l.id AND m.status='pending_review'))", "l.status <> 'closed'", "l.anonymized_at IS NULL");
   if (f.view === "mine") where.push(`l.assigned_to = ${p(req.user!.id)}`, "l.status NOT IN ('closed','opted_out')");
+  // "waiting": your open inquiries where the customer wrote last (the same rows the menu badge counts for agents).
+  if (f.view === "waiting")
+    where.push(
+      `l.assigned_to = ${p(req.user!.id)}`,
+      "l.status IN ('new','in_progress')",
+      "(l.last_outbound_at IS NULL OR (l.last_inbound_at IS NOT NULL AND l.last_inbound_at > l.last_outbound_at))",
+    );
   if (f.view === "unassigned") where.push("l.assigned_to IS NULL", "l.status NOT IN ('closed','opted_out')");
   if (f.view === "followups") where.push("l.follow_up_at IS NOT NULL AND l.follow_up_at < now() + interval '1 day'", "l.status NOT IN ('closed','opted_out')");
   if (f.view === "closed") where.push("l.status IN ('closed','opted_out')");
@@ -400,8 +407,18 @@ leadsRouter.post("/:id/messages/:mid/approve", requirePerm("leads.review"), asyn
     throw err;
   }
   // A temporary sending failure goes back to the review queue so it can be tried again; "blocked" stays blocked.
-  if (r.status === "failed") await restore(r.error ?? "Sending failed");
-  await addActivity(id, "review", r.status === "failed" ? "Approved reply failed to send; it's back in the review queue" : `Reply approved${b.body ? " with edits" : ""} (${r.status})`, req.user!.id);
+  // One that may have arrived anyway stays failed (with that warning), so approving again can't send it twice.
+  if (r.status === "failed" && !r.uncertain) await restore(r.error ?? "Sending failed");
+  await addActivity(
+    id,
+    "review",
+    r.status === "failed"
+      ? r.uncertain
+        ? "Approved reply may not have been sent (no answer from Facebook): check the conversation before sending it again"
+        : "Approved reply failed to send; it's back in the review queue"
+      : `Reply approved${b.body ? " with edits" : ""} (${r.status})`,
+    req.user!.id,
+  );
   await audit(req, "lead.reply_approved", "lead", id, { messageId: mid, status: r.status });
   if (r.status === "blocked" || r.status === "failed") return void res.status(409).json({ status: r.status, error: r.error });
   if (r.status === "sent" || r.status === "logged") await q("UPDATE leads SET status=CASE WHEN status='new' THEN 'in_progress' ELSE status END WHERE id=$1", [id]);

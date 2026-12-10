@@ -1,4 +1,5 @@
 import { ROLES, can, type Permission } from "../auth/permissions.js";
+import { one } from "../lib/db.js";
 import { usersWithPerm } from "./notifications.js";
 
 // The two-person rule ("four eyes"): whoever wrote or last edited a post doesn't approve it or sign off its wording,
@@ -45,4 +46,40 @@ export function notOwnWorkSql(user: string, perm: Permission, alias = "p") {
   return `((${alias}.created_by IS DISTINCT FROM ${user} AND ${alias}.last_edited_by IS DISTINCT FROM ${user})
     OR NOT EXISTS (SELECT 1 FROM users x WHERE x.is_active AND x.role IN (${roles})
                    AND x.id IS DISTINCT FROM ${alias}.created_by AND x.id IS DISTINCT FROM ${alias}.last_edited_by))`;
+}
+
+/** Whether an active member of the pharmaceutical team (other than these people) exists. */
+async function pharmaTeamExists(except: number[]): Promise<boolean> {
+  const r = await one<{ n: number }>("SELECT count(*)::int AS n FROM users WHERE is_active AND role='pharma_team' AND NOT (id = ANY($1::int[]))", [except]);
+  return (r?.n ?? 0) > 0;
+}
+
+/**
+ * Signing off wording the compliance check blocks: the two-person rule, and it's the pharmaceutical team's call. Others
+ * with the permission (administrators) sign off only when there's nobody on the pharmaceutical team to do it.
+ */
+export async function maySignOff(post: { created_by?: number | null; last_edited_by?: number | null }, user: { id: number; role: string }) {
+  const d = await mayDecide(post, user.id, "posts.compliance_signoff");
+  if (!d.ok) return d;
+  if (user.role !== "pharma_team" && (await pharmaTeamExists(authorsOf(post))))
+    return { ok: false, onlyOne: false, reason: "The pharmaceutical team signs off this wording. They've been asked to look at it." };
+  return d;
+}
+
+/**
+ * Approving: the two-person rule, and whoever signed off the wording doesn't also approve the post (or one person
+ * would clear the compliance block and approve alone), unless nobody else could approve.
+ */
+export async function mayApprove(
+  post: { created_by?: number | null; last_edited_by?: number | null; compliance_signoff?: unknown },
+  userId: number,
+) {
+  const d = await mayDecide(post, userId, "posts.approve");
+  if (!d.ok) return d;
+  const signer = (post.compliance_signoff as { by?: number } | null)?.by;
+  if (signer === userId) {
+    const others = await usersWithPerm("posts.approve", [...authorsOf(post), userId], { strict: true });
+    if (others.length) return { ok: false, onlyOne: false, reason: "You signed off this wording, so someone else needs to approve the post." };
+  }
+  return d;
 }

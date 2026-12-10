@@ -37,6 +37,17 @@ redirectRouter.get("/:code", limiter, async (req, res) => {
     return;
   }
   let target = link.target_url;
+  // Only web addresses are followed (a link saved before addresses were checked could be javascript: or data:).
+  let safe = false;
+  try {
+    safe = ["http:", "https:"].includes(new URL(target).protocol);
+  } catch {
+    safe = false;
+  }
+  if (!safe) {
+    res.status(404).type("text/plain").send("This link isn't available.");
+    return;
+  }
   try {
     const u = new URL(target);
     if (ownHosts().has(u.host) && u.pathname.startsWith("/inquire")) {

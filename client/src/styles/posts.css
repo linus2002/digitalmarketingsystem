@@ -65,7 +65,9 @@
 .pcal-nav .seg button { padding: 4px 12px; font-size: 12.5px; }
 .pcal-key { display: flex; flex-wrap: wrap; gap: 6px 16px; list-style: none; margin: 0; padding: 0; font-size: 12.5px; color: var(--ink-3); }
 .pcal-key li { display: inline-flex; align-items: center; gap: 6px; }
-.pcal-key i { width: 12px; height: 12px; border-radius: 4px; background: var(--tint); box-shadow: inset 0 0 0 1.5px var(--tint-ink); }
+/* Solid round dots: an outlined square read as a checkbox. */
+.pcal-key i { width: 10px; height: 10px; border-radius: 50%; background: var(--tint-ink); }
+.pcal-key .key-lab { font-weight: 500; color: var(--ink-2); }
 .pcal-key .k-in_review { --tint: #eef0f3; --tint-ink: #9aa0a6; }
 .pcal-key .k-scheduled { --tint: var(--info-bg); --tint-ink: var(--info); }
 .pcal-key .k-published { --tint: var(--good-bg); --tint-ink: var(--good); }
@@ -281,8 +283,25 @@ tr.picked td { background: var(--mint); }
 .queue-list .q-what .linklike { text-align: left; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-list .q-act { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 640px) { .queue-list li { grid-template-columns: 1fr; } .queue-list .q-act { justify-content: flex-start; } }
-.linklike { background: none; border: 0; padding: 0; color: var(--blue-dark, inherit); cursor: pointer; font: inherit; text-decoration: underline; text-underline-offset: 2px; }
 .pcal-list .move-to { display: inline-flex; gap: 6px; align-items: center; margin-top: 6px; }
 .pcal-list .move-to .input { height: 32px; width: auto; }
 .sm-only { display: none; }
 @media (max-width: 640px) { .sm-only { display: inline; } }
+
+/* Post page on narrow screens: the form first; of the side column only a decision waiting on you goes above it. */
+@media (max-width: 1100px) {
+  .pe-aside { display: contents; }
+  .pe-aside > * { order: 1; }
+  .pe-aside > .pe-first { order: -1; }
+}
+.pe-phone-bar { display: none; }
+@media (max-width: 760px) {
+  .pe-phone-bar { display: flex; gap: 8px; justify-content: flex-end; position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 40; padding: 10px; border-radius: var(--r-card); background: var(--canvas); border: 1px solid var(--rule); box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
+  .pe-phone-bar + .g-side { padding-bottom: 76px; }
+}
+
+/* Month chips: the time, then the title over up to two lines (not cut to "Mai…"). */
+.pcal-chip { height: auto; min-height: 34px; padding: 5px 8px 5px 10px; align-items: flex-start; line-height: 1.3; }
+.pcal-chip > svg:first-child { margin-top: 2px; flex: none; }
+.pcal-chip .pcal-chip-title { white-space: normal; display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pcal-chip .pf-ico { margin-top: 1px; flex: none; }

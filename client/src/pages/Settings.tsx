@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago } from "../lib/format";
@@ -10,11 +10,13 @@ import { SocialAccountsTab } from "../components/SocialAccounts";
 import { SchedulingTab } from "../components/SchedulingSettings";
 import "../styles/content.css";
 
-type Tab = "brand" | "scheduling" | "facebook" | "social" | "sources" | "privacy" | "system";
+type Tab = "brand" | "compliance" | "scheduling" | "facebook" | "social" | "sources" | "privacy" | "system";
 
 // settings.brand (marketing managers) covers the brand guidelines and trend sources; settings.manage (administrators) covers everything.
-const TABS: { value: Tab; label: string; perm: "settings.brand" | "settings.manage" }[] = [
+const TABS: { value: Tab; label: string; perm: "settings.brand" | "settings.manage" | "posts.compliance_signoff" }[] = [
   { value: "brand", label: "Brand guidelines", perm: "settings.brand" },
+  // The rules that gate approval: the pharmaceutical team's (managers see them read-only under Brand guidelines).
+  { value: "compliance", label: "Compliance rules", perm: "posts.compliance_signoff" },
   { value: "scheduling", label: "Scheduling", perm: "settings.brand" },
   { value: "facebook", label: "Facebook connection", perm: "settings.manage" },
   { value: "social", label: "Social accounts", perm: "settings.manage" },
@@ -51,7 +53,10 @@ export function SettingsPage() {
       </>
     );
 
-  const sub = isAdmin ? "Brand rules for the AI, Facebook and the other social accounts, trend sources and privacy." : "Brand rules for the AI and the sources the trend scanner reads.";
+  // Says what's here for this person (item: managers' subtitle left out Scheduling).
+  const sub = isAdmin
+    ? "Brand rules for the AI, compliance rules, scheduling, Facebook and the other social accounts, trend sources and privacy."
+    : allowed.map((t) => t.label.toLowerCase()).join(", ").replace(/^./, (c) => c.toUpperCase()) + ".";
   return (
     <>
       <LeaveGuard when={dirty} message="Your changes in Settings haven't been saved. Leave without saving?" />
@@ -59,6 +64,7 @@ export function SettingsPage() {
       {allowed.length > 1 && <Tabs idBase="settings" value={tab} onChange={go} tabs={allowed.map(({ value, label }) => ({ value, label }))} />}
       <div className="mt24" {...(allowed.length > 1 ? tabPanel("settings", tab) : {})}>
         {tab === "brand" && <BrandTab onDirty={setDirty} />}
+        {tab === "compliance" && <ComplianceTab onDirty={setDirty} />}
         {tab === "scheduling" && <SchedulingTab onDirty={setDirty} />}
         {tab === "facebook" && <FacebookTab onDirty={setDirty} />}
         {tab === "social" && <SocialAccountsTab />}
@@ -172,12 +178,40 @@ function BrandTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
         <TextArea label="Always" value={b.doList} onChange={set("doList")} rows={5} hint="One rule per line" />
         <TextArea label="Never" value={b.dontList} onChange={set("dontList")} rows={5} hint="One rule per line" />
       </div>
+      <TextField label="Hashtags on every post" value={b.alwaysHashtags} onChange={set("alwaysHashtags")} />
+      <ComplianceFields b={b} set={set} readOnly />
+      <div className="row" style={{ justifyContent: "flex-end" }}>
+        {dirty && <span className="note mt0">Unsaved changes</span>}
+        <Button variant="primary" loading={busy} disabled={!dirty} onClick={save}>
+          Save guidelines
+        </Button>
+      </div>
+      <LinkTracking />
+    </div>
+  );
+}
+
+/** The rules that gate approval. Read-only under Brand guidelines; set by the pharmaceutical team on Compliance rules. */
+function ComplianceFields({ b, set, readOnly }: { b: Record<keyof Brand, string>; set: (k: keyof Brand) => (e: { target: { value: string } }) => void; readOnly?: boolean }) {
+  const { can } = useAuth();
+  return (
+    <div className="stackv" style={{ gap: 16 }}>
+      {readOnly && (
+        <p className="note mt0">
+          Compliance rules: set by the pharmaceutical team, because they decide what needs their sign-off.
+          {can("posts.compliance_signoff") ? (
+            <>
+              {" "}
+              Change them under <Link to="/settings?tab=compliance">Compliance rules</Link>.
+            </>
+          ) : (
+            " Ask them if one should change."
+          )}
+        </p>
+      )}
       <div className="grid g2">
-        <TextArea label="Banned words and phrases" value={b.bannedPhrases} onChange={set("bannedPhrases")} rows={5} hint="One per line. Posts using them are flagged." />
-        <div className="stackv">
-          <TextArea label="Required disclaimer" value={b.requiredDisclaimer} onChange={set("requiredDisclaimer")} rows={3} />
-          <TextField label="Hashtags on every post" value={b.alwaysHashtags} onChange={set("alwaysHashtags")} />
-        </div>
+        <TextArea label="Banned words and phrases" value={b.bannedPhrases} onChange={set("bannedPhrases")} readOnly={readOnly} rows={5} hint="One per line. Posts using them are blocked until signed off." />
+        <TextArea label="Required disclaimer" value={b.requiredDisclaimer} onChange={set("requiredDisclaimer")} readOnly={readOnly} rows={5} />
       </div>
       <div className="grid g2">
         <TextArea
@@ -185,6 +219,7 @@ function BrandTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
           optional
           value={b.restrictedMedicines}
           onChange={set("restrictedMedicines")}
+          readOnly={readOnly}
           rows={5}
           hint="One per line (brand or generic name). A post that names one can't be approved until the pharmaceutical team signs it off."
         />
@@ -193,17 +228,67 @@ function BrandTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
           optional
           value={b.topicDisclaimers}
           onChange={set("topicDisclaimers")}
+          readOnly={readOnly}
           rows={5}
           hint="One rule per line: words => disclaimer. Example: supplement, vitamin => No approved therapeutic claims. Use the exact wording your regulator requires. A post that mentions a topic without its disclaimer can't be approved."
         />
       </div>
+    </div>
+  );
+}
+
+function ComplianceTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
+  const toast = useToast();
+  const { data, error, reload } = useLoad(() => api<{ brand: Brand }>("/settings/brand"), []);
+  const [b, setB] = useState<Record<keyof Brand, string> | null>(null);
+  const [saved, setSaved] = useState<Record<keyof Brand, string> | null>(null);
+  const [busy, setBusy] = useState(false);
+  useEffect(() => {
+    if (data) {
+      const f = toForm(data.brand);
+      setB(f);
+      setSaved(f);
+    }
+  }, [data]);
+  const KEYS: (keyof Brand)[] = ["bannedPhrases", "requiredDisclaimer", "restrictedMedicines", "topicDisclaimers"];
+  const dirty = !!b && !!saved && KEYS.some((k) => b[k] !== saved[k]);
+  useEffect(() => onDirty(dirty), [dirty, onDirty]);
+  useEffect(() => () => onDirty(false), [onDirty]);
+  if (error) return <LoadError error={error} retry={reload} />;
+  if (!b) return <Skeleton />;
+  const set = (k: keyof Brand) => (e: { target: { value: string } }) => setB({ ...b, [k]: e.target.value });
+  async function save() {
+    setBusy(true);
+    try {
+      const r = await api<{ brand: Brand }>("/settings/compliance", {
+        method: "PUT",
+        body: {
+          bannedPhrases: lines(b!.bannedPhrases),
+          requiredDisclaimer: b!.requiredDisclaimer,
+          restrictedMedicines: lines(b!.restrictedMedicines),
+          topicDisclaimers: parseTopicDisclaimers(b!.topicDisclaimers),
+        },
+      });
+      const f = toForm(r.brand);
+      setB(f);
+      setSaved(f);
+      toast.ok("Compliance rules saved", "Posts are checked against them from now on.");
+    } catch (e) {
+      toast.err("Couldn't save", (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="board stackv" style={{ gap: 16 }}>
+      <p className="muted mt0">What the compliance check blocks until the pharmaceutical team signs it off. Marketing managers see these but can't change them.</p>
+      <ComplianceFields b={b} set={set} />
       <div className="row" style={{ justifyContent: "flex-end" }}>
         {dirty && <span className="note mt0">Unsaved changes</span>}
         <Button variant="primary" loading={busy} disabled={!dirty} onClick={save}>
-          Save guidelines
+          Save compliance rules
         </Button>
       </div>
-      <LinkTracking />
     </div>
   );
 }

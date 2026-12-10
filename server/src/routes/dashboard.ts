@@ -34,7 +34,8 @@ dashboardRouter.get("/", async (req, res) => {
     // The pharmaceutical team: wording waiting on their sign-off (posts already listed above aren't repeated).
     if (userCan(req, "posts.compliance_signoff")) {
       const ids = await signoffQueue(uid);
-      const shown = new Set((out.attentionPosts as { id: number }[]).map((p) => p.id));
+      // Every post already counted above (not just the six shown) is left out, so nothing counts twice.
+      const shown = new Set((await q<{ id: number }>(`SELECT p.id ${attention}`, attParams)).map((p) => p.id));
       const fresh = ids.filter((id) => !shown.has(id));
       out.signoffPosts = fresh.length ? await q("SELECT id, title, updated_at FROM posts WHERE id = ANY($1::int[]) ORDER BY updated_at DESC LIMIT 6", [fresh]) : [];
       out.signoffTotal = fresh.length;

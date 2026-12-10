@@ -87,6 +87,8 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
 export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The HTTP status of the last failure (404 gone, 403 not allowed…), so a page can say what happened. */
+  const [errorStatus, setErrorStatus] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const seq = useRef(0);
   const retryTimer = useRef<number | null>(null);
@@ -103,11 +105,13 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
       if (id === seq.current) {
         setData(d);
         setError(null);
+        setErrorStatus(null);
         retryDelay.current = 5000;
       }
     } catch (e) {
       if (id === seq.current) {
         setError((e as Error).message);
+        setErrorStatus(e instanceof ApiError ? e.status : null);
         if (isTransient(e)) {
           const ms = retryDelay.current;
           retryDelay.current = Math.min(ms * 2, 30_000);
@@ -139,5 +143,5 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
       if (retryTimer.current) window.clearTimeout(retryTimer.current);
     };
   }, [reload]);
-  return { data, error, loading, reload, setData };
+  return { data, error, errorStatus, loading, reload, setData };
 }

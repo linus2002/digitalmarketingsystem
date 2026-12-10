@@ -47,7 +47,7 @@ export function isPrivateHost(host: string): boolean {
 }
 
 /** An IPv6 address as its 8 numbers, or null if it isn't one. Handles "::" and a trailing dotted IPv4 part. */
-function ipv6Words(h: string): number[] | null {
+export function ipv6Words(h: string): number[] | null {
   let s = h.split("%")[0];
   const dotted = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (dotted) {

@@ -162,6 +162,19 @@ export function PublicInquiryPage() {
           <Alert tone="good" title={`Thank you. Your reference is ${done}.`}>
             Our team will contact you using the method you chose, usually within one business day.
           </Alert>
+          <div className="row mt16">
+            <Button
+              variant="secondary"
+              onClick={() => {
+                // Another medicine: the contact details stay, the medicine part starts empty.
+                setF((x) => ({ ...x, medicine_name: "", message: "" }));
+                setConsent(false);
+                setDone(null);
+              }}
+            >
+              Ask about another medicine
+            </Button>
+          </div>
         </div>
       ) : (
         <form ref={formRef} className="board mt24 stackv" style={{ gap: 16 }} onSubmit={submit} noValidate>
@@ -183,7 +196,7 @@ export function PublicInquiryPage() {
           {consentError && !consentInfo && <Alert tone="warn">Part of this form didn't load. Please check your connection and reload the page.</Alert>}
           <div className="grid g2">
             <TextField label="Medicine name" value={f.medicine_name} onChange={set("medicine_name")} required placeholder="Brand or generic name" error={errs.medicine_name} />
-            <TextField label="Country it's needed in" value={f.destination_country} onChange={set("destination_country")} required error={errs.destination_country} />
+            <TextField label="Country it's needed in" value={f.destination_country} onChange={set("destination_country")} autoComplete="country-name" required error={errs.destination_country} />
           </div>
           <TextField label="Your name" optional value={f.name} onChange={set("name")} autoComplete="name" error={errs.name} />
           <SelectField
@@ -216,19 +229,18 @@ export function PublicInquiryPage() {
           <input type="text" name="website" value={f.website} onChange={set("website")} tabIndex={-1} autoComplete="off" style={{ position: "absolute", left: "-9999px" }} aria-hidden="true" />
           <div ref={consentRef}>
             <Check
-              label={
-                <span className="small">
-                  {consentInfo?.text ?? "I agree that you may keep these details to answer my inquiry."}{" "}
-                  {consentInfo?.privacyUrl && (
-                    <a href={consentInfo.privacyUrl} target="_blank" rel="noreferrer">
-                      Privacy notice
-                    </a>
-                  )}
-                </span>
-              }
+              label={<span className="small">{consentInfo?.text ?? "I agree that you may keep these details to answer my inquiry."}</span>}
               checked={consent}
               onChange={setConsent}
             />
+            {/* Outside the checkbox's label, so tapping the link never ticks the box (or the other way round). */}
+            {consentInfo?.privacyUrl && (
+              <p className="small" style={{ margin: "4px 0 0 26px" }}>
+                <a href={consentInfo.privacyUrl} target="_blank" rel="noreferrer">
+                  Read the privacy notice
+                </a>
+              </p>
+            )}
             {errs.consent && (
               <p className="small" style={{ color: "var(--bad)", margin: "6px 0 0" }} role="alert">
                 {errs.consent}

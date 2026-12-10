@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
@@ -16,6 +16,7 @@ import { TemplatesPage } from "./pages/Templates";
 import { UsersPage } from "./pages/Users";
 import { PublicInquiryPage } from "./pages/PublicInquiry";
 import { AccountPage, PasswordForm } from "./pages/Account";
+import logoMark from "../images/logo-mark.png";
 import { CommentsPage } from "./pages/Comments";
 
 // The biggest pages load only when first opened, so the first screen doesn't wait for all of them.
@@ -128,6 +129,8 @@ function SessionExpiredDialog() {
 export function App() {
   const { user, ready, sessionExpired } = useAuth();
   const loc = useLocation();
+  /** The app has been on screen this visit (so a later forced password change shouldn't replace the page). */
+  const appShown = useRef(false);
 
   if (loc.pathname.startsWith("/inquire")) return <PublicInquiryPage />;
   if (!ready)
@@ -139,7 +142,10 @@ export function App() {
   // Signed out: the home address shows the one-page overview, every other address asks to sign in.
   if (!user) return loc.pathname === "/" ? <LandingPage /> : <LoginPage />;
   // First sign-in with a password an administrator set: choose your own before anything else.
-  if (user.mustChangePassword) return <FirstPasswordPage />;
+  // First sign-in with a password an administrator set: the whole screen. If the app was already open (the session
+  // ended and they signed in again after a reset), it's shown over the page instead, so what they were doing stays.
+  if (user.mustChangePassword && !appShown.current) return <FirstPasswordPage />;
+  appShown.current = true;
 
   return (
     <>
@@ -165,9 +171,9 @@ export function App() {
         <Route path="logs/audit" element={<Guard perm="audit.view"><AuditLogPage /></Guard>} />
         <Route path="leads" element={<Guard perm="leads.view"><LeadsPage /></Guard>} />
         <Route path="leads/:id" element={<Guard perm="leads.view"><PerRecord>{page(<LeadDetailPage />)}</PerRecord></Guard>} />
-        <Route path="comments" element={<Guard perm="leads.view"><CommentsPage /></Guard>} />
+        <Route path="comments" element={<Guard perm="comments.view"><CommentsPage /></Guard>} />
         <Route path="templates" element={<Guard perm="templates.view"><TemplatesPage /></Guard>} />
-        <Route path="settings" element={<Guard anyOf={["settings.manage", "settings.brand"]}>{page(<SettingsPage />)}</Guard>} />
+        <Route path="settings" element={<Guard anyOf={["settings.manage", "settings.brand", "posts.compliance_signoff"]}>{page(<SettingsPage />)}</Guard>} />
         <Route path="users" element={<Guard perm="users.manage"><UsersPage /></Guard>} />
         <Route path="account" element={<AccountPage />} />
         <Route path="login" element={<Navigate to="/" replace />} />
@@ -175,6 +181,11 @@ export function App() {
       </Route>
     </Routes>
     {sessionExpired && <SessionExpiredDialog />}
+    {user.mustChangePassword && (
+      <div className="first-pw-over">
+        <FirstPasswordPage />
+      </div>
+    )}
     </>
   );
 }
@@ -195,16 +206,20 @@ function FirstPasswordPage() {
   return (
     <main className="first-pw">
       <div className="card soft stackv" style={{ gap: 14 }}>
+        <img className="mark mark-logo" src={logoMark} alt="" style={{ width: 40, height: 40 }} />
         <h1 className="section" style={{ margin: 0 }}>
           Welcome, {user?.name.split(" ")[0]}
         </h1>
         <p className="muted mt0">
           An administrator set your password, so choose your own before you start. Only you will know it.
         </p>
-        <PasswordForm currentLabel="Password you signed in with" onDone={() => void refresh()} />
-        <Button variant="quiet" icon="logout" onClick={() => void logout()}>
-          Sign out
-        </Button>
+        <PasswordForm currentLabel="Password you signed in with" autoFocus onDone={() => void refresh()} />
+        {/* Lined up with the form's button, on the left. */}
+        <div className="row">
+          <Button variant="quiet" icon="logout" onClick={() => void logout()}>
+            Sign out
+          </Button>
+        </div>
       </div>
     </main>
   );

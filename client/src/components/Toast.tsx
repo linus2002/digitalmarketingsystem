@@ -27,11 +27,13 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const hover = useRef(false);
   const focus = useRef(false);
   const gone = useRef(new Map<number, () => void>());
+  const withAction = useRef(new Set<number>());
   const remove = useCallback((id: number, viaAction = false) => {
     window.clearTimeout(timers.current.get(id)?.timer);
     timers.current.delete(id);
     const after = gone.current.get(id);
     gone.current.delete(id);
+    withAction.current.delete(id);
     if (!viaAction) after?.();
     setItems((xs) => xs.filter((x) => x.id !== id));
   }, []);
@@ -42,8 +44,19 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       const ms = t.ms ?? (t.bad ? 8000 : 4500);
       timers.current.set(id, { due: Date.now() + ms, left: ms, timer: paused.current ? undefined : window.setTimeout(() => remove(id), ms) });
       if (t.onGone) gone.current.set(id, t.onGone);
-      // At most four at a time: the oldest go (and their "gone" step runs, e.g. a delayed delete).
-      for (const old of [...timers.current.keys()].slice(0, -4)) remove(old);
+      if (t.action) withAction.current.add(id);
+      // At most four at a time. Plain messages make room first: a toast with Undo stays until its own time is up, so a
+      // burst of notifications can't make a delete final early. (Six at the very most.)
+      const live = [...timers.current.keys()];
+      let extra = live.length - 4;
+      for (const old of live) {
+        if (extra <= 0) break;
+        if (!withAction.current.has(old)) {
+          remove(old);
+          extra--;
+        }
+      }
+      for (const old of [...timers.current.keys()].slice(0, -6)) remove(old);
     },
     [remove],
   );

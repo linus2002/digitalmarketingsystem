@@ -83,28 +83,42 @@ metaWebhookRouter.post("/", webhookLimiter, (req, res) => {
   })();
 });
 
-/** Handles one saved delivery and marks it done (or records why it failed, for the next try). */
+/** How long a failed delivery waits before its next try (after 1, 2, 3… failures): 2 min, then 5, 15, 30, 60, 120, 240. */
+const RETRY_MINUTES = [2, 5, 15, 30, 60, 120, 240];
+const MAX_TRIES = RETRY_MINUTES.length + 1;
+
+/** Handles one saved delivery and marks it done (or records why it failed, and when to try again). */
 async function handleDelivery(text: string, inboxId: number | null) {
   try {
-    if (inboxId) await q("UPDATE webhook_inbox SET attempts=attempts+1 WHERE id=$1", [inboxId]);
+    // While this runs, the retry job leaves it alone (a slow Graph call or a long queue mustn't mean two copies).
+    if (inboxId) await q("UPDATE webhook_inbox SET attempts=attempts+1, next_try_at=now() + interval '15 minutes' WHERE id=$1", [inboxId]);
     await processWebhook(text);
     // Handled: the copy isn't needed any more (the message itself is kept, encrypted, with the inquiry).
     if (inboxId) await q("DELETE FROM webhook_inbox WHERE id=$1", [inboxId]);
   } catch (err) {
     log.error("Webhook processing failed", { error: errMsg(err) });
-    if (inboxId) await q("UPDATE webhook_inbox SET error=$2 WHERE id=$1", [inboxId, errMsg(err).slice(0, 500)]).catch(() => undefined);
+    if (inboxId)
+      await q(
+        `UPDATE webhook_inbox SET error=$2,
+           next_try_at = now() + (($3::int[])[LEAST(attempts, array_length($3::int[], 1))] || ' minutes')::interval WHERE id=$1`,
+        [inboxId, errMsg(err).slice(0, 500), RETRY_MINUTES],
+      ).catch(() => undefined);
   }
 }
 
-/** Background job: deliveries not handled within 2 minutes (the server restarted, or it failed) are tried again, 5 times at most. */
+/** Background job: deliveries not handled yet (the server restarted, or it failed) are tried again, with growing waits. */
 export async function processWebhookInbox() {
-  // Gave up after 5 tries (or left from before): not kept, so a message never lingers outside its inquiry.
-  const dropped = await q("DELETE FROM webhook_inbox WHERE attempts >= 5 OR processed_at IS NOT NULL OR received_at < now() - interval '1 day' RETURNING id");
+  // Gave up (about 8 hours of tries) or left from before: not kept, so a message never lingers outside its inquiry.
+  const dropped = await q("DELETE FROM webhook_inbox WHERE attempts >= $1 OR processed_at IS NOT NULL OR received_at < now() - interval '1 day' RETURNING id", [MAX_TRIES]);
   if (dropped.length) log.warn("Webhook deliveries dropped after failing repeatedly", { count: dropped.length });
+  // Claimed as they're picked (next try pushed back), so two servers or two runs never take the same one.
   const rows = await q<{ id: number; body: string }>(
-    "SELECT id, body FROM webhook_inbox WHERE processed_at IS NULL AND attempts < 5 AND received_at < now() - interval '2 minutes' ORDER BY id LIMIT 20",
+    `UPDATE webhook_inbox SET next_try_at = now() + interval '15 minutes'
+     WHERE id IN (SELECT id FROM webhook_inbox WHERE processed_at IS NULL AND attempts < $1 AND next_try_at <= now() ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)
+     RETURNING id, body`,
+    [MAX_TRIES],
   );
-  for (const r of rows) {
+  for (const r of rows.sort((a, b) => Number(a.id) - Number(b.id))) {
     const text = safeDecrypt(r.body) ?? (r.body.startsWith("{") ? r.body : null);
     if (text === null) {
       await q("DELETE FROM webhook_inbox WHERE id=$1", [r.id]);

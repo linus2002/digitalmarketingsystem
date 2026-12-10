@@ -5,7 +5,7 @@ import { useAuth } from "../lib/auth";
 import { ago, BUSINESS_TZ_LABEL, CONTACT_LABEL, fmtBiz, fmtDate, fromBizInput, LEAD_STATUS, SOURCE_LABEL, toBizInput } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
-import { Alert, Button, ConfirmModal, LoadError, Modal, PageHead, SelectField, Skeleton, StatusTag, Tag, TextArea, TextField } from "../components/ui";
+import { Alert, Button, ConfirmModal, Gone, LoadError, Modal, PageHead, SelectField, Skeleton, StatusTag, Tag, TextArea, TextField } from "../components/ui";
 import { LeaveGuard } from "../components/LeaveGuard";
 import "../styles/inquiries.css";
 
@@ -106,6 +106,28 @@ const MSG_STATUS: Record<string, string> = {
 
 const STAFF_ROLES = ["pharma_team", "lead_agent", "admin"];
 
+/** Words for activity entries that have no note of their own (never the raw type, like "update"). */
+const ACTIVITY_LABEL: Record<string, string> = {
+  update: "Details updated",
+  assign: "Owner changed",
+  review: "Review changed",
+  consent: "Consent recorded",
+  privacy: "Privacy request",
+  status: "Status changed",
+  message: "Message",
+};
+
+/** The status changes staff may make by hand (as on the server, routes/leads.ts TRANSITIONS): used to offer Undo. */
+const BACK_ALLOWED: Record<string, string[]> = {
+  awaiting_consent: ["closed", "opted_out"],
+  collecting: ["closed", "opted_out"],
+  new: ["in_progress", "waiting_customer", "closed", "opted_out"],
+  in_progress: ["new", "waiting_customer", "closed", "opted_out"],
+  waiting_customer: ["in_progress", "closed", "opted_out"],
+  closed: ["new", "in_progress", "opted_out"],
+  opted_out: [],
+};
+
 export function LeadDetailPage() {
   const { id } = useParams();
   const nav = useNavigate();
@@ -118,7 +140,7 @@ export function LeadDetailPage() {
   const [revealedFor, setRevealedFor] = useState<string | undefined>(undefined);
   const reveal = revealedFor === id;
   const setReveal = (on: boolean) => setRevealedFor(on ? id : undefined);
-  const { data, error, loading, reload } = useLoad(() => api<Detail>(`/leads/${id}`, { query: { reveal: reveal ? 1 : undefined } }), [id, reveal]);
+  const { data, error, errorStatus, loading, reload } = useLoad(() => api<Detail>(`/leads/${id}`, { query: { reveal: reveal ? 1 : undefined } }), [id, reveal]);
   const templates = useLoad(() => api<{ templates: Template[]; categories?: { value: string; label: string }[] }>("/templates"), []);
   const users = useLoad(() => api<{ users: { id: number; name: string; role: string }[] }>("/users/directory"), []);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
@@ -143,6 +165,7 @@ export function LeadDetailPage() {
   const [anonReason, setAnonReason] = useState("erasure_request");
   const [confirmStatus, setConfirmStatus] = useState<string | null>(null);
   const [confirmOwner, setConfirmOwner] = useState<{ to: number | null } | null>(null);
+  const [confirmAsk, setConfirmAsk] = useState(false);
   const threadRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -150,6 +173,17 @@ export function LeadDetailPage() {
   }, [data?.messages.length]);
 
   if (loading && !data) return <Skeleton rows={5} />;
+  if (error && !data && (errorStatus === 404 || errorStatus === 403))
+    return (
+      <Gone
+        status={errorStatus}
+        title="Inquiry"
+        back="/leads"
+        backLabel="Inquiries"
+        gone="This inquiry was removed."
+        notAllowed="It was reassigned to someone else, or it's no longer one you handle. Ask a manager if it should be yours."
+      />
+    );
   if (error && !data) return <LoadError error={error} retry={reload} />;
   if (!data) return null;
   const { lead, messages, activities, consents, replyWindow } = data;
@@ -157,6 +191,8 @@ export function LeadDetailPage() {
   const isChat = lead.source === "messenger" || lead.source === "instagram";
   const chatName = lead.source === "instagram" ? "Instagram" : "Messenger";
   const canReveal = data.canReveal ?? true;
+  /** Someone who acts only on their own inquiries, looking at one that isn't theirs. */
+  const mustClaim = !can("leads.view_all") && lead.assigned_to !== user?.id && !lead.anonymized_at;
   const optedOut = lead.status === "opted_out" || !!lead.opted_out_at;
   // Placeholders we can't fill here stay as {{…}}: the server fills them when the reply is sent.
   const vars: Record<string, string | undefined> = {
@@ -245,7 +281,9 @@ export function LeadDetailPage() {
   function changeStatus(next: string) {
     if (next === lead.status) return;
     if (next === "closed" || next === "opted_out") setConfirmStatus(next);
-    else void updateUndoable({ status: next }, { status: lead.status }, lead.status === "closed" ? "Inquiry reopened" : "Status updated", "status");
+    // Undo only where the way back is allowed (e.g. "waiting" can't go back to "new"): otherwise a plain message.
+    else if (BACK_ALLOWED[next]?.includes(lead.status)) void updateUndoable({ status: next }, { status: lead.status }, lead.status === "closed" ? "Inquiry reopened" : "Status updated", "status");
+    else void update({ status: next }, lead.status === "closed" ? "Inquiry reopened" : "Status updated", "status");
   }
 
   return (
@@ -310,6 +348,23 @@ export function LeadDetailPage() {
         </div>
       )}
 
+      {/* Agents act only on inquiries they've taken: say so up front, with the button, instead of failing later. */}
+      {mustClaim && (
+        <div style={{ marginBottom: 16 }}>
+          {lead.assigned_to ? (
+            <Alert tone="info" title={`${lead.assigned_name ?? "Someone else"} is handling this inquiry`}>
+              Only its owner can reply or add notes. Ask a manager if it should be yours.
+            </Alert>
+          ) : (
+            <Alert tone="info" title="This inquiry isn't assigned to anyone yet">
+              Take it to reply, add notes and see the person's contact details.{" "}
+              <Button size="sm" variant="primary" loading={busy === "owner"} disabled={!!busy} onClick={() => void update({ assigned_to: user!.id }, "It's yours now", "owner")}>
+                Take this inquiry
+              </Button>
+            </Alert>
+          )}
+        </div>
+      )}
       <div className="grid g-side">
         <div className="stackv" style={{ gap: 20 }}>
           <div className="board">
@@ -359,7 +414,7 @@ export function LeadDetailPage() {
               ))}
             </div>
 
-            {can("leads.reply") && !closed && (
+            {can("leads.reply") && !closed && !mustClaim && (
               <div className="mt24">
                 <hr className="split" />
                 {isChat && appStatus?.messengerTestMode && (
@@ -428,7 +483,7 @@ export function LeadDetailPage() {
 
           <div className="board">
             <h2 className="section">Activity</h2>
-            {can("leads.manage") && !lead.anonymized_at && (
+            {can("leads.manage") && !lead.anonymized_at && !mustClaim && (
               <div className="row mt16" style={{ alignItems: "flex-end" }}>
                 <div className="grow">
                   <TextField label="Add a note" value={note} onChange={(e) => setNote(e.target.value)} placeholder="e.g. Called the supplier, waiting for stock confirmation" />
@@ -453,7 +508,7 @@ export function LeadDetailPage() {
                     <Icon name={a.type === "note" ? "edit" : a.type === "assign" ? "users" : a.type === "review" ? "shield" : a.type === "consent" ? "check" : "clock"} />
                   </span>
                   <div>
-                    <b>{a.note ?? (lead.anonymized_at ? "Details removed" : a.type === "note" ? "Note removed" : a.type)}</b>
+                    <b>{a.note ?? (lead.anonymized_at ? "Details removed" : a.type === "note" ? "Note removed" : (ACTIVITY_LABEL[a.type] ?? "Updated"))}</b>
                     <div className="meta">{a.user_name ?? "System"}</div>
                   </div>
                   <time>{ago(a.created_at)}</time>
@@ -536,8 +591,15 @@ export function LeadDetailPage() {
                   Mark review done
                 </Button>
               )}
-              {!lead.needs_review && !optedOut && (
-                <Button variant="quiet" icon="shield" loading={busy === "review"} disabled={!!busy && busy !== "review"} onClick={() => void update({ needs_review: true }, "Sent to the pharmaceutical team", "review")}>
+              {!lead.needs_review && !optedOut && !mustClaim && (
+                <Button
+                  variant="quiet"
+                  icon="shield"
+                  loading={busy === "review"}
+                  disabled={!!busy && busy !== "review"}
+                  // One-way for people who can't clear it again: asked first.
+                  onClick={() => (reviewer ? void update({ needs_review: true }, "Sent to the pharmaceutical team", "review") : setConfirmAsk(true))}
+                >
                   Ask the pharmaceutical team
                 </Button>
               )}
@@ -556,7 +618,7 @@ export function LeadDetailPage() {
                     <div>
                       <b>{c.action === "granted" ? "Agreed" : c.action === "declined" ? "Declined" : "Withdrew"}</b>
                       <div className="meta">
-                        {c.channel} · version {c.consent_version ?? "—"}
+                        {SOURCE_LABEL[c.channel] ?? c.channel} · version {c.consent_version ?? "—"}
                       </div>
                     </div>
                     <time>{fmtDate(c.created_at)}</time>
@@ -588,6 +650,18 @@ export function LeadDetailPage() {
         >
           {confirmStatus === "opted_out" && <p className="small muted" style={{ margin: "0 0 8px" }}>Use this when the person asked us, by phone or in writing, to stop contacting them. It's recorded in their consent history.</p>}
         </ConfirmModal>
+      )}
+      {confirmAsk && (
+        <ConfirmModal
+          title="Ask the pharmaceutical team?"
+          warning="Your replies on this inquiry then wait for their approval, and only they can clear it."
+          confirmLabel="Ask them"
+          busy={busy === "review"}
+          onClose={() => setConfirmAsk(false)}
+          onConfirm={async () => {
+            if (await update({ needs_review: true }, "Sent to the pharmaceutical team", "review")) setConfirmAsk(false);
+          }}
+        />
       )}
       {confirmOwner && (
         <ConfirmModal

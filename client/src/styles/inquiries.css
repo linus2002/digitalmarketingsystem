@@ -70,3 +70,17 @@
   .cm-table .cm-actions > * { width: 100%; }
   .cm-from .name, .cm-from .sub { white-space: normal; }
 }
+
+/* Inquiries on a phone: each inquiry is a card (medicine, ref, tags, status, owner, last activity), and the number
+   cards shrink to a 2 × 2 grid since the tabs carry the counts too. */
+@media (max-width: 640px) {
+  .leads-table, .leads-table tbody, .leads-table tr, .leads-table td { display: block; width: 100%; }
+  .leads-table thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
+  .leads-table tr { padding: 12px 14px; border-bottom: 1px solid var(--rule); }
+  .leads-table td { padding: 0; border: 0; white-space: normal; }
+  .leads-table td + td { margin-top: 6px; }
+  .leads-kpis { grid-template-columns: 1fr 1fr !important; gap: 10px; }
+  .leads-kpis .kpi p, .leads-kpis .note { display: none; }
+  .leads-kpis .card { padding: 12px 14px; }
+}
+.cm-quote { margin: 8px 0; padding: 10px 14px; border-left: 3px solid var(--rule); background: var(--soft); white-space: pre-wrap; }

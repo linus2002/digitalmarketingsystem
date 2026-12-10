@@ -66,7 +66,7 @@ export async function autoAssign(leadId: number, needsReview: boolean, db: Db = 
   if (!changed.length) return null; // someone already owns it: nothing changed, nothing to log
   await addActivity(leadId, "assign", `Assigned automatically to ${pick.name}`, null, db);
   // No personal details in the notification: just where to look.
-  await notify([pick.id], { kind: "lead.assigned", title: "A new inquiry was assigned to you", body: `Inquiry #${leadId} is waiting for a reply.`, link: `/leads/${leadId}` });
+  await notify([pick.id], { kind: "lead.assigned", title: "A new inquiry was assigned to you", body: `INQ-${String(leadId).padStart(6, "0")} is waiting for a reply.`, link: `/leads/${leadId}` });
   return pick.id;
 }
 
@@ -161,7 +161,7 @@ export async function deliver(
     /** The assistant's acknowledgement of STOP/DELETE: allowed even though the person opted out. */
     systemAck?: boolean;
   },
-): Promise<{ status: "sent" | "logged" | "blocked" | "failed"; error?: string }> {
+): Promise<{ status: "sent" | "logged" | "blocked" | "failed"; error?: string; uncertain?: boolean }> {
   const save = async (status: string, error: string | null, mid: string | null) => {
     if (opts.existingMessageId) {
       await q(`UPDATE lead_messages SET status=$2, error=$3, meta_mid=$4, sent_at=CASE WHEN $2 IN ('sent','logged') THEN now() END WHERE id=$1`, [
@@ -179,7 +179,11 @@ export async function deliver(
     }
   };
 
-  // Nothing goes to someone who opted out, whatever the channel (except the STOP/DELETE confirmation itself).
+  // Nothing goes to someone who opted out, whatever the channel (except the STOP/DELETE confirmation itself). Read
+  // again now, not from when the request started: a STOP that arrived meanwhile (say, while a reviewer was approving)
+  // must stop this reply too.
+  const now = await one<{ status: string; opted_out_at: Date | null; bot_state: string | null }>("SELECT status, opted_out_at, bot_state FROM leads WHERE id=$1", [lead.id]);
+  if (now) Object.assign(lead, now);
   if (isOptedOut(lead) && !opts.systemAck) {
     const reason = "This person opted out of messages.";
     await save("blocked", reason, null);
@@ -203,9 +207,13 @@ export async function deliver(
     const r = await sendMessengerText(lead.psid, text, { messagingType: w.messagingType, tag: w.tag, quickReplies: opts.quickReplies });
     sent = { messageId: r.messageId ?? null };
   } catch (err) {
-    await save("failed", errMsg(err), null);
-    log.warn("Messenger send failed", { leadId: lead.id, error: errMsg(err) });
-    return { status: "failed", error: errMsg(err) };
+    // No answer from Facebook (a timeout, a server error): it may have been delivered. Said so, and not offered for
+    // sending again, so the person doesn't get the same message twice.
+    const uncertain = !!(err as { uncertain?: boolean }).uncertain;
+    const error = uncertain ? `${errMsg(err)} It may have reached them: check the conversation in Meta Business Suite before sending it again.` : errMsg(err);
+    await save("failed", error, null);
+    log.warn("Messenger send failed", { leadId: lead.id, error: errMsg(err), uncertain });
+    return { status: "failed", error, uncertain };
   }
   // It's delivered. A database error from here on must never put it back for approval (it would be sent twice):
   // try saving once more, and otherwise only log it.

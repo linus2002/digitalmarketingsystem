@@ -30,6 +30,7 @@ export function ScheduleCheckNote({
 }) {
   const { can } = useAuth();
   const [check, setCheck] = useState<ScheduleCheck | null>(null);
+  const [failed, setFailed] = useState(false);
   const seq = useRef(0);
   const key = `${at}|${postId}|${platforms?.join(",")}|${text?.length}`;
   useEffect(() => {
@@ -37,8 +38,16 @@ export function ScheduleCheckNote({
     const t = setTimeout(() => {
       const n = ++seq.current;
       checkAt({ at, postId, platforms, text })
-        .then((r) => n === seq.current && setCheck(r))
-        .catch(() => undefined);
+        .then((r) => {
+          if (n !== seq.current) return;
+          setCheck(r);
+          setFailed(false);
+        })
+        .catch(() => {
+          if (n !== seq.current) return;
+          setCheck(null);
+          setFailed(true);
+        });
     }, 400);
     return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -52,6 +61,8 @@ export function ScheduleCheckNote({
     lastBlackout.current = k;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [check?.blackout?.key, check]);
+  // Said, not silently skipped: without the check nobody is warned about a no-post date or a busy day.
+  if (at && !check && failed) return <p className="note mt0">Couldn't check this time for no-post dates and busy days. Scheduling still refuses a no-post date.</p>;
   if (!at || !check) return null;
   const events = check.events.filter((e) => e.kind !== "payday");
   if (!check.blackout && !check.warnings.length && !events.length) return null;
@@ -81,7 +92,7 @@ export function ScheduleCheckNote({
 }
 
 /** "Add to queue": the next open time from Settings → Scheduling. */
-export function QueueButton({ postId, disabled, onDone }: { postId: number; disabled?: boolean; onDone: () => void }) {
+export function QueueButton({ postId, disabled, onDone, onBusy }: { postId: number; disabled?: boolean; onDone: () => void; onBusy?: (busy: boolean) => void }) {
   const toast = useToast();
   const next = useLoad(() => api<{ at: string | null }>("/schedule/queue/next", { query: { postId } }), [postId]);
   const [busy, setBusy] = useState(false);
@@ -91,9 +102,11 @@ export function QueueButton({ postId, disabled, onDone }: { postId: number; disa
         variant="secondary"
         icon="list"
         loading={busy}
-        disabled={disabled || !next.data?.at}
+        // Off only when there's really no open time; if that couldn't be loaded, pressing it still asks the server.
+        disabled={disabled || (!!next.data && !next.data.at)}
         onClick={async () => {
           setBusy(true);
+          onBusy?.(true);
           try {
             const r = await api<{ at: string }>(`/posts/${postId}/queue`, { body: {} });
             toast.ok("Added to the queue", `It goes out ${fmtBiz(r.at)} (${BUSINESS_TZ_LABEL}).`);
@@ -102,13 +115,20 @@ export function QueueButton({ postId, disabled, onDone }: { postId: number; disa
             toast.err("Couldn't queue it", (e as Error).message);
           } finally {
             setBusy(false);
+            onBusy?.(false);
           }
         }}
       >
         Add to queue
       </Button>
       <span className="note mt0">
-        {next.data?.at ? `Next open time: ${fmtBiz(next.data.at)}` : next.loading ? "" : "No open queue time. Add posting times in Settings → Scheduling."}
+        {next.data?.at
+          ? `Next open time: ${fmtBiz(next.data.at)}`
+          : next.error
+            ? "Couldn't load the next open time."
+            : next.loading || !next.data
+              ? ""
+              : "No open queue time. Add posting times in Settings → Scheduling."}
       </span>
     </div>
   );

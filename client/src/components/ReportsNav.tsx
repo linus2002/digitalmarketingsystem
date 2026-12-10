@@ -6,7 +6,7 @@ import { useAuth } from "../lib/auth";
 // its own sidebar entry, so it isn't repeated here.
 const TABS = [
   { to: "/reports", label: "Overview", perm: "reports.view", end: true },
-  { to: "/reports/digest", label: "Weekly digests", perm: "reports.view", end: false },
+  { to: "/reports/digest", label: "Weekly digest", perm: "reports.view", end: false },
   { to: "/logs/publishing", label: "Publish log", perm: "logs.view", end: false },
 ] as const;
 

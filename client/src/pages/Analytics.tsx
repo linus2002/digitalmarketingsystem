@@ -43,7 +43,10 @@ export function AnalyticsPage() {
   const { can, user } = useAuth();
   const isAdmin = user?.role === "admin";
   const toast = useToast();
-  const [days, setDays] = useState<"7" | "28" | "90">("28");
+  // 7, 28 or 90 days, or "Custom": any number of days from 7 to 90 (what's kept of the Page's daily numbers).
+  const [days, setDays] = useState("28");
+  const [custom, setCustom] = useState(false);
+  const [customDays, setCustomDays] = useState("14");
   const { data, error, loading, reload } = useLoad(() => api<Overview>("/analytics/overview", { query: { days } }), [days]);
   const [syncing, setSyncing] = useState(false);
   const [synced, setSynced] = useState(0);
@@ -83,7 +86,45 @@ export function AnalyticsPage() {
         }
         actions={
           <>
-            <Seg label="Period" value={days} onChange={setDays} options={[{ value: "7", label: "7 days" }, { value: "28", label: "28 days" }, { value: "90", label: "90 days" }]} />
+            <Seg
+              label="Period"
+              value={custom ? "custom" : days}
+              onChange={(v) => {
+                if (v === "custom") {
+                  setCustom(true);
+                  setDays(customDays);
+                } else {
+                  setCustom(false);
+                  setDays(v);
+                }
+              }}
+              options={[
+                { value: "7", label: "7 days" },
+                { value: "28", label: "28 days" },
+                { value: "90", label: "90 days" },
+                { value: "custom", label: "Custom" },
+              ]}
+            />
+            {custom && (
+              <label className="row small" style={{ gap: 6, alignSelf: "center" }}>
+                Last
+                <input
+                  className="input"
+                  type="number"
+                  min={7}
+                  max={90}
+                  style={{ width: 72, height: 36 }}
+                  value={customDays}
+                  aria-label="Number of days (7 to 90)"
+                  onChange={(e) => {
+                    setCustomDays(e.target.value);
+                    const n = Number(e.target.value);
+                    if (Number.isInteger(n) && n >= 7 && n <= 90) setDays(String(n));
+                  }}
+                />
+                days
+              </label>
+            )}
             {can("analytics.sync") && (
               <Button variant="primary" icon="refresh" loading={syncing} onClick={sync}>
                 Sync now

@@ -17,7 +17,12 @@ usersRouter.get("/directory", async (_req, res) => {
 });
 
 usersRouter.get("/", requirePerm("users.manage"), async (_req, res) => {
-  const users = await q("SELECT id, email, name, role, is_active, last_login_at, created_at FROM users ORDER BY created_at");
+  // open_leads: inquiries still assigned to them (shown before turning someone off, so nothing is left with nobody).
+  const users = await q(
+    `SELECT u.id, u.email, u.name, u.role, u.is_active, u.last_login_at, u.created_at,
+            (SELECT count(*)::int FROM leads l WHERE l.assigned_to = u.id AND l.status NOT IN ('closed','opted_out')) AS open_leads
+     FROM users u ORDER BY u.created_at`,
+  );
   res.json({ users, roles: ROLES.map((r) => ({ value: r, label: ROLE_LABELS[r] })) });
 });
 

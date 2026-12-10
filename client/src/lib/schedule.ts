@@ -97,7 +97,8 @@ export function fmtHHMM(t: string) {
 }
 
 export const checkAt = (q: { at: string; postId?: number; platforms?: string[]; text?: string }) =>
-  api<ScheduleCheck>("/schedule/check", { query: { at: q.at, postId: q.postId, platforms: q.platforms?.join(","), text: q.text?.slice(0, 12_000) } });
+  // Sent in the body: a long post's text doesn't fit in an address.
+  api<ScheduleCheck>("/schedule/check", { body: { at: q.at, postId: q.postId, platforms: q.platforms?.join(","), text: q.text?.slice(0, 12_000) } });
 
 /** "Wed 4 Feb" (or with the year) for a "YYYY-MM-DD" day, without the viewer's time zone moving it. */
 export const fmtDay = (day: string, withYear = false) =>

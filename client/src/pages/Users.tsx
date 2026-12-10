@@ -12,6 +12,8 @@ interface U {
   role: string;
   is_active: boolean;
   last_login_at: string | null;
+  /** Inquiries still assigned to them. */
+  open_leads?: number;
 }
 
 const ROLE_HINT: Record<string, string> = {
@@ -143,7 +145,7 @@ export function UsersPage() {
               autoComplete="new-password"
               value={edit.password ?? ""}
               onChange={(e) => setEdit({ ...edit, password: e.target.value })}
-              hint="At least 12 characters, with letters and a number."
+              hint={`At least 12 characters, with letters and a number. ${edit.id && edit.id !== me?.id ? "They'll be asked to choose their own at their next sign-in." : edit.id ? "" : "They'll be asked to choose their own at their first sign-in."}`.trim()}
             />
             {edit.id && edit.id !== me?.id && (
               <SelectField
@@ -155,6 +157,12 @@ export function UsersPage() {
                   { value: "0", label: "Turned off (can't sign in)" },
                 ]}
               />
+            )}
+            {/* Turning someone off: say what they still hold, so it can be handed over first. */}
+            {edit.id && edit.is_active === false && (edit.open_leads ?? 0) > 0 && (
+              <Alert tone="warn" title={`${edit.name} still owns ${edit.open_leads} open inquir${edit.open_leads === 1 ? "y" : "ies"}`}>
+                They stay assigned to them and nobody else is told. Open each one under Inquiries and change its Owner before turning the account off.
+              </Alert>
             )}
           </div>
         </Modal>

@@ -153,7 +153,10 @@ export function BriefPage() {
         <Skeleton rows={6} />
       ) : !list.data?.briefs.length ? (
         <div className="board">
-          <Empty title="No brief yet">The first one is written automatically at 7:00 AM, or press "Write today's brief" to make one now.</Empty>
+          <Empty title="No brief yet">
+            The first one is written automatically at 7:00 AM.{" "}
+            {canWrite ? 'Or press "Write today\'s brief" to make one now.' : "A manager can write it sooner."}
+          </Empty>
         </div>
       ) : one.error ? (
         <LoadError error={one.error} retry={one.reload} />

@@ -358,7 +358,9 @@ export async function createBrief(day: string, userId: number | null, opts: { no
   running.add(day);
   try {
     const stats = await gatherBrief(day);
-    let actions = planActions(stats);
+    // The fresh plan, kept apart: the decisions are merged in again under the lock below, from what's saved then.
+    const planned = planActions(stats);
+    let actions = planned;
     const old = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1", [day]);
     if (old) {
       const decided = new Map(old.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
@@ -385,9 +387,12 @@ export async function createBrief(day: string, userId: number | null, opts: { no
     // writing keep their decision (and aren't offered again as pending).
     const row = await tx(async (c) => {
       const cur = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1 FOR UPDATE", [day], c);
+      // From the fresh plan, not from the copy merged before the AI wrote: an idea someone set back to pending
+      // meanwhile stays pending.
+      actions = planned;
       if (cur) {
         const decided = new Map(cur.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
-        actions = [...actions.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !actions.some((x) => x.id === a.id))];
+        actions = [...planned.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !planned.some((x) => x.id === a.id))];
       }
       return one<{ id: number }>(
         `INSERT INTO briefs (day, stats, summary, actions, written_by, ai_error, created_by)

@@ -165,7 +165,7 @@ const toMin = (hhmm: string) => {
 const fromMin = (m: number) => `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
 /** The app's one date style (as on the screens): "Fri 4 Dec, 2:30 PM", Philippine time unless another zone is given. */
 export const fmtPh = (d: Date, timeZone = "Asia/Manila", opts: Intl.DateTimeFormatOptions = { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) =>
-  new Intl.DateTimeFormat("en-GB", { timeZone, hour12: true, ...opts }).format(d).replace(/\s?\b(am|pm)\b/i, (m) => ` ${m.trim().toUpperCase()}`);
+  new Intl.DateTimeFormat("en-GB", { timeZone, hourCycle: "h12", ...opts }).format(d).replace(/\s?\b(am|pm)\b/i, (m) => ` ${m.trim().toUpperCase()}`);
 
 function dayAllowed(r: ScheduleRules, date: string): boolean {
   const wd = weekday(date);

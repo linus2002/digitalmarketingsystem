@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { ipv6Words } from "../lib/safeFetch.js";
 import bcrypt from "bcryptjs";
 import rateLimit from "express-rate-limit";
 import { z } from "zod";
@@ -13,9 +14,21 @@ export const authRouter = Router();
 
 const tooMany = { error: "Too many sign-in attempts. Wait 15 minutes and try again." };
 
+/**
+ * The address a limit counts by. An IPv6 address counts by its /64 network: one connection usually holds a whole /64,
+ * so counting single addresses would let someone guess from a new address every time.
+ */
+export function addrKey(ip: string | undefined): string {
+  if (!ip) return "-";
+  const h = ip.toLowerCase();
+  if (!h.includes(":") || /^::ffff:\d/.test(h)) return h.replace(/^::ffff:/, "");
+  const w = ipv6Words(h);
+  return w ? `${w.slice(0, 4).map((x) => x.toString(16)).join(":")}::/64` : h;
+}
+
 // Per IP address. These counters live in this process's memory (they reset on restart and aren't shared
 // between several app processes). Behind a reverse proxy set TRUST_PROXY=true, or every visitor shares the proxy's IP.
-const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: tooMany });
+const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: tooMany, keyGenerator: (req) => addrKey(req.ip) });
 
 // Per account and address: someone guessing at an account only slows themselves down, never the account's owner
 // signing in from their own computer.
@@ -27,7 +40,7 @@ const accountLimiter = rateLimit({
   message: tooMany,
   keyGenerator: (req) => {
     const email = typeof req.body?.email === "string" ? req.body.email.trim().toLowerCase().slice(0, 200) : "";
-    return `acct:${email || "-"}|${req.ip ?? "-"}`;
+    return `acct:${email || "-"}|${addrKey(req.ip)}`;
   },
   // Successful sign-ins don't use up the account's allowance.
   skipSuccessfulRequests: true,
@@ -59,18 +72,22 @@ const accountCeiling = rateLimit({
  * Wrong passwords lock an account for 15 minutes, but only from the address they came from: anyone who knows an
  * email address could otherwise lock its owner (an administrator, say) out on purpose. In this process's memory.
  */
-const lockouts = new Map<string, { fails: number; until: number }>();
+const lockouts = new Map<string, { fails: number; until: number; at: number }>();
 // By the email typed (not the account), so an address that has no account locks the same way and the lock gives
 // nothing away about which emails exist.
-const lockKey = (email: string, ip: string | undefined) => `${email}|${ip ?? "-"}`;
+const lockKey = (email: string, ip: string | undefined) => `${email}|${addrKey(ip)}`;
 const lockedHere = (key: string) => (lockouts.get(key)?.until ?? 0) > Date.now();
 function failedHere(key: string) {
   const now = Date.now();
   const cur = lockouts.get(key);
   const fails = (cur && cur.until <= now && cur.until > 0 ? 0 : (cur?.fails ?? 0)) + 1;
-  lockouts.set(key, fails >= MAX_FAILS ? { fails: 0, until: now + LOCK_MINUTES * 60_000 } : { fails, until: 0 });
-  // Keep the map small: forget entries whose lock ended long ago.
-  if (lockouts.size > 5000) for (const [k, v] of lockouts) if (v.until < now - 3_600_000) lockouts.delete(k);
+  lockouts.set(key, fails >= MAX_FAILS ? { fails: 0, until: now + LOCK_MINUTES * 60_000, at: now } : { fails, until: 0, at: now });
+  // Keep the map small: forget locks that ended an hour ago and counts nobody added to for 15 minutes. Fresh counts
+  // stay, so filling the map with made-up emails can't wipe someone's wrong-password count.
+  if (lockouts.size > 5000)
+    for (const [k, v] of lockouts) if ((v.until > 0 && v.until < now - 3_600_000) || (v.until === 0 && v.at < now - LOCK_MINUTES * 60_000)) lockouts.delete(k);
+  // Still huge (a flood): the oldest go first, never one that's locked right now.
+  if (lockouts.size > 50_000) for (const [k, v] of lockouts) if (lockouts.size > 40_000 && v.until <= now) lockouts.delete(k);
 }
 
 const DUMMY_HASH = bcrypt.hashSync("not-a-real-password-0", 12);

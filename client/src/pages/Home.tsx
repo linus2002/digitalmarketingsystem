@@ -41,6 +41,8 @@ function GettingStarted() {
   if (can("posts.edit")) steps.push({ text: "Write a post, or plan one on the calendar, then press Send for review. Another person approves it before it goes out.", to: "/posts/new", link: "New post" });
   if (can("posts.approve")) steps.push({ text: "Posts waiting for your approval are counted next to Posts in the menu. You can't approve your own.", to: "/posts?status=in_review&for=me", link: "Waiting for you" });
   if (can("posts.compliance_signoff")) steps.push({ text: "Wording the compliance check blocks waits for your sign-off. It's counted next to Posts in the menu.", to: "/posts?status=review&for=signoff", link: "Needs your sign-off" });
+  if (can("leads.view") && !can("leads.view_all"))
+    steps.push({ text: "Take an inquiry from Unassigned (open it and press Take this inquiry), then reply. Only an inquiry's owner can answer it.", to: "/leads?filter=unassigned", link: "Unassigned inquiries" });
   if (can("leads.view")) steps.push({ text: "Answer inquiries and comments. Prescription, medical and availability questions go to the pharmaceutical team first.", to: "/leads", link: "Inquiries" });
   if (can("reports.view") || can("analytics.view")) steps.push({ text: "See how posts are doing, and read the morning brief each day.", to: can("reports.view") ? "/brief" : "/analytics", link: can("reports.view") ? "Morning brief" : "Analytics" });
   if (!steps.length) return null;
@@ -228,7 +230,7 @@ export function HomePage() {
                     sub="Next 7 days"
                     value={data.posts.scheduled_week}
                     to="/calendar"
-                    note={data.posts.in_review ? `${data.posts.in_review} more waiting for approval` : "Nothing waiting for approval"}
+                    note={data.posts.in_review ? `Not counted: ${data.posts.in_review} still waiting for approval` : "Nothing waiting for approval"}
                   />
                   <GlowCard
                     tone="green"
@@ -372,8 +374,8 @@ export function HomePage() {
                       ))}
                     </ol>
                   ) : (
-                    <Empty title="Nothing scheduled" action={can("posts.edit") ? <LinkButton to="/posts/new" size="sm" variant="primary" icon="plus">Plan a post</LinkButton> : undefined}>
-                      Approved posts you schedule appear here.
+                    <Empty title="Nothing scheduled" action={can("posts.edit") ? <LinkButton to="/posts/new" size="sm" variant="primary" icon="plus">Write a post</LinkButton> : undefined}>
+                      Posts appear here once they're approved and scheduled.{can("posts.edit") ? " Write one and send it for review." : ""}
                     </Empty>
                   )}
                 </div>
@@ -393,7 +395,8 @@ export function HomePage() {
                         {data.trends.topics.map((t) => (
                           <li key={t.rank} className="row" style={{ gap: 10 }}>
                             <span className="code">{t.rank}</span>
-                            <span className="grow">{t.label}</span>
+                            {/* Opens Trending topics, where each topic has its details and Draft buttons. */}
+                            <span className="grow">{can("trends.view") ? <Link to="/trends">{t.label}</Link> : t.label}</span>
                             <Tag tone="outline">{t.category}</Tag>
                           </li>
                         ))}

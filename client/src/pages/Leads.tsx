@@ -34,8 +34,8 @@ interface Stats {
   categories: { value: string; label: string }[];
 }
 
-type View = "all" | "review" | "mine" | "unassigned" | "followups" | "closed";
-const VIEWS: View[] = ["all", "review", "mine", "unassigned", "followups", "closed"];
+type View = "all" | "review" | "mine" | "waiting" | "unassigned" | "followups" | "closed";
+const VIEWS: View[] = ["all", "review", "mine", "waiting", "unassigned", "followups", "closed"];
 
 /** Maps zod issues from the server ({ path, message }[]) to field errors. */
 function fieldErrors(e: unknown): Record<string, string> {
@@ -83,7 +83,8 @@ export function LeadsPage() {
   // matches the box apart from spaces, leave the box alone (otherwise a space being typed at the end vanished).
   useEffect(() => setQInput((cur) => (cur.trim() === q ? cur : q)), [q]);
 
-  const stats = useLoad(() => api<Stats>("/leads/stats"), []);
+  // Counted again whenever the list changes, so the tab counts don't go stale after handling inquiries.
+  const stats = useLoad(() => api<Stats>("/leads/stats"), [view, q, category]);
   const { data, error, loading, reload } = useLoad(() => api<{ leads: LeadRow[] }>("/leads", { query: { view, q, category } }), [view, q, category]);
   const s = stats.data?.stats;
   const refreshing = loading && !!data;
@@ -102,7 +103,7 @@ export function LeadsPage() {
         </div>
       )}
       {s && (
-        <div className="grid g4" style={{ marginBottom: 16 }}>
+        <div className="grid g4 leads-kpis" style={{ marginBottom: 16 }}>
           <KpiCard strong title="Open" sub={`${s.this_week} new this week`} value={s.open} note={`${s.new} not picked up yet`} to={viewLink("all")} />
           <KpiCard
             title="Needs pharmaceutical review"
@@ -141,6 +142,8 @@ export function LeadsPage() {
         tabs={[
           { value: "review", label: "Needs review", n: s?.needs_review },
           { value: "mine", label: "Mine" },
+          // Agents: their inquiries where the customer is waiting on a reply (what the menu badge counts).
+          ...(!can("leads.view_all") ? [{ value: "waiting" as const, label: "Waiting on me" }] : []),
           { value: "unassigned", label: "Unassigned", n: s?.unassigned },
           { value: "followups", label: "Follow-ups", n: s?.followups },
           { value: "all", label: "All open", n: s?.open },
@@ -177,7 +180,7 @@ export function LeadsPage() {
           </div>
         ) : data?.leads.length ? (
           <div className="table-scroll">
-            <table>
+            <table className="leads-table">
               <thead>
                 <tr>
                   <th>Inquiry</th>
@@ -221,7 +224,7 @@ export function LeadsPage() {
                           </Tag>
                         )}
                         {l.pending_reviews > 0 && <Tag tone="info">{l.pending_reviews} reply waiting</Tag>}
-                        {(l.priority === "high" || l.priority === "urgent") && <Tag tone="bad">{l.priority}</Tag>}
+                        {(l.priority === "high" || l.priority === "urgent") && <Tag tone="bad">{l.priority === "urgent" ? "Urgent" : "High priority"}</Tag>}
                       </div>
                     </td>
                     <td>

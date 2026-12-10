@@ -46,9 +46,34 @@ settingsRouter.put("/brand", requirePerm("settings.brand"), async (req, res) => 
     }),
     req.body,
   );
-  await setSetting("brand", b, req.user!.id);
+  // The compliance rules (banned words, disclaimers, restricted medicines) gate approval, so they're the pharmaceutical
+  // team's to set (PUT /compliance), not the brand managers whose posts they gate: kept as saved here.
+  const cur = await getBrand();
+  const kept = { ...b, bannedPhrases: cur.bannedPhrases, requiredDisclaimer: cur.requiredDisclaimer, restrictedMedicines: cur.restrictedMedicines, topicDisclaimers: cur.topicDisclaimers };
+  await setSetting("brand", kept, req.user!.id);
   await audit(req, "settings.brand_updated", "settings", "brand");
-  res.json({ brand: b });
+  res.json({ brand: kept });
+});
+
+/** The compliance rules: set by the pharmaceutical team (or an administrator), read by everyone. */
+settingsRouter.put("/compliance", requirePerm("posts.compliance_signoff"), async (req, res) => {
+  const list = z.array(z.string().max(200)).max(50);
+  const b = parse(
+    z.object({
+      bannedPhrases: list,
+      requiredDisclaimer: z.string().max(400),
+      restrictedMedicines: z.array(z.string().trim().min(2).max(120)).max(300).default([]),
+      topicDisclaimers: z
+        .array(z.object({ when: z.array(z.string().trim().min(2).max(80)).min(1).max(30), text: z.string().trim().min(3).max(400) }))
+        .max(20)
+        .default([]),
+    }),
+    req.body,
+  );
+  const next = { ...(await getBrand()), ...b };
+  await setSetting("brand", next, req.user!.id);
+  await audit(req, "settings.compliance_updated", "settings", "brand", { restricted: b.restrictedMedicines.length, banned: b.bannedPhrases.length });
+  res.json({ brand: next });
 });
 
 // Tracked links in published posts (short links with UTM tags). Brand managers decide, like the other posting rules.

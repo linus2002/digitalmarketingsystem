@@ -145,7 +145,10 @@ export function DigestPage() {
         <Skeleton rows={6} />
       ) : !list.data?.digests.length ? (
         <div className="board">
-          <Empty title="No digests yet">The first one is written automatically next Monday at 8:00 AM, or press "Write last week's digest" to make one now.</Empty>
+          <Empty title="No digests yet">
+            The first one is written automatically next Monday at 8:00 AM.{" "}
+            {canWrite ? 'Or press "Write last week\'s digest" to make one now.' : "A manager can write it sooner."}
+          </Empty>
         </div>
       ) : one.error ? (
         <LoadError error={one.error} retry={one.reload} />
