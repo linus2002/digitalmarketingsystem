@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useSearchParams, useLocation } from "react-router-dom";
 import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { bizToday, BUSINESS_TZ, BUSINESS_TZ_LABEL, fmtPh, POST_STATUS } from "../lib/format";
@@ -47,7 +47,8 @@ const PLANNED = ["draft", "changes_requested", "in_review", "approved"];
 
 const DOW = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 const PH_MS = 8 * 3_600_000;
-const FROM = { from: { to: "/calendar", label: "Calendar" } };
+/** "Back to the calendar" as it was: same view, period and filter (they're kept in the address). */
+const fromHere = (search: string) => ({ from: { to: `/calendar${search}`, label: "Post calendar" } });
 const STATUSES = "draft,in_review,changes_requested,approved,scheduled,publishing,published,failed";
 
 // All calendar maths is on Philippine calendar days ("YYYY-MM-DD"), done with UTC dates so the
@@ -66,15 +67,27 @@ const fmtUTC = (day: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTime
 const longDay = (day: string) => fmtUTC(day, { weekday: "long", day: "numeric", month: "long", year: "numeric" });
 
 /** The chip's color: the platform's own status once it has one, else the post's. */
+// "missed": planned (not yet approved and scheduled) and its time has passed: it won't go out, so it mustn't look lined up.
 const stateOf = (it: Item) =>
-  it.kind === "bot" ? "bot" : it.kind === "slot" ? "slot" : it.target?.status === "published" ? "published" : it.target?.status === "failed" ? "failed" : it.post.status;
-const stateLabel = (it: Item) => (it.kind === "bot" ? "Planned by bots" : it.kind === "slot" ? "Reserved slot" : POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
+  it.kind === "bot"
+    ? "bot"
+    : it.kind === "slot"
+      ? "slot"
+      : it.target?.status === "published"
+        ? "published"
+        : it.target?.status === "failed"
+          ? "failed"
+          : PLANNED.includes(it.post.status) && it.post.scheduled_at && new Date(it.post.scheduled_at).getTime() < Date.now()
+            ? "missed"
+            : it.post.status;
+const stateLabel = (it: Item) =>
+  it.kind === "bot" ? "Planned by bots" : it.kind === "slot" ? "Reserved slot" : stateOf(it) === "missed" ? "Planned time passed: won't go out" : (POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
 /** A chip's status as an icon (alongside its colour): out, failed, scheduled, waiting for review, or a draft. */
 const chipIcon = (it: Item): IconName => {
   if (it.kind === "bot") return "spark";
   if (it.kind === "slot") return "clock";
   const st = stateOf(it);
-  return st === "published" ? "check" : st === "failed" || st === "changes_requested" ? "alert" : st === "scheduled" || st === "publishing" ? "send" : st === "in_review" ? "eye" : st === "approved" ? "shield" : "edit";
+  return st === "published" ? "check" : st === "failed" || st === "changes_requested" || st === "missed" ? "alert" : st === "scheduled" || st === "publishing" ? "send" : st === "in_review" ? "eye" : st === "approved" ? "shield" : "edit";
 };
 const titleOf = (it: Item) => (it.kind === "post" ? it.post.title : it.kind === "bot" ? it.bot.title : it.slot.topic);
 
@@ -118,6 +131,7 @@ function ItemLink({
   onSlot?: (s: Slot) => void;
 }) {
   const dragProps = drag ? { draggable: true, onDragStart: drag } : {};
+  const loc = useLocation();
   if (it.kind === "slot")
     return (
       <button type="button" className={className} title={title} aria-label={label} onClick={() => onSlot?.(it.slot)} {...dragProps}>
@@ -131,7 +145,7 @@ function ItemLink({
       </span>
     );
   return (
-    <Link to={it.kind === "post" ? `/posts/${it.post.id}` : "/bots"} state={FROM} className={className} title={title} aria-label={label} {...dragProps}>
+    <Link to={it.kind === "post" ? `/posts/${it.post.id}` : "/bots"} state={fromHere(loc.search)} className={className} title={title} aria-label={label} {...dragProps}>
       {children}
     </Link>
   );
@@ -143,11 +157,39 @@ export function CalendarPage() {
   const toast = useToast();
   const today = bizToday();
   const [params, setParams] = useSearchParams();
-  const [view, setView] = useState<View>("month");
-  const [month, setMonth] = useState(() => ({ y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 }));
-  const [weekStart, setWeekStart] = useState(() => mondayOf(today));
-  const [year, setYear] = useState(() => Number(today.slice(0, 4)));
-  const [only, setOnly] = useState<PlatformKey | null>(null);
+  const location = useLocation();
+  // Where you were is kept in the address (?v=week&w=2027-03-01, ?m=2027-03, ?y=2027, ?pf=facebook), so opening a
+  // post and coming back (or Back) lands on the same view, period and filter.
+  const [view, setView] = useState<View>(() => (["month", "week", "year"].includes(params.get("v") ?? "") ? (params.get("v") as View) : "month"));
+  const [month, setMonth] = useState(() => {
+    const m = /^(\d{4})-(\d{2})$/.exec(params.get("m") ?? "");
+    return m ? { y: Number(m[1]), m: Number(m[2]) - 1 } : { y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 };
+  });
+  const [weekStart, setWeekStart] = useState(() => (/^\d{4}-\d{2}-\d{2}$/.test(params.get("w") ?? "") ? mondayOf(params.get("w")!) : mondayOf(today)));
+  const [year, setYear] = useState(() => (/^\d{4}$/.test(params.get("y") ?? "") ? Number(params.get("y")) : Number(today.slice(0, 4))));
+  const [only, setOnly] = useState<PlatformKey | null>(() => (PLATFORM_KEYS.includes(params.get("pf") as PlatformKey) ? (params.get("pf") as PlatformKey) : null));
+  // (Also when the address lost them: the sidebar link opens a bare /calendar while this view stays as it was.)
+  useEffect(() => {
+    setParams(
+      (cur) => {
+        const n = new URLSearchParams(cur);
+        // ?date= is a one-off "open this day" (handled below); it never stays in the address.
+        n.delete("date");
+        n.set("v", view);
+        n.delete("m");
+        n.delete("w");
+        n.delete("y");
+        if (view === "month") n.set("m", `${month.y}-${String(month.m + 1).padStart(2, "0")}`);
+        if (view === "week") n.set("w", weekStart);
+        if (view === "year") n.set("y", String(year));
+        if (only) n.set("pf", only);
+        else n.delete("pf");
+        return n.toString() === cur.toString() ? cur : n;
+      },
+      { replace: true },
+    );
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [view, month, weekStart, year, only, params.has("v")]);
   const [openDay, setOpenDay] = useState<string | null>(null);
   const [openSlot, setOpenSlot] = useState<Slot | null>(null);
   const [panel, setPanel] = useState<null | "dates" | "series" | "queue">(null);
@@ -166,15 +208,13 @@ export function CalendarPage() {
     setView((v) => (v === "year" ? "month" : v));
     setOpenDay(day);
   };
-  // ?date=YYYY-MM-DD (from a reminder): open that day once.
+  // ?date=YYYY-MM-DD (from a reminder): open that day once. Only the date itself is watched, and the address sync above
+  // removes it, in the same update as everything else (two separate address updates in one go can undo each other).
+  const askedDay = params.get("date");
   useEffect(() => {
-    const d = params.get("date");
-    if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) {
-      showDay(d);
-      setParams({}, { replace: true });
-    }
+    if (askedDay && /^\d{4}-\d{2}-\d{2}$/.test(askedDay)) showDay(askedDay);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [params]);
+  }, [askedDay]);
 
   // Month: six-week grid starting on Monday. Week: the seven days from weekStart.
   const days = useMemo(() => {
@@ -303,7 +343,7 @@ export function CalendarPage() {
     setView(v);
   };
   const canPlan = (day: string) => can("posts.edit") && day >= today;
-  const plan = (day: string) => nav(`/posts/new?date=${day}`, { state: FROM });
+  const plan = (day: string) => nav(`/posts/new?date=${day}`, { state: fromHere(location.search) });
   const rangeLabel =
     view === "year"
       ? String(year)
@@ -527,15 +567,20 @@ export function CalendarPage() {
         title="Post calendar"
         sub={`Planned, scheduled and published posts on every platform, in ${BUSINESS_TZ_LABEL}. Open a day to see everything on it.`}
         actions={
-          <>
-            <PauseControl />
+          // On phones, New post comes first; the pause switch (rarely used, high stakes) last.
+          <span className="row cal-head-acts" style={{ gap: 8 }}>
+            <span className="cal-act-pause">
+              <PauseControl />
+            </span>
             <ExportMenu build={buildExport} pngTarget={pngTarget} disabled={loading || view === "year"} />
             {can("posts.edit") && (
-              <LinkButton to="/posts/new" variant="primary" icon="plus">
-                New post
-              </LinkButton>
+              <span className="cal-act-new">
+                <LinkButton to="/posts/new" variant="primary" icon="plus">
+                  New post
+                </LinkButton>
+              </span>
             )}
-          </>
+          </span>
         }
       />
       {error && <LoadError error={error} retry={reload} />}
@@ -559,6 +604,11 @@ export function CalendarPage() {
         </button>
         {PLATFORM_KEYS.map((p) => (
           <button key={p} type="button" className={`pcal-pf pf-${p}`} aria-pressed={only === p} onClick={() => setOnly(only === p ? null : p)}>
+            {only === p && (
+              <span className="pf-showing" aria-hidden="true">
+                Showing
+              </span>
+            )}
             <span className="pcal-pf-ico" aria-hidden="true">
               <PlatformIcon p={p} size={17} />
             </span>
@@ -621,6 +671,10 @@ export function CalendarPage() {
               {POST_STATUS[s].label}
             </li>
           ))}
+          <li className="k-missed">
+            <i aria-hidden="true" />
+            Planned time passed
+          </li>
           <li className="k-bot">
             <i aria-hidden="true" />
             Planned by bots
@@ -870,6 +924,11 @@ function MoveToDay({ today, from, label, busy, onMove }: { today: string; from: 
   return (
     <span className="move-to">
       <input className="input" type="date" min={today} value={day} aria-label={label} onChange={(e) => setDay(e.target.value)} />
+      {/^\d{4}-\d{2}-\d{2}$/.test(day) && (
+        <span className="field-readout" aria-hidden="true" style={{ marginTop: 0 }}>
+          {fmtUTC(day, { weekday: "short", day: "numeric", month: "short", year: "numeric" })}
+        </span>
+      )}
       <Button size="sm" variant="soft" disabled={!day || day === from || day < today || busy} onClick={() => onMove(day)}>
         Move
       </Button>

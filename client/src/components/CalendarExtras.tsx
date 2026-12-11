@@ -808,7 +808,7 @@ export function QueueModal({ onClose, onChanged }: { onClose: () => void; onChan
                 {p.queued && <Tag tone="outline">Queue time</Tag>}
               </div>
               <div className="q-what">
-                <button type="button" className="linklike" onClick={() => nav(`/posts/${p.id}`)}>
+                <button type="button" className="linklike" onClick={() => nav(`/posts/${p.id}`, { state: { from: { to: `/calendar${window.location.search}`, label: "Post calendar" } } })}>
                   {p.title}
                 </button>
                 <span className="row" style={{ gap: 4 }}>

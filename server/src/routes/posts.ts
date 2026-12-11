@@ -13,8 +13,7 @@ import { isPrivateHost } from "../lib/safeFetch.js";
 import { env } from "../config/env.js";
 import { platformProblem } from "../lib/platformRules.js";
 import { getBrand } from "../lib/settings.js";
-import { complianceSig } from "../services/guardrails.js";
-import { complianceOf, signoffQueue } from "../services/signoff.js";
+import { complianceOf, signatureOf, signoffQueue } from "../services/signoff.js";
 import { linksForPost } from "../services/links.js";
 import { mayApprove, maySignOff, notOwnWorkSql } from "../services/fourEyes.js";
 import { blackoutOn, checkSchedule, dayLabel, getScheduling, nextQueueSlot, phAt, phDayOf, phTimeOf, postText, refreshNextAttempt, shiftTargetTimes } from "../services/schedule.js";
@@ -180,6 +179,8 @@ const compliance = complianceOf;
 async function requireCompliant(post: Row) {
   const c = await compliance(post);
   if (c.cleared) return;
+  // Not a wording problem: nothing to fix or sign off yet, just wait for the subtitles.
+  if (c.pending && !c.blocking) throw conflict(c.pendingText!);
   const list = c.issues.filter((i) => i.level === "block").map((i) => i.text);
   throw badRequest(
     `The compliance check blocks this post: ${list.join(" ")} Fix the wording, or ask the pharmaceutical team to sign it off${c.signoff ? " again (the text changed after their sign-off)" : ""}.`,
@@ -243,16 +244,12 @@ async function doSchedule(req: Request, post: Row, at: Date, blackoutOk: boolean
     // time on another, no-post day needs the same allowance as the post's own day.
     const own = await ownTargetTimes(post.id, c);
     requireBeforeEnd(post, [at, ...own]);
-    if (!blackoutOk)
-      for (const t of own) {
-        if (phDayOf(t) === phDayOf(at)) continue;
-        const b = await blackoutOn(phDayOf(t));
-        if (b)
-          throw new HttpError(409, `${dayLabel(phDayOf(t))} is a no-post date (${b.title}), and one platform's own time is that day. Change that platform's time, or schedule it anyway.`, {
-            code: "blackout",
-            event: b,
-          });
-      }
+    // An allowance covers the post's own day only, never another no-post day a platform's own time falls on.
+    for (const t of own) {
+      if (phDayOf(t) === phDayOf(at)) continue;
+      const b = await blackoutOn(phDayOf(t));
+      if (b) throw conflict(`${dayLabel(phDayOf(t))} is a no-post date (${b.title}), and one platform's own time is that day. Change that platform's time first.`);
+    }
     await refreshNextAttempt(post.id, c);
     await review(post.id, req, "scheduled", note ?? at.toISOString(), c);
   };
@@ -332,6 +329,10 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
     params.push(v);
     where.push(sql.replaceAll("?", `$${params.length}`));
   };
+  // A bare date is a Philippine day (midnight in Manila), not midnight in the database's own time zone.
+  const phDate = (v: string | undefined) => (v && /^\d{4}-\d{2}-\d{2}$/.test(v) ? phAt(v, "00:00").toISOString() : v);
+  f.from = phDate(f.from);
+  f.to = phDate(f.to);
   const statuses = f.status?.split(",").map((x) => x.trim()).filter(Boolean);
   if (statuses?.length) add("p.status = ANY(?::text[])", statuses);
   if (f.from && f.to) {
@@ -668,6 +669,14 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
   }
   // Applies only if the status is still the one resetApproval was based on, so a post that started
   // publishing in the meantime is never overwritten.
+  // All of it in one transaction: an error part-way never leaves the post reset to draft with its old platforms or
+  // captions. The uploads it now uses are held meanwhile, so the clean-up of unused uploads can't remove one.
+  await tx(async (c) => {
+  const using = [...("media_id" in b && b.media_id ? [b.media_id] : []), ...("extra_media_ids" in b ? (b.extra_media_ids ?? []) : [])];
+  if (using.length) {
+    const held = await q("SELECT id FROM media WHERE id = ANY($1::int[]) FOR SHARE", [using], c);
+    if (held.length < new Set(using).size) throw badRequest("That uploaded file wasn't found. Upload it again.");
+  }
   const rows = await q(
     `UPDATE posts SET title=COALESCE($2,title), message=COALESCE($3,message), hashtags=COALESCE($4,hashtags),
        image_url=CASE WHEN $11 THEN $5 ELSE image_url END, image_prompt=CASE WHEN $12 THEN $6 ELSE image_prompt END,
@@ -708,11 +717,13 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
       "media_id" in b,
       b.media_id ?? null,
     ],
+    c,
   );
   if (!rows.length) throw conflict("This post changed while you were editing (it may be publishing now). Reload to see the latest version.");
-  if (platformsChanged) await setPlatforms(id, b.platforms!);
-  await saveExtras(id, b);
-  if (resetApproval) await review(id, req, "comment", "Edited after review: needs approval again.");
+  if (platformsChanged) await setPlatforms(id, b.platforms!, c);
+  await saveExtras(id, b, c);
+  if (resetApproval) await review(id, req, "comment", "Edited after review: needs approval again.", c);
+  });
   await audit(req, "post.updated", "post", id, { resetApproval, ...(platformsChanged ? { platforms: b.platforms } : {}) });
   res.json({ post: await load(id), resetApproval });
 });
@@ -784,7 +795,7 @@ postsRouter.post("/:id/compliance-signoff", requirePerm("posts.compliance_signof
     byName: req.user!.name,
     at: new Date().toISOString(),
     note,
-    sig: complianceSig(post),
+    sig: await signatureOf(post),
     issues: check.issues.filter((i) => i.level === "block").map((i) => i.text),
   };
   // Only if the post is still the version that was checked.
@@ -1008,9 +1019,19 @@ postsRouter.post("/:id/targets/:platform", requirePerm("posts.schedule"), async 
     const left = await one<{ n: number }>("SELECT count(*)::int AS n FROM post_targets WHERE post_id=$1 AND status <> 'published'", [id]);
     if (!left?.n)
       await q(
-        "UPDATE posts SET status='published', published_at=COALESCE(published_at, now()), last_error=NULL, next_attempt_at=NULL, updated_at=now() WHERE id=$1 AND status='failed'",
+        // From any of the states this check is offered in (failed, or approved/scheduled after a partial send).
+        // A post past its end date stays as it is (it ended); those who handle it are told it's live and needs taking down.
+        "UPDATE posts SET status='published', published_at=COALESCE(published_at, now()), last_error=NULL, next_attempt_at=NULL, updated_at=now() WHERE id=$1 AND status IN ('failed','approved','scheduled','cancelled') AND expired_at IS NULL AND (expires_at IS NULL OR expires_at > now())",
         [id],
       );
+    if (post.expired_at || (post.expires_at && new Date(post.expires_at).getTime() <= Date.now()))
+      await notify([post.created_by, post.approved_by, req.user!.id].filter(Boolean), {
+        kind: "post.failed",
+        level: "warn",
+        title: "A post is live after its end date",
+        body: `"${post.title}" is on ${PLATFORM_LABEL[platform]} although it ended ${fmtPh(new Date(post.expires_at ?? post.expired_at))}. Take it down there.`,
+        link: `/posts/${id}`,
+      });
   }
   const name = PLATFORM_LABEL[platform];
   await review(id, req, "comment", action === "posted" ? `Checked ${name}: the post is there.` : `Checked ${name}: the post isn't there, so it can be sent again.`);
@@ -1094,7 +1115,13 @@ postsRouter.patch("/:id/target-times", requirePerm("posts.edit"), async (req, re
     if (t.status === "published") throw badRequest(`It's already on ${PLATFORM_LABEL[platform as PlatformId]}.`);
     if (!iso) continue;
     if (new Date(iso).getTime() < Date.now() - 60_000) throw badRequest(`The ${PLATFORM_LABEL[platform as PlatformId]} time has already passed.`);
-    if (post.status === "scheduled") blackoutOk = (await blackoutGate(req, new Date(iso), b.override)) || blackoutOk;
+    // The same rule as scheduling: a platform's own time on another no-post day than the post's own isn't allowed
+    // (an allowance covers the post's own day only).
+    const own = phDayOf(new Date(iso));
+    if (!post.scheduled_at || own !== phDayOf(post.scheduled_at)) {
+      const off = await blackoutOn(own);
+      if (off) throw conflict(`${dayLabel(own)} is a no-post date (${off.title}). Pick another time for ${PLATFORM_LABEL[platform as PlatformId]}.`);
+    } else if (post.status === "scheduled") blackoutOk = (await blackoutGate(req, new Date(iso), b.override)) || blackoutOk;
   }
   requireBeforeEnd(post, Object.values(b.times));
   await tx(async (c) => {

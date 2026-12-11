@@ -106,7 +106,8 @@ export async function autoAnswer(
     if (comment.needsReview) return; // prescriptions, medical, regulatory: the pharmaceutical team answers
     if (Date.now() - comment.at.getTime() > 86_400_000) return; // only fresh comments
     // A comment naming one of the brand's restricted medicines is also for the team.
-    const restricted = (await getBrand()).restrictedMedicines ?? [];
+    const brand = await getBrand();
+    const restricted = brand.restrictedMedicines ?? [];
     if (restricted.length && matchesRule(comment.text, restricted)) return;
     const rules = (await listRules()).filter((r) => r.enabled && r.platforms.includes(comment.platform) && new Date(r.created_at) <= comment.at);
     for (const rule of rules) {
@@ -119,10 +120,15 @@ export async function autoAnswer(
       const failed: string[] = [];
       if (rule.public_reply) {
         const text = rule.public_reply.replace(/\{name\}/gi, firstName(comment.authorName)).replace(/\s+([,.!?])/g, "$1").trim();
-        await answer.publicReply(comment.id, text, null).then(
-          () => done.push("answered in public"),
-          (e) => failed.push(`public reply: ${errMsg(e)}`),
-        );
+        // Checked as it will go out (with the commenter's name in), against today's rules: they may have changed
+        // since the rule was saved.
+        const blocked = checkCompliance(text, brand, { brandDisclaimer: false }).filter((i) => i.level === "block");
+        if (blocked.length) failed.push(`public reply: the compliance check blocks it now (${blocked[0].text})`);
+        else
+          await answer.publicReply(comment.id, text, null).then(
+            () => done.push("answered in public"),
+            (e) => failed.push(`public reply: ${errMsg(e)}`),
+          );
       }
       // Private messages only exist on Facebook and Instagram.
       if (rule.private_reply && comment.platform !== "youtube") {

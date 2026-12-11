@@ -227,6 +227,9 @@ async function answerInbound(ev: InboundEvent, text: string, stored: { lead: Row
     default: {
       // Conversation already handed to the team: record the message, re-check for review topics,
       // and acknowledge at most once every 12 hours so we don't chatter.
+      // The quick keyword check first (instant), so a medical question is flagged before anyone can answer it; the
+      // slower AI check then refines it.
+      await reclassifyLead(lead.id, false);
       await reclassifyLead(lead.id, true);
       if (fresh.status === "closed" || fresh.status === "waiting_customer") await setState(lead.id, { status: "in_progress", closed_at: null });
       if (HUMAN_REQUEST.test(text)) return void (await say(fresh, "bot.human"));

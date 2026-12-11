@@ -155,18 +155,18 @@ export function TemplatesPage() {
             </p>
             <div className="row mt16">
               {can("templates.manage") && t.status !== "retired" && (
-                <Button size="sm" icon="edit" onClick={() => setEdit(t)}>
+                <Button size="sm" icon="edit" aria-label={`Edit "${t.name}"`} onClick={() => setEdit(t)}>
                   Edit
                 </Button>
               )}
               {can("templates.approve") && t.status === "draft" && !ownEdit(t) && (
-                <Button size="sm" variant="primary" loading={busy === `ap${t.id}`} disabled={!!busy} onClick={() => void act(`ap${t.id}`, () => api(`/templates/${t.id}/approve`, { body: {} }), "Approved")}>
+                <Button size="sm" variant="primary" aria-label={`Approve "${t.name}"`} loading={busy === `ap${t.id}`} disabled={!!busy} onClick={() => void act(`ap${t.id}`, () => api(`/templates/${t.id}/approve`, { body: {} }), "Approved")}>
                   Approve
                 </Button>
               )}
               {can("templates.approve") && t.status === "draft" && ownEdit(t) && <span className="small muted">You wrote this wording, so someone else needs to approve it.</span>}
               {can("templates.approve") && !t.key && t.status !== "retired" && (
-                <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => setRetiring(t)}>
+                <Button size="sm" variant="quiet" aria-label={`Retire "${t.name}"`} disabled={!!busy} onClick={() => setRetiring(t)}>
                   Retire
                 </Button>
               )}

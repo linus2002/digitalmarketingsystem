@@ -36,7 +36,11 @@ notificationsRouter.post("/:id/read", async (req, res) => {
 });
 
 notificationsRouter.delete("/read", async (req, res) => {
-  await q("DELETE FROM notifications WHERE user_id=$1 AND read_at IS NOT NULL", [req.user!.id]);
+  // ids: only those (the ones the person saw cleared); without them, every read one, as before.
+  const { ids } = parse(z.object({ ids: z.array(z.number().int().positive()).max(1000).optional() }), req.body ?? {});
+  if (ids)
+    await q("DELETE FROM notifications WHERE user_id=$1 AND read_at IS NOT NULL AND id = ANY($2::int[])", [req.user!.id, ids]);
+  else await q("DELETE FROM notifications WHERE user_id=$1 AND read_at IS NOT NULL", [req.user!.id]);
   res.json({ ok: true });
 });
 

@@ -3,8 +3,8 @@ import { z } from "zod";
 import { env } from "../config/env.js";
 import { audit } from "../lib/audit.js";
 import { safeDecrypt } from "../lib/crypto.js";
-import { one, q } from "../lib/db.js";
-import { badRequest, forbidden, intParam, parse } from "../lib/http.js";
+import { one, q, tx } from "../lib/db.js";
+import { badRequest, conflict, forbidden, intParam, parse } from "../lib/http.js";
 import { getBrand } from "../lib/settings.js";
 import { checkCompliance } from "../services/guardrails.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
@@ -129,6 +129,18 @@ commentsRouter.post("/:id/ask-pharma", requirePerm("leads.reply"), async (req, r
   const c = await getComment(id);
   if (c.status !== "open") throw badRequest("This comment is already handled.");
   const team = await usersWithPerm("leads.review", [req.user!.id]);
+  if (!team.length) throw conflict("There's nobody on the pharmaceutical team to ask. An administrator can add one on the Users page.");
+  // Once an hour at most per comment, checked and recorded together (a double click asks once).
+  await tx(async (db) => {
+    await q("SELECT pg_advisory_xact_lock(727402313, $1)", [id], db);
+    const recent = await one(
+      "SELECT 1 FROM audit_logs WHERE action='comment.ask_pharma' AND entity='comment' AND entity_id=$1 AND created_at > now() - interval '1 hour' LIMIT 1",
+      [String(id)],
+      db,
+    );
+    if (recent) throw conflict("The pharmaceutical team was already asked about this comment in the last hour.");
+    await audit(req, "comment.ask_pharma", "comment", id, {}, db);
+  });
   // No personal details in the notification: just where to look.
   await notify(team, {
     kind: "comment.inquiry",
@@ -137,7 +149,6 @@ commentsRouter.post("/:id/ask-pharma", requirePerm("leads.reply"), async (req, r
     body: "It's a question for the pharmaceutical team, and only you can answer it in public.",
     link: "/comments?show=review",
   });
-  await audit(req, "comment.ask_pharma", "comment", id);
   res.json({ ok: true, told: team.length });
 });
 

@@ -9,6 +9,8 @@ import {
   getMetaPage,
   getRetention,
   getSetting,
+  DEFAULT_BRAND,
+  mergeSetting,
   saveMetaPage,
   setSetting,
 } from "../lib/settings.js";
@@ -48,9 +50,8 @@ settingsRouter.put("/brand", requirePerm("settings.brand"), async (req, res) => 
   );
   // The compliance rules (banned words, disclaimers, restricted medicines) gate approval, so they're the pharmaceutical
   // team's to set (PUT /compliance), not the brand managers whose posts they gate: kept as saved here.
-  const cur = await getBrand();
-  const kept = { ...b, bannedPhrases: cur.bannedPhrases, requiredDisclaimer: cur.requiredDisclaimer, restrictedMedicines: cur.restrictedMedicines, topicDisclaimers: cur.topicDisclaimers };
-  await setSetting("brand", kept, req.user!.id);
+  const { bannedPhrases: _b, requiredDisclaimer: _r, restrictedMedicines: _m, topicDisclaimers: _t, ...brandOnly } = b;
+  const kept = await mergeSetting("brand", brandOnly, DEFAULT_BRAND as unknown as Record<string, unknown>, req.user!.id);
   await audit(req, "settings.brand_updated", "settings", "brand");
   res.json({ brand: kept });
 });
@@ -70,8 +71,7 @@ settingsRouter.put("/compliance", requirePerm("posts.compliance_signoff"), async
     }),
     req.body,
   );
-  const next = { ...(await getBrand()), ...b };
-  await setSetting("brand", next, req.user!.id);
+  const next = await mergeSetting("brand", b, DEFAULT_BRAND as unknown as Record<string, unknown>, req.user!.id);
   await audit(req, "settings.compliance_updated", "settings", "brand", { restricted: b.restrictedMedicines.length, banned: b.bannedPhrases.length });
   res.json({ brand: next });
 });

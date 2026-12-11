@@ -7,7 +7,8 @@ import path from "node:path";
 import { env } from "../config/env.js";
 import { one, q } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
-import { UPLOAD_DIR } from "./media.js";
+import { reopenPostsUsing, UPLOAD_DIR } from "./media.js";
+import { notify } from "./notifications.js";
 
 // The Caption Bot's ears: what's said in an uploaded video, transcribed on this computer by whisper.cpp (built into
 // ffmpeg 8+ as the "whisper" filter). Nothing is sent to a cloud service. The transcript is stored with the video
@@ -113,6 +114,30 @@ async function listen(mediaId: number, storageName: string): Promise<string | nu
       [mediaId, text, env.WHISPER_LANGUAGE || "auto", JSON.stringify(segments)],
     );
     log.info("Listened to a video", { mediaId, chars: text.length, seconds: Math.round((Date.now() - started) / 1000) });
+    // Subtitles shown from what was heard (not lines someone typed): new words now go into the published video, so
+    // posts using it go back for approval and a fresh compliance check. One already out can't change (it's refused).
+    const subs = await one<{ on: boolean; edited: boolean }>("SELECT subtitles_on AS on, subtitles IS NOT NULL AS edited FROM media WHERE id=$1", [mediaId]);
+    if (subs?.on && !subs.edited) {
+      const writers = await q<{ id: number; title: string; created_by: number | null }>(
+        "SELECT id, title, created_by FROM posts WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed')",
+        [mediaId],
+      );
+      const n = await reopenPostsUsing(mediaId, null, "subtitles").catch((err) => {
+        log.warn("Couldn't send posts back after new subtitles", { mediaId, error: errMsg(err) });
+        return 0;
+      });
+      // Said to the writers, so the post doesn't quietly turn back into a draft.
+      if (n)
+        for (const w of writers)
+          if (w.created_by)
+            await notify([w.created_by], {
+              kind: "post.changes",
+              level: "info",
+              title: "The video's subtitles are ready",
+              body: `"${w.title}" went back to draft so its subtitles can be checked. Look them over, then send it for review again.`,
+              link: `/posts/${w.id}`,
+            }).catch(() => undefined);
+    }
     return text;
   } catch (err) {
     const msg = errMsg(err).slice(0, 300);

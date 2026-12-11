@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 
 // Small SVG charts in the sheet's palette; no chart library needed. The drawing is as wide as it's shown (so labels
 // stay readable on a phone), and each chart has a one-line summary and a hidden table for screen readers.
@@ -13,15 +13,15 @@ export interface Series {
 
 /** The chart's shown width (the drawing uses it, so text isn't shrunk on narrow screens). */
 function useWidth(fallback = 720) {
-  const ref = useRef<HTMLDivElement>(null);
+  // A callback ref: the chart's box may only appear later (after "no data yet"), and it's measured whenever it does.
+  const [el, ref] = useState<HTMLDivElement | null>(null);
   const [w, setW] = useState(fallback);
   useEffect(() => {
-    const el = ref.current;
     if (!el || typeof ResizeObserver === "undefined") return;
     const ro = new ResizeObserver(([e]) => setW(Math.max(280, Math.round(e.contentRect.width))));
     ro.observe(el);
     return () => ro.disconnect();
-  }, []);
+  }, [el]);
   return { ref, w };
 }
 

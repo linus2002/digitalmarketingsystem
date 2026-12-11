@@ -3,6 +3,7 @@ import { env } from "../config/env.js";
 import { one, q, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { getSetting } from "../lib/settings.js";
+import { isPrivateHost } from "../lib/safeFetch.js";
 import type { PlatformId } from "./platforms/index.js";
 
 // Tracked links: when a post is published, each web address in it becomes a short link on this system
@@ -110,6 +111,14 @@ export async function trackLinks(post: Row, platform: PlatformId, text: string, 
     const cache = new Map<string, string>();
     const short = async (u: string) => {
       if (skip(u)) return u;
+      // Only public web addresses become short links (as with the post's own link): one into a private network stays
+      // as typed, so our public short-link address never sends people inside the office network.
+      try {
+        const host = new URL(u);
+        if (isPrivateHost(host.hostname) && host.host !== new URL(base).host) return u; // this app's own address is fine
+      } catch {
+        return u;
+      }
       if (!cache.has(u)) cache.set(u, await shortLink(base, u, post, platform, campaign, settings.utm));
       return cache.get(u)!;
     };

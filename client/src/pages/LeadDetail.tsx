@@ -141,6 +141,11 @@ export function LeadDetailPage() {
   const reveal = revealedFor === id;
   const setReveal = (on: boolean) => setRevealedFor(on ? id : undefined);
   const { data, error, errorStatus, loading, reload } = useLoad(() => api<Detail>(`/leads/${id}`, { query: { reveal: reveal ? 1 : undefined } }), [id, reveal]);
+  // Contact details no longer theirs to see (handed back, Undo): just hide them again, the inquiry itself stays open.
+  useEffect(() => {
+    if (errorStatus === 403 && reveal) setReveal(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [errorStatus, reveal]);
   const templates = useLoad(() => api<{ templates: Template[]; categories?: { value: string; label: string }[] }>("/templates"), []);
   const users = useLoad(() => api<{ users: { id: number; name: string; role: string }[] }>("/users/directory"), []);
   const [appStatus, setAppStatus] = useState<AppStatus | null>(null);
@@ -173,7 +178,8 @@ export function LeadDetailPage() {
   }, [data?.messages.length]);
 
   if (loading && !data) return <Skeleton rows={5} />;
-  if (error && !data && (errorStatus === 404 || errorStatus === 403))
+  // Also after it loaded (handed to someone else, removed): the old page, with its contact details, doesn't stay up.
+  if (error && (errorStatus === 404 || (errorStatus === 403 && !reveal)))
     return (
       <Gone
         status={errorStatus}
@@ -182,7 +188,10 @@ export function LeadDetailPage() {
         backLabel="Inquiries"
         gone="This inquiry was removed."
         notAllowed="It was reassigned to someone else, or it's no longer one you handle. Ask a manager if it should be yours."
-      />
+      >
+        {/* A reply typed before it went: kept here to copy, not thrown away. */}
+        {reply.trim() && <TextArea label="Your reply that wasn't sent (copy it if you need it)" value={reply} readOnly rows={4} />}
+      </Gone>
     );
   if (error && !data) return <LoadError error={error} retry={reload} />;
   if (!data) return null;
@@ -501,6 +510,7 @@ export function LeadDetailPage() {
               </div>
             )}
             {data.truncated?.activities && <p className="note">Showing the latest 300 entries.</p>}
+            {!activities.length && <p className="note">Nothing yet. Notes and changes show here.</p>}
             <ol className="timeline">
               {activities.map((a) => (
                 <li key={a.id}>
@@ -541,7 +551,7 @@ export function LeadDetailPage() {
               <dd>{lead.destination_country ?? "—"}</dd>
             </dl>
             {reveal && <p className="note">Viewing contact details is recorded in the audit log.</p>}
-            {!canReveal && !lead.anonymized_at && <p className="note">Contact details are shown to the inquiry's owner. Assign it to yourself to see them.</p>}
+            {!canReveal && !lead.anonymized_at && <p className="note">Contact details are shown to the inquiry's owner. Take this inquiry to see them.</p>}
           </div>
 
           {can("leads.manage") && !lead.anonymized_at && (
@@ -550,8 +560,8 @@ export function LeadDetailPage() {
               <SelectField
                 label="Status"
                 value={lead.status}
-                disabled={!!busy || statusOptions.length < 2}
-                hint={optedOut ? "Opted out can't be changed by staff." : undefined}
+                disabled={!!busy || statusOptions.length < 2 || mustClaim}
+                hint={mustClaim ? "Take this inquiry first." : optedOut ? "Opted out can't be changed by staff." : undefined}
                 onChange={(e) => changeStatus(e.target.value)}
                 options={statusOptions.map((value) => ({ value, label: LEAD_STATUS[value]?.label ?? value }))}
               />
@@ -566,18 +576,18 @@ export function LeadDetailPage() {
               <SelectField
                 label="Category"
                 value={lead.category}
-                disabled={!!busy}
+                disabled={!!busy || mustClaim}
                 onChange={(e) => void updateUndoable({ category: e.target.value }, { category: lead.category }, "Category updated", "category")}
                 options={[...categories, ...(categories.some((c) => c.value === lead.category) ? [] : [{ value: lead.category, label: lead.categoryLabel }])]}
               />
               <SelectField
                 label="Priority"
                 value={lead.priority}
-                disabled={!!busy}
+                disabled={!!busy || mustClaim}
                 onChange={(e) => void updateUndoable({ priority: e.target.value }, { priority: lead.priority }, "Priority updated", "priority")}
                 options={["low", "normal", "high", "urgent"].map((p) => ({ value: p, label: p[0].toUpperCase() + p.slice(1) }))}
               />
-              {!optedOut && (
+              {!optedOut && !mustClaim && (
                 <FollowUpEditor
                   key={lead.follow_up_at ?? "none"}
                   value={lead.follow_up_at}
@@ -677,6 +687,8 @@ export function LeadDetailPage() {
           onConfirm={async () => {
             const ok = await update({ assigned_to: confirmOwner.to }, "Owner updated", "owner");
             if (ok) setConfirmOwner(null);
+            // Handed away by someone who only sees their own inquiries: back to the list (this one isn't theirs now).
+            if (ok && !can("leads.view_all") && confirmOwner.to !== user?.id) nav(backTo);
           }}
         />
       )}

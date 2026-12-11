@@ -208,7 +208,7 @@ export async function videoCover(videoId: number): Promise<VideoCover> {
  * platform; otherwise every post using it that was in review, approved or scheduled goes back to draft, because what
  * would be published is no longer what was approved. Returns how many posts went back.
  */
-export async function reopenPostsUsing(mediaId: number, userId: number, what: string): Promise<number> {
+export async function reopenPostsUsing(mediaId: number, userId: number | null, what: string): Promise<number> {
   // One transaction holding the posts' rows: the publisher can't claim one between the check and the change.
   return tx(async (c) => {
     await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [mediaId], c);
@@ -221,12 +221,12 @@ export async function reopenPostsUsing(mediaId: number, userId: number, what: st
     // Whoever changes what the video says is one of its editors (so they don't approve it too), and a sign-off of the
     // old wording no longer counts.
     await q(
-      "UPDATE posts SET last_edited_by=$2, compliance_signoff=NULL, updated_at=now() WHERE media_id=$1 AND status IN ('draft','changes_requested')",
+      "UPDATE posts SET last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL, updated_at=now() WHERE media_id=$1 AND status IN ('draft','changes_requested')",
       [mediaId, userId],
       c,
     );
     const back = await q<{ id: number }>(
-      `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=$2, compliance_signoff=NULL, updated_at=now()
+      `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL, updated_at=now()
        WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id`,
       [mediaId, userId],
       c,
@@ -242,17 +242,23 @@ export async function reopenPostsUsing(mediaId: number, userId: number, what: st
  * cover can be changed even though the original is already published. Images are shared (nothing about them is
  * edited). `files` collects the new file names, so a caller whose transaction fails can remove them.
  */
-export async function ownVideoCopy(mediaId: number | null, db: Db, files: string[]): Promise<number | null> {
+export async function ownVideoCopy(mediaId: number | null, db: Db, files: string[], prepared?: Map<number, string>): Promise<number | null> {
   if (!mediaId) return null;
   const m = await one("SELECT * FROM media WHERE id=$1", [mediaId], db);
   if (!m || m.kind !== "video") return mediaId;
-  const name = `${randomUUID()}${path.extname(String(m.storage_name))}`;
-  try {
-    await fs.copyFile(mediaPath(m), path.join(UPLOAD_DIR, name));
-  } catch {
-    // The original file is missing: share the row as before (the post shows it as missing either way).
-    return mediaId;
+  // A file copied beforehand (outside the transaction: copying big videos mustn't hold a database connection).
+  // (A video two copied posts use: the second makes its own copy here, so neither shares the published original.)
+  let name = prepared?.get(mediaId);
+  if (!name) {
+    name = `${randomUUID()}${path.extname(String(m.storage_name))}`;
+    try {
+      await fs.copyFile(mediaPath(m), path.join(UPLOAD_DIR, name));
+    } catch {
+      // The original file is missing: share the row as before (the post shows it as missing either way).
+      return mediaId;
+    }
   }
+  prepared?.delete(mediaId);
   files.push(name);
   const row = await one<{ id: number }>(
     `INSERT INTO media (kind, mime, storage_name, original_name, size_bytes, uploaded_by, cover_media_id, cover_time_ms, cover_by_bot,
@@ -264,6 +270,28 @@ export async function ownVideoCopy(mediaId: number | null, db: Db, files: string
     db,
   );
   return row?.id ?? mediaId;
+}
+
+/**
+ * Copies the files of these videos before a transaction that will use them (ownVideoCopy with `prepared`). Returns
+ * media id → new file name; the names are also added to `files`, so the caller removes the ones left unused.
+ */
+export async function prepareVideoCopies(ids: (number | null | undefined)[], files: string[]): Promise<Map<number, string>> {
+  const out = new Map<number, string>();
+  const want = [...new Set(ids.filter((x): x is number => typeof x === "number"))];
+  if (!want.length) return out;
+  const rows = await q("SELECT * FROM media WHERE id = ANY($1::int[]) AND kind='video'", [want]);
+  for (const m of rows) {
+    const name = `${randomUUID()}${path.extname(String(m.storage_name))}`;
+    try {
+      await fs.copyFile(mediaPath(m), path.join(UPLOAD_DIR, name));
+      out.set(m.id as number, name);
+      files.push(name);
+    } catch {
+      /* missing original: that post shares the row */
+    }
+  }
+  return out;
 }
 
 /** Removes files made for a copy whose transaction didn't go through. */
@@ -317,10 +345,13 @@ export async function coverJpeg(coverId: number): Promise<Buffer> {
 export async function pruneOrphans(): Promise<void> {
   try {
     const rows = await q(
-      `DELETE FROM media m WHERE m.created_at < now() - interval '1 day'
-         AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id OR m.id = ANY(p.extra_media_ids))
-         AND NOT EXISTS (SELECT 1 FROM bot_items i WHERE i.media_id = m.id)
-         AND NOT EXISTS (SELECT 1 FROM media v WHERE v.cover_media_id = m.id)
+      // SKIP LOCKED: an upload a post is being saved with right now (held FOR SHARE by that save) is left alone.
+      `DELETE FROM media WHERE id IN (
+         SELECT m.id FROM media m WHERE m.created_at < now() - interval '1 day'
+           AND NOT EXISTS (SELECT 1 FROM posts p WHERE p.media_id = m.id OR m.id = ANY(p.extra_media_ids))
+           AND NOT EXISTS (SELECT 1 FROM bot_items i WHERE i.media_id = m.id)
+           AND NOT EXISTS (SELECT 1 FROM media v WHERE v.cover_media_id = m.id)
+         FOR UPDATE SKIP LOCKED)
        RETURNING storage_name, ig_storage_name, subs_storage_name`,
     );
     // ...plus each video's TikTok copy (<name>.tiktok.mp4, see videoConvert.ts) and subtitled copy (and its TikTok copy).

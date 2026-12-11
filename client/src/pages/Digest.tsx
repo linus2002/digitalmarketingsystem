@@ -47,7 +47,8 @@ export function DigestPage() {
   // While a digest is being written, check back every few seconds; open it when it's ready.
   // What we're waiting for: the week, when its digest was last saved before we asked (null = there wasn't one),
   // and whether the server has been seen writing it. It's ready only once that save time changes.
-  const [waitingFor, setWaitingFor] = useState<{ week: string; since: string | null; sawWriting: boolean } | null>(null);
+  // asked: when we asked, so a write that fails before it's ever seen running doesn't leave the page checking forever.
+  const [waitingFor, setWaitingFor] = useState<{ week: string; since: string | null; sawWriting: boolean; asked: number } | null>(null);
   useEffect(() => {
     if (!writing.length && !waitingFor) return;
     const t = window.setInterval(() => reloadList(), 5000);
@@ -66,8 +67,8 @@ export function DigestPage() {
       toast.ok("The digest is ready");
       if (row.id === shownId) one.reload();
       else nav(`/reports/digest/${row.id}`);
-    } else if (waitingFor.sawWriting) {
-      // The server stopped writing without saving anything new.
+    } else if (waitingFor.sawWriting || Date.now() - waitingFor.asked > 30_000) {
+      // The server stopped writing without saving anything new (or never got going: as the brief does, give up after a while).
       setWaitingFor(null);
       toast.err("The digest couldn't be written", "Try again in a few minutes. If it keeps failing, check that the AI is running.");
     }
@@ -78,7 +79,7 @@ export function DigestPage() {
     try {
       const r = await api<{ week: string }>("/reports/digests", { body: week ? { week } : {} });
       const before = list.data?.digests.find((d) => d.week_start.slice(0, 10) === r.week);
-      setWaitingFor({ week: r.week, since: before?.updated_at ?? null, sawWriting: false });
+      setWaitingFor({ week: r.week, since: before?.updated_at ?? null, sawWriting: false, asked: Date.now() });
       toast.ok("Writing the digest", "This can take a few minutes with the local AI. You can keep working; it opens when ready.");
       list.reload();
     } catch (e) {
@@ -97,8 +98,10 @@ export function DigestPage() {
       <PageHead
         title="Weekly digest"
         sub="Every Monday at 8:00 AM, last week's results with what worked, what didn't, and three things to do this week. The numbers come from the system; the AI writes the explanation."
-        actions={
-          <>
+      />
+      <ReportsNav />
+      {/* This tab's own controls, under the tabs (so the tab bar stays in the same place on every Reports page). */}
+      <div className="row" style={{ alignItems: "flex-end", marginBottom: 16 }}>
             {list.data && list.data.digests.length > 0 && (
               <SelectField
                 label="Week"
@@ -131,10 +134,7 @@ export function DigestPage() {
                 {isWriting(list.data.lastWeek) ? "Writing…" : "Write last week's digest"}
               </Button>
             )}
-          </>
-        }
-      />
-      <ReportsNav />
+      </div>
       {list.error && <LoadError error={list.error} retry={list.reload} />}
       {writing.length > 0 && (
         <Alert tone="info" title="Writing a digest">

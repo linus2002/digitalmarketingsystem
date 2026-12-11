@@ -205,11 +205,13 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
 }
 
 /** Fingerprint of the wording a compliance sign-off covers. Any change to it needs a new sign-off. */
-export function complianceSig(post: { title?: unknown; message?: unknown; hashtags?: unknown; link_url?: unknown; captions?: unknown }): string {
+export function complianceSig(post: { title?: unknown; message?: unknown; hashtags?: unknown; link_url?: unknown; captions?: unknown }, subtitles = ""): string {
   const parts: unknown[] = [post.title ?? "", post.message ?? "", post.hashtags ?? [], post.link_url ?? null];
   // Each platform's own caption is signed off too (left out when there are none, so older sign-offs stay valid).
   const own = post.captions && typeof post.captions === "object" ? Object.entries(post.captions as Record<string, string>).filter(([, v]) => v?.trim()).sort() : [];
   if (own.length) parts.push(own);
+  // The video's burned-in subtitles too (left out when there are none): a new video or new subtitles need a new sign-off.
+  if (subtitles.trim()) parts.push({ subtitles: subtitles.trim() });
   return createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 

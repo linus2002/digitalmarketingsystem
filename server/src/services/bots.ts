@@ -7,6 +7,8 @@ import { getBrand, getSetting, setSetting, type BrandSettings } from "../lib/set
 import { chatJson } from "./ai.js";
 import { BOT_NAMES, notify, usersWithPerm } from "./notifications.js";
 import { mayDecide } from "./fourEyes.js";
+import { complianceOf } from "./signoff.js";
+import { blackoutOn, phDayOf } from "./schedule.js";
 import { evaluate, getStandards, meetsStandards, revise } from "./editor.js";
 
 /**
@@ -921,6 +923,21 @@ export async function handOff(batchId: number, user: { id: number; role: string 
     if (blocking) {
       skipped.push({ id: item.id, reason: blocking.level === "warn" ? `Needs a reviewer: ${blocking.text}` : blocking.text });
       continue;
+    }
+    if (mode === "schedule") {
+      // Straight to the schedule means no other check on the way: the full compliance check (the video's subtitles
+      // included) and no-post dates are checked here, as approval and scheduling would.
+      const { message: text } = composed(item, brand, rules);
+      const comp = await complianceOf({ title: item.title ?? "", message: text, hashtags: item.hashtags ?? [], captions: {}, media_id: item.media_id ?? null });
+      if (!comp.cleared) {
+        skipped.push({ id: item.id, reason: `Needs the pharmaceutical team's sign-off: ${comp.issues.find((i) => i.level === "block")?.text ?? "the compliance check blocks it."} Send it for review instead.` });
+        continue;
+      }
+      const off = item.scheduled_at ? await blackoutOn(phDayOf(item.scheduled_at)) : null;
+      if (off) {
+        skipped.push({ id: item.id, reason: `Its time is on a no-post date (${off.title}). Pick another time.` });
+        continue;
+      }
     }
     const made = await tx(async (c) => {
       // Claim the item first: if another hand-off got here first, this returns nothing and we skip it.

@@ -118,6 +118,8 @@ mediaRouter.put("/:id/subtitles", async (req, res) => {
   // Changed subtitles are part of what's published: posts using the video need approval again.
   const reopened = changes ? await reopenPostsUsing(id, req.user!.id, "subtitles") : 0;
   await saveSubtitles(id, body);
+  // Subtitles turned on for a video nobody has listened to yet: start listening (a no-op when it's off or already done).
+  if (body.on) queueTranscript(id);
   // reopened: how many posts went back for approval because of this change (the screen says so).
   res.json({ ...(await subtitleState(id)), reopened });
 });

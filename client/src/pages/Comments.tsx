@@ -308,7 +308,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                         ? "YouTube has no private messages."
                         : c.private_reply_at
                           ? "A private message was already sent."
-                          : "Private messages close 7 days after the comment."),
+                          : "Too late for a private message: Facebook and Instagram allow one within 7 days of the comment."),
                     publicBlocked && "The pharmaceutical team answers this one in public: it's in their tab.",
                   ]
                     .filter(Boolean)

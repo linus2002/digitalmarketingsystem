@@ -215,6 +215,7 @@ export function Tabs<T extends string>({
   tabs,
   filter,
   idBase,
+  manual,
 }: {
   /** null: none of the tabs is selected (the list shows something none of them stands for, e.g. a custom filter). */
   value: T | null;
@@ -226,8 +227,21 @@ export function Tabs<T extends string>({
   /** Ties the tabs to their panel: the content below is marked with tabPanel(idBase, value), so screen readers know
    *  which tab it belongs to. */
   idBase?: string;
+  /** Arrow keys only move focus; Enter or Space opens the tab (for tabs that can ask "Leave without saving?"). */
+  manual?: boolean;
 }) {
   const listRef = useRef<HTMLDivElement>(null);
+  // The selected tab is scrolled into view in a row too long for the screen (phones), so you can see where you are.
+  useEffect(() => {
+    const box = listRef.current;
+    const el = box?.querySelector<HTMLElement>('[aria-selected="true"], [aria-pressed="true"]');
+    if (!box || !el || box.scrollWidth <= box.clientWidth) return;
+    // Sideways only (never scrolls the page up or down).
+    const b = box.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.left < b.left) box.scrollLeft -= b.left - r.left + 16;
+    else if (r.right > b.right) box.scrollLeft += r.right - b.right + 28;
+  }, [value]);
   const autoId = useId();
   const baseId = idBase ?? autoId;
   const current = value === null ? null : tabs.some((t) => t.value === value) ? value : tabs[0]?.value;
@@ -235,11 +249,16 @@ export function Tabs<T extends string>({
   const focusable = current ?? tabs[0]?.value;
   if (filter)
     return (
-      <div className="tabs" role="group" aria-label={filter}>
+      <div className="tabs" role="group" aria-label={filter} ref={listRef}>
         {tabs.map((t) => (
           <button key={t.value} type="button" aria-pressed={current === t.value} onClick={() => onChange(t.value)}>
             {t.label}
-            {t.n !== undefined && <span className="n">{t.n}</span>}
+            {t.n !== undefined && (
+            <span className="n">
+              <span className="sr-only">, </span>
+              {t.n}
+            </span>
+          )}
           </button>
         ))}
       </div>
@@ -247,7 +266,10 @@ export function Tabs<T extends string>({
   // Arrow keys move between tabs (and select them); Home/End jump to the ends. Only the selected tab is in the Tab order.
   function onKeyDown(e: ReactKeyboardEvent<HTMLDivElement>) {
     // With no tab selected, the arrows start from the first one (as Tab does).
-    const i = Math.max(0, tabs.findIndex((t) => t.value === current));
+    // From the tab that has focus (with manual tabs it may not be the selected one), else the selected one.
+    const btns = Array.from(listRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]') ?? []);
+    const focused = btns.indexOf(document.activeElement as HTMLButtonElement);
+    const i = focused >= 0 ? focused : Math.max(0, tabs.findIndex((t) => t.value === current));
     let next = -1;
     if (e.key === "ArrowRight" || e.key === "ArrowDown") next = (i + 1) % tabs.length;
     else if (e.key === "ArrowLeft" || e.key === "ArrowUp") next = (i - 1 + tabs.length) % tabs.length;
@@ -255,7 +277,7 @@ export function Tabs<T extends string>({
     else if (e.key === "End") next = tabs.length - 1;
     if (next < 0 || !tabs[next]) return;
     e.preventDefault();
-    onChange(tabs[next].value);
+    if (!manual) onChange(tabs[next].value);
     listRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
   return (
@@ -272,7 +294,12 @@ export function Tabs<T extends string>({
           onClick={() => onChange(t.value)}
         >
           {t.label}
-          {t.n !== undefined && <span className="n">{t.n}</span>}
+          {t.n !== undefined && (
+            <span className="n">
+              <span className="sr-only">, </span>
+              {t.n}
+            </span>
+          )}
         </button>
       ))}
     </div>
@@ -638,6 +665,8 @@ export function Modal({
     const onKey = (e: KeyboardEvent) => {
       const el = ref.current;
       if (modalStack[modalStack.length - 1] !== id || !el) return;
+      // A dialog behind something that's taken over the screen (the first-password overlay) leaves the keys alone.
+      if (el.closest("[inert]")) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         closeRef.current();
@@ -647,25 +676,22 @@ export function Modal({
       // The toasts' buttons (Undo, ×) are part of the Tab cycle too: an Undo for something done in this dialog must be
       // reachable without a mouse.
       const toasts = Array.from(document.querySelectorAll<HTMLElement>(".toast-stack button"));
-      const items = [...Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)), ...toasts].filter((x) => x.getClientRects().length > 0);
+      // (A radio group is one stop, as the browser does: only its chosen radio. Elements with tabindex -1 are skipped.)
+      const items = [...Array.from(el.querySelectorAll<HTMLElement>(FOCUSABLE)), ...toasts].filter(
+        (x) => x.getClientRects().length > 0 && x.tabIndex >= 0 && !(x instanceof HTMLInputElement && x.type === "radio" && !x.checked),
+      );
       if (!items.length) {
         e.preventDefault();
         el.focus();
         return;
       }
-      const firstEl = items[0];
-      const lastEl = items[items.length - 1];
+      // Moves through the dialog's controls and then the toasts' buttons, round and round: never out to the page
+      // behind (the toasts sit elsewhere in the page, so the browser's own order would leave the dialog).
       const active = document.activeElement as HTMLElement | null;
-      if (!active || !(el.contains(active) || toasts.includes(active))) {
-        e.preventDefault();
-        (e.shiftKey ? lastEl : firstEl).focus();
-      } else if (e.shiftKey && (active === firstEl || active === el)) {
-        e.preventDefault();
-        lastEl.focus();
-      } else if (!e.shiftKey && active === lastEl) {
-        e.preventDefault();
-        firstEl.focus();
-      }
+      const i = active ? items.indexOf(active) : -1;
+      e.preventDefault();
+      const next = i < 0 ? (e.shiftKey ? items.length - 1 : 0) : (i + (e.shiftKey ? -1 : 1) + items.length) % items.length;
+      items[next].focus();
     };
     window.addEventListener("keydown", onKey);
     return () => {
@@ -706,7 +732,24 @@ export function Modal({
  * A record that's gone or no longer open to this person (deleted, reassigned): a heading, a plain reason and a way
  * back, instead of a bare error box.
  */
-export function Gone({ status, title, back, backLabel, gone, notAllowed }: { status: number; title: string; back: string; backLabel: string; gone: string; notAllowed: string }) {
+export function Gone({
+  status,
+  title,
+  back,
+  backLabel,
+  gone,
+  notAllowed,
+  children,
+}: {
+  status: number;
+  title: string;
+  back: string;
+  backLabel: string;
+  gone: string;
+  notAllowed: string;
+  /** Anything worth keeping from the page that's gone (e.g. a reply that wasn't sent). */
+  children?: ReactNode;
+}) {
   return (
     <>
       <PageHead crumbs={[{ to: back, label: backLabel }, { label: title }]} title={title} />
@@ -714,6 +757,7 @@ export function Gone({ status, title, back, backLabel, gone, notAllowed }: { sta
         <Empty art="lost" title={status === 404 ? "It isn't here any more" : "You can't open this one"} action={<LinkButton to={back}>Back to {backLabel}</LinkButton>}>
           {status === 404 ? gone : notAllowed}
         </Empty>
+        {children}
       </div>
     </>
   );

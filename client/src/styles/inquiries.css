@@ -84,3 +84,9 @@
   .leads-kpis .card { padding: 12px 14px; }
 }
 .cm-quote { margin: 8px 0; padding: 10px 14px; border-left: 3px solid var(--rule); background: var(--soft); white-space: pre-wrap; }
+/* Phones: the number cards and category box are left out (the tabs above the list carry the same counts, and the
+   category is in the list's own filter): moving them below the list visually would put screen order and reading
+   order out of step. */
+@media (max-width: 640px) {
+  .leads-page > .leads-kpis, .leads-page > .board { display: none; }
+}

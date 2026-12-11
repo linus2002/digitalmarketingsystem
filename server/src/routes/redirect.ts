@@ -2,6 +2,7 @@ import { Router } from "express";
 import rateLimit from "express-rate-limit";
 import { env } from "../config/env.js";
 import { hmac } from "../lib/crypto.js";
+import { isPrivateHost } from "../lib/safeFetch.js";
 import { one, q } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { deviceOf, isBot, trackingBase } from "../services/links.js";
@@ -40,7 +41,9 @@ redirectRouter.get("/:code", limiter, async (req, res) => {
   // Only web addresses are followed (a link saved before addresses were checked could be javascript: or data:).
   let safe = false;
   try {
-    safe = ["http:", "https:"].includes(new URL(target).protocol);
+    const u = new URL(target);
+    // Web addresses on the public internet only (not javascript:, data:, or an address inside a private network).
+    safe = ["http:", "https:"].includes(u.protocol) && (!isPrivateHost(u.hostname) || ownHosts().has(u.host));
   } catch {
     safe = false;
   }

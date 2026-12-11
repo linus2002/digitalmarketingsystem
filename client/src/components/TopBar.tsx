@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { notePending } from "../lib/noteDeletes";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { THEMES, useTheme } from "../lib/theme";
@@ -59,16 +60,10 @@ function usePopover(open: boolean, close: () => void, wrap: RefObject<HTMLElemen
 
 /** Initials in a solid circle, like the account button in most web apps. */
 
-/**
- * Notes waiting out their Undo time. If the tab closes or reloads meanwhile, they're deleted on the way out (the
- * person did delete them), instead of quietly coming back next time.
- */
-const pendingDeletes = new Set<number>();
-if (typeof window !== "undefined")
-  window.addEventListener("pagehide", () => {
-    for (const id of pendingDeletes) void fetch(`/api/notes/${id}`, { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => undefined);
-    pendingDeletes.clear();
-  });
+
+
+/** Read notifications cleared a moment ago, still in their Undo time (kept out of reloads meanwhile). */
+const clearedIds = new Set<number>();
 
 export function InitialsAvatar({ name, size = 32 }: { name?: string | null; size?: number }) {
   return (
@@ -107,7 +102,8 @@ function useNotifications() {
   const load = useCallback(async () => {
     try {
       const r = await api<{ items: Notification[]; unread: number }>("/notifications", { query: { limit: 30 } });
-      setItems(r.items);
+      // Not the ones cleared a moment ago and still in their Undo time.
+      setItems(r.items.filter((n) => !clearedIds.has(n.id)));
       setUnread(r.unread);
       setLoaded(true);
       const max = r.items.reduce((m, n) => Math.max(m, n.id), 0);
@@ -120,7 +116,7 @@ function useNotifications() {
           .forEach((n) => {
             // The toast's tone follows the notification's level: a failed post isn't a green tick.
             const show = n.level === "bad" ? toast.err : n.level === "warn" ? toast.warn : n.level === "good" ? toast.ok : toast.info;
-            show(n.bot ? `${BOTS[n.bot].name}: ${n.title}` : n.title, n.body ?? undefined);
+            show(n.bot && n.title !== BOTS[n.bot].name ? `${BOTS[n.bot].name}: ${n.title}` : n.title, n.body ?? undefined);
           });
       }
       lastMax.current = Math.max(lastMax.current ?? 0, max);
@@ -154,10 +150,30 @@ function useNotifications() {
     setUnread(0);
     await api("/notifications/read-all", { body: {} }).catch(() => undefined);
   }, []);
+  // Like notes: hidden at once, deleted only when Undo can no longer be pressed. Only the ones shown as read now are
+  // deleted (not ones read meanwhile, or in another tab).
   const clearRead = useCallback(async () => {
-    setItems((xs) => xs.filter((n) => !n.read_at));
-    await api("/notifications/read", { method: "DELETE" }).catch(() => undefined);
-  }, []);
+    let before: Notification[] = [];
+    let ids: number[] = [];
+    setItems((xs) => {
+      before = xs;
+      ids = xs.filter((n) => n.read_at).map((n) => n.id);
+      return xs.filter((n) => !n.read_at);
+    });
+    for (const id of ids) clearedIds.add(id);
+    toast.undo(
+      "Read notifications cleared",
+      () => {
+        for (const id of ids) clearedIds.delete(id);
+        setItems(before);
+      },
+      6000,
+      () => {
+        for (const id of ids) clearedIds.delete(id);
+        void api("/notifications/read", { method: "DELETE", body: { ids } }).catch(() => undefined);
+      },
+    );
+  }, [toast]);
 
   return { items, unread, loaded, load, markRead, markAll, clearRead };
 }
@@ -178,7 +194,8 @@ function NotificationsMenu() {
   const go = (item: Notification) => {
     void n.markRead(item.id);
     setOpen(false);
-    if (item.link) nav(item.link);
+    // Back from there returns here (named after this page), not to the list the item belongs to.
+    if (item.link) nav(item.link, { state: { from: { to: `${window.location.pathname}${window.location.search}`, label: document.title.split(" · ")[0] || "Back" } } });
   };
 
   return (
@@ -229,7 +246,8 @@ function NotificationsMenu() {
                     <span className="grow">
                       {/* What happened first; the bot that did it as a small label. */}
                       <b>{item.title}</b>
-                      {item.bot && <span className="tb-bot">{BOTS[item.bot].name}</span>}
+                      {/* The bot's name as a label, unless it's the title already. */}
+                      {item.bot && item.title !== BOTS[item.bot].name && <span className="tb-bot">{BOTS[item.bot].name}</span>}
                       {item.body && <span className="tb-body">{item.body}</span>}
                       <span className="tb-time">{ago(item.created_at)}</span>
                     </span>
@@ -264,7 +282,8 @@ function useNotes() {
   const load = useCallback(async () => {
     try {
       const r = await api<{ notes: Note[] }>("/notes");
-      setNotes(r.notes);
+      // Not the ones deleted a moment ago and still in their Undo time.
+      setNotes(r.notes.filter((n) => !notePending.has(n.id)));
       setLoaded(true);
     } catch {
       /* try again when the notes are opened */
@@ -327,23 +346,23 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
     if (!gone) return;
     const putBack = () => store.setNotes((xs) => (xs.some((n) => n.id === id) ? xs : [...xs, gone].sort((p, q) => p.id - q.id)));
     store.setNotes((xs) => xs.filter((n) => n.id !== id));
-    pendingDeletes.add(id);
+    notePending.add(id);
     // Deleted on the server only once the toast closes without Undo (its timer pauses while it's being pointed at).
     toast.undo(
       "Note deleted",
       () => {
-        pendingDeletes.delete(id);
+        notePending.cancel(id);
         putBack();
       },
       6000,
       async () => {
+        // Already sent (signing out, closing the tab): nothing more to do.
+        if (!notePending.take(id)) return;
         try {
           await api(`/notes/${id}`, { method: "DELETE" });
         } catch (e) {
           putBack();
           toast.err("Couldn't delete the note", (e as Error).message);
-        } finally {
-          pendingDeletes.delete(id);
         }
       },
     );
@@ -355,26 +374,24 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
     if (!done.length) return;
     store.setNotes((xs) => xs.filter((n) => !n.done));
     const putBack = (which: Note[]) => store.setNotes((xs) => [...xs, ...which.filter((d) => !xs.some((x) => x.id === d.id))].sort((p, q) => p.id - q.id));
-    for (const n of done) pendingDeletes.add(n.id);
+    for (const n of done) notePending.add(n.id);
     toast.undo(
       `${done.length} finished note${done.length === 1 ? "" : "s"} cleared`,
       () => {
-        for (const n of done) pendingDeletes.delete(n.id);
+        for (const n of done) notePending.cancel(n.id);
         putBack(done);
       },
       6000,
       async () => {
         // Only these notes (one ticked meanwhile isn't swept away), and if one fails only the ones not yet deleted
-        // come back.
-        const left = [...done];
+        // come back. Ones already sent (signing out, closing the tab) are skipped.
+        const left = done.filter((n) => notePending.take(n.id));
         try {
           while (left.length) {
             await api(`/notes/${left[0].id}`, { method: "DELETE" });
-            pendingDeletes.delete(left[0].id);
             left.shift();
           }
         } catch (e) {
-          for (const n of left) pendingDeletes.delete(n.id);
           putBack(left);
           toast.err("Couldn't clear all the finished notes", (e as Error).message);
         }
@@ -543,6 +560,8 @@ function UserMenu({ org }: { org: string }) {
           <div className="tb-menu">
             {item("/account", "users", "Your account")}
             {(can("settings.manage") || can("settings.brand")) && item("/settings", "settings", "Settings")}
+            {/* The pharmaceutical team's one settings page, by its own name (as in the sidebar). */}
+            {!can("settings.manage") && !can("settings.brand") && can("posts.compliance_signoff") && item("/settings", "settings", "Compliance rules")}
             <button
               type="button"
               className="tb-menu-item"

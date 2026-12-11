@@ -4,7 +4,7 @@ import { env } from "../config/env.js";
 import { one, pool, q, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { MetaError } from "./meta.js";
-import { BOT_NAMES, notify } from "./notifications.js";
+import { BOT_NAMES, notify, usersWithPerm } from "./notifications.js";
 import { coverJpeg, instagramImage, readMedia, UPLOAD_DIR } from "./media.js";
 import { subtitledVideo } from "./subtitles.js";
 import { tiktokVideo } from "./videoConvert.js";
@@ -12,6 +12,7 @@ import { toFacebookText } from "../lib/fbText.js";
 import { DownloadError, safeDownload } from "../lib/safeFetch.js";
 import { captionFor, platformProblem } from "../lib/platformRules.js";
 import { trackLinks } from "./links.js";
+import { complianceOf } from "./signoff.js";
 import { blackoutOn, getPause, phDayOf } from "./schedule.js";
 import { CONNECTORS, ctxFor, getCreds, PLATFORM_LABEL, PlatformError, publicMediaUrl, type PlatformId, type PublishMedia } from "./platforms/index.js";
 
@@ -156,6 +157,34 @@ const names = (ps: string[]) => ps.map((p) => PLATFORM_LABEL[p as PlatformId] ??
 export async function publishOne(post: Row) {
   const attempt = (post.attempts as number) + 1;
   const fromBots = String(post.source_topic ?? "").startsWith("Bots:");
+  // Checked again right before it goes out: the compliance rules may have changed since it was approved (a medicine
+  // newly restricted), or its subtitles came in late. Not sent then: it waits, failed, for a sign-off or a fix.
+  const comp = await complianceOf(post);
+  if (!comp.cleared) {
+    const why = comp.pending && !comp.blocking ? comp.pendingText! : comp.issues.filter((i) => i.level === "block").map((i) => i.text).slice(0, 2).join(" ");
+    await q(
+      "UPDATE posts SET status='failed', next_attempt_at=NULL, last_error=$2, updated_at=now() WHERE id=$1 AND status='publishing'",
+      [post.id, `Held back before publishing: the compliance check blocks it now. ${why} Fix the wording or ask the pharmaceutical team to sign it off, then press Try again.`.slice(0, 1000)],
+    );
+    await notify([post.created_by, post.approved_by].filter(Boolean), {
+      kind: "post.failed",
+      level: "warn",
+      title: "A post was held back by the compliance check",
+      body: `"${post.title}" wasn't published: ${why}`.slice(0, 500),
+      link: `/posts/${post.id}`,
+    });
+    // Wording that needs a sign-off: the pharmaceutical team is told too (it's in their queue, as held back).
+    if (comp.blocking > 0 && !comp.signoff?.valid)
+      await notify(await usersWithPerm("posts.compliance_signoff", [post.created_by]), {
+        kind: "post.compliance",
+        level: "warn",
+        title: "A scheduled post needs your compliance sign-off",
+        body: `"${post.title}" was held back before publishing: ${why}`.slice(0, 500),
+        link: `/posts/${post.id}`,
+      });
+    log.warn("Post held back by the compliance check at publish time", { postId: post.id });
+    return;
+  }
   await ensureTargets(post.id);
   // Only the platforms whose time has come: one with its own later time (LinkedIn at 8 AM, Facebook at 1 PM) waits.
   const targets = await q<{ id: number; platform: PlatformId }>(

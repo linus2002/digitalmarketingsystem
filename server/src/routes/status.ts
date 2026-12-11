@@ -87,7 +87,12 @@ statusRouter.get("/badges", async (req, res) => {
   let comments = 0;
   // Only for the people who answer them (managers can read comments, but the badge means "waiting on you").
   if (userCan(req, "leads.reply")) {
-    const r = await one<{ n: number }>("SELECT count(*)::int AS n FROM social_comments WHERE status='open' AND is_inquiry");
+    // The same list the badge opens: the pharmaceutical team's tab for them, Questions for everyone else.
+    const r = await one<{ n: number }>(
+      userCan(req, "leads.review")
+        ? "SELECT count(*)::int AS n FROM social_comments WHERE status='open' AND needs_review"
+        : "SELECT count(*)::int AS n FROM social_comments WHERE status='open' AND is_inquiry",
+    );
     comments = r?.n ?? 0;
   }
 

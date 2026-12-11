@@ -73,16 +73,18 @@ export function PostsPage() {
   const [search, setSearch] = useState(q);
 
   // Keep the box in sync with back/forward
-  useEffect(() => setSearch(q), [q]);
+  // (Left alone when it only differs by spaces at the ends, so a space being typed doesn't vanish.)
+  useEffect(() => setSearch((cur) => (cur.trim() === q ? cur : q)), [q]);
 
   // Debounce typing: update the URL (and so the query) 300 ms after the last key.
   useEffect(() => {
-    if (search === q) return;
+    if (search.trim() === q) return;
     const t = setTimeout(() => {
       setParams(
         (p) => {
           const n = new URLSearchParams(p);
-          if (search.trim()) n.set("q", search);
+          // Without spaces at either end (the server would search for them too).
+          if (search.trim()) n.set("q", search.trim());
           else n.delete("q");
           return n;
         },
@@ -114,7 +116,7 @@ export function PostsPage() {
   // As JSON, so a search containing "|" (or anything else) can't be mistaken for another part of the key.
   const filterKey = JSON.stringify([filter.statuses, q, forMe ?? "", overdue ?? ""]);
   // The pharmaceutical team's queue: wording that waits on their sign-off.
-  const badges = useLoad(() => (can("posts.compliance_signoff") ? api<{ signoff?: number }>("/status/badges") : Promise.resolve(null)), [filterKey]);
+  const badges = useLoad(() => (can("posts.compliance_signoff") ? api<{ signoff?: number }>("/status/badges") : Promise.resolve(null)), [filter.statuses, forMe]);
   const signoffN = badges.data?.signoff ?? 0;
   const setOverdue = (on: boolean) =>
     setParams((p) => {
@@ -243,7 +245,6 @@ export function PostsPage() {
             void reload();
             void counts.reload();
             void badges.reload();
-      void badges.reload();
           }}
         />
       )}

@@ -43,13 +43,15 @@ function GettingStarted() {
   if (can("posts.compliance_signoff")) steps.push({ text: "Wording the compliance check blocks waits for your sign-off. It's counted next to Posts in the menu.", to: "/posts?status=review&for=signoff", link: "Needs your sign-off" });
   if (can("leads.view") && !can("leads.view_all"))
     steps.push({ text: "Take an inquiry from Unassigned (open it and press Take this inquiry), then reply. Only an inquiry's owner can answer it.", to: "/leads?filter=unassigned", link: "Unassigned inquiries" });
-  if (can("leads.view")) steps.push({ text: "Answer inquiries and comments. Prescription, medical and availability questions go to the pharmaceutical team first.", to: "/leads", link: "Inquiries" });
+  if (can("leads.review"))
+    steps.push({ text: "Inquiries and comments flagged for review wait for you: prescription, medical and availability questions, and replies others drafted for them.", to: "/leads?filter=review", link: "Needs review" });
+  else if (can("leads.view")) steps.push({ text: "Answer inquiries and comments. Prescription, medical and availability questions go to the pharmaceutical team first.", to: "/leads", link: "Inquiries" });
   if (can("reports.view") || can("analytics.view")) steps.push({ text: "See how posts are doing, and read the morning brief each day.", to: can("reports.view") ? "/brief" : "/analytics", link: can("reports.view") ? "Morning brief" : "Analytics" });
   if (!steps.length) return null;
   return (
     <div className="board mt24">
       <div className="spread">
-        <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Getting started as {user?.roleLabel}</h3>
+        <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Getting started as {user?.roleLabel}</h2>
         <button
           type="button"
           className="btn btn-quiet btn-sm"
@@ -78,13 +80,14 @@ function GettingStarted() {
 
 function SetupCard() {
   const { data: st } = useLoad(() => api<SystemStatus>("/status"), []);
+  const [open, setOpen] = useState(false);
   if (!st) return null;
   const test = st.publishTestMode || st.messengerTestMode;
   const items: { ok: boolean | "info"; title: string; detail: string; to?: string; link?: string }[] = [
     {
       ok: st.ai.ready,
-      title: st.ai.ready ? `AI is ready (${st.ai.label})` : `AI isn't ready (${st.ai.label})`,
-      detail: st.ai.ready ? st.ai.model : [st.ai.problem, st.ai.fix].filter(Boolean).join(" "),
+      title: st.ai.ready ? `AI is ready: ${st.ai.label}` : `AI isn't ready: ${st.ai.label}`,
+      detail: st.ai.ready ? `Model ${st.ai.model}.` : [st.ai.problem, st.ai.fix].filter(Boolean).join(" "),
       to: "/settings?tab=system",
       link: st.ai.ready ? undefined : "Settings",
     },
@@ -111,6 +114,10 @@ function SetupCard() {
     },
   ];
   const todo = items.filter((i) => i.ok === false).length;
+  // Test mode is already explained by the banner at the top of every page: not repeated here.
+  const shown = test ? items.filter((i) => i.ok !== "info") : items;
+  // Nothing to do: one line, with the details a click away.
+  const collapsed = !todo && !open;
   return (
     <section className="card soft mt24" aria-labelledby="setup-h">
       <div className="spread">
@@ -118,10 +125,18 @@ function SetupCard() {
           Setup
         </h2>
         {/* Not "All set" while test mode holds things back: nothing is really going out yet. */}
-        {todo ? <Tag tone="warn" dot>{todo} to do</Tag> : test ? <Tag tone="info" dot>Ready, in test mode</Tag> : <Tag tone="good" dot>All set</Tag>}
+        <span className="row" style={{ gap: 8 }}>
+          {todo ? <Tag tone="warn" dot>{todo} to do</Tag> : test ? <Tag tone="info" dot>Ready, in test mode</Tag> : <Tag tone="good" dot>All set</Tag>}
+          {!todo && (
+            <button type="button" className="linklike small" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+              {open ? "Hide details" : "Details"}
+            </button>
+          )}
+        </span>
       </div>
+      {!collapsed && (
       <ul className="setup-list">
-        {items.map((i) => (
+        {shown.map((i) => (
           <li key={i.title}>
             <span className={`st ${i.ok === "info" ? "info" : i.ok ? "ok" : "todo"}`} aria-hidden="true">
               <Icon name={i.ok === "info" ? "info" : i.ok ? "check" : "alert"} />
@@ -144,6 +159,7 @@ function SetupCard() {
           </li>
         ))}
       </ul>
+      )}
     </section>
   );
 }
@@ -166,22 +182,23 @@ export function HomePage() {
       key: `p${p.id}`,
       to: `/posts/${p.id}`,
       icon: p.status === "failed" ? ("alert" as const) : ("doc" as const),
-      title: p.status === "failed" ? `Post didn't publish: ${p.title}` : p.status === "in_review" ? `Waiting on your approval: ${p.title}` : `Changes asked on ${p.title}`,
-      meta: p.status === "failed" ? p.last_error ?? "Publishing failed" : `Updated ${ago(p.updated_at)}`,
+      // The post's title first (what tells them apart on a phone); what it needs in the line below.
+      title: p.title,
+      meta: p.status === "failed" ? `Didn't publish · ${p.last_error ?? "Publishing failed"}` : p.status === "in_review" ? `Waiting on your approval · updated ${ago(p.updated_at)}` : `Changes asked · updated ${ago(p.updated_at)}`,
     })),
     ...(data?.signoffPosts ?? []).map((p) => ({
       key: `s${p.id}`,
       to: `/posts/${p.id}`,
       icon: "shield" as const,
-      title: `Needs your sign-off: ${p.title}`,
-      meta: `Updated ${ago(p.updated_at)}`,
+      title: p.title,
+      meta: `Needs your sign-off · updated ${ago(p.updated_at)}`,
     })),
     ...(data?.attentionLeads ?? []).map((l) => ({
       key: `l${l.id}`,
       to: `/leads/${l.id}`,
       icon: l.needs_review ? ("shield" as const) : ("clock" as const),
-      title: `${l.needs_review ? "Needs pharmaceutical review" : "Follow-up due"}: ${l.medicine_name ?? "inquiry"}`,
-      meta: `INQ-${String(l.id).padStart(6, "0")} · ${l.destination_country ?? "country not given"}${l.follow_up_at ? ` · due ${ago(l.follow_up_at)}` : ""}`,
+      title: l.medicine_name ?? `Inquiry INQ-${String(l.id).padStart(6, "0")}`,
+      meta: `${l.needs_review ? "Needs pharmaceutical review" : "Follow-up due"} · INQ-${String(l.id).padStart(6, "0")} · ${l.destination_country ?? "country not given"}${l.follow_up_at ? ` · due ${ago(l.follow_up_at)}` : ""}`,
     })),
   ];
   // The full count (the lists hold the latest six of each), so this matches the badges in the sidebar.
@@ -292,7 +309,7 @@ export function HomePage() {
             <div className={`grid ${gridFor(1 + (data.upcoming ? 1 : 0) + (data.trends !== undefined ? 1 : 0))} mt24 home-main`}>
               <div className="panel attention">
                 <div className="spread">
-                  <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Needs your attention</h3>
+                  <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Needs your attention</h2>
                   <Tag tone="outline">{attentionTotal}</Tag>
                 </div>
                 {attention.length ? (
@@ -303,7 +320,7 @@ export function HomePage() {
                           <span className="ico">
                             <Icon name={a.icon} />
                           </span>
-                          <Link to={a.to} title={a.title}>
+                          <Link to={a.to} title={a.title} state={{ from: { to: "/", label: "Home" } }}>
                             <b>{a.title}</b>
                             <div className="meta">{a.meta}</div>
                           </Link>
@@ -312,7 +329,7 @@ export function HomePage() {
                     </ul>
                     {attention.length > ATTENTION_PREVIEW && (
                       <button type="button" className="attention-more" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
-                        {showAll ? "Show less" : `See all (${attention.length})`}
+                        {showAll ? "Show less" : `Show ${attention.length - ATTENTION_PREVIEW} more here`}
                       </button>
                     )}
                     {(postsMore > 0 || leadsMore > 0 || signoffMore > 0) && (
@@ -324,14 +341,25 @@ export function HomePage() {
                           </>
                         )}
                         {postsMore > 0 && (
-                          <Link to="/posts">
-                            {postsMore} more post{postsMore === 1 ? "" : "s"} in Posts
+                          // To the list those posts are in (as the sidebar badge does), not every post.
+                          <Link
+                            to={
+                              can("posts.approve") && can("posts.schedule")
+                                ? "/posts?status=in_review,failed"
+                                : can("posts.approve")
+                                  ? "/posts?status=in_review&for=me"
+                                  : can("posts.schedule")
+                                    ? "/posts?status=failed"
+                                    : "/posts?status=changes_requested"
+                            }
+                          >
+                            {postsMore} more post{postsMore === 1 ? "" : "s"} waiting on you
                           </Link>
                         )}
                         {postsMore > 0 && leadsMore > 0 && " · "}
                         {leadsMore > 0 && (
-                          <Link to="/leads">
-                            {leadsMore} more inquir{leadsMore === 1 ? "y" : "ies"} in Inquiries
+                          <Link to={can("leads.review") ? "/leads?filter=review" : "/leads?filter=mine"}>
+                            {leadsMore} more inquir{leadsMore === 1 ? "y" : "ies"} waiting on you
                           </Link>
                         )}
                       </p>
@@ -349,7 +377,7 @@ export function HomePage() {
               {data.upcoming && (
                 <div className="card soft">
                   <div className="spread">
-                    <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Coming up</h3>
+                    <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Coming up</h2>
                     <Link to="/calendar" className="small">
                       Calendar
                     </Link>
@@ -384,7 +412,7 @@ export function HomePage() {
               {data.trends !== undefined && (
                 <div className="card soft">
                   <div className="spread">
-                    <h3 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Trending now</h3>
+                    <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Trending now</h2>
                     <Link to="/trends" className="small">
                       All topics
                     </Link>

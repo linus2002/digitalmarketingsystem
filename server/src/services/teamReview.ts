@@ -4,7 +4,7 @@ import { getBrand } from "../lib/settings.js";
 import { aiStatus } from "./ai.js";
 import { activity, DEFAULT_SCHEDULE, fmtPh, mediaProblem, type Issue } from "./bots.js";
 import { evaluate, failing, getStandards, meetsStandards, revise, type RuleResult } from "./editor.js";
-import { checkCompliance, complianceSig } from "./guardrails.js";
+import { complianceOf } from "./signoff.js";
 import { notify } from "./notifications.js";
 import { composeMessage } from "./publisher.js";
 import { toFacebookText } from "../lib/fbText.js";
@@ -42,8 +42,11 @@ async function checkerIssues(post: Row): Promise<Issue[]> {
   const issues: Issue[] = [];
   if (full.length > 4800) issues.push({ level: "warn", text: "The text (with its hashtags) is very long for a Facebook post. Shorter posts get read." });
   // Blocking compliance problems stop approval, unless the pharmaceutical team signed this exact wording off.
-  const signedOff = !!post.compliance_signoff && post.compliance_signoff.sig === complianceSig(post);
-  for (const c of checkCompliance(`${post.title}\n${full}`, brand))
+  // The same check as approval: the text, each platform's own caption and the video's subtitles.
+  const comp = await complianceOf(post, { brand });
+  const signedOff = !!comp.signoff?.valid;
+  if (comp.pending) issues.push({ level: "warn", text: comp.pendingText! });
+  for (const c of comp.issues)
     issues.push(
       c.level === "block" && !signedOff
         ? { level: "bad", text: `${c.text} This blocks approval until it's fixed or the pharmaceutical team signs it off.` }

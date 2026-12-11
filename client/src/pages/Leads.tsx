@@ -29,7 +29,7 @@ interface LeadRow {
   pending_reviews: number;
 }
 interface Stats {
-  stats: { open: number; new: number; needs_review: number; unassigned: number; followups: number; overdue: number; this_week: number; pending_replies: number };
+  stats: { open: number; new: number; needs_review: number; unassigned: number; followups: number; overdue: number; this_week: number; pending_replies: number; mine?: number; waiting?: number };
   byCategory: { category: string; label: string; n: number }[];
   categories: { value: string; label: string }[];
 }
@@ -55,7 +55,10 @@ export function LeadsPage() {
   const [params, setParams] = useSearchParams();
   const location = useLocation();
   const rawView = params.get("filter") as View | null;
-  const view: View = rawView && VIEWS.includes(rawView) ? rawView : "all";
+  // No ?filter: the first tab (what's waiting on this person), so the tab shown and the list agree.
+  const view: View = rawView && VIEWS.includes(rawView) ? rawView : can("leads.review") ? "review" : "waiting";
+  // ?owner=<id>: one person's inquiries (from Users, before turning someone off). For people who see every inquiry.
+  const owner = can("leads.view_all") && /^\d+$/.test(params.get("owner") ?? "") ? params.get("owner")! : "";
   const category = params.get("category") ?? "";
   const q = params.get("q") ?? "";
   const [qInput, setQInput] = useState(q);
@@ -85,13 +88,13 @@ export function LeadsPage() {
 
   // Counted again whenever the list changes, so the tab counts don't go stale after handling inquiries.
   const stats = useLoad(() => api<Stats>("/leads/stats"), [view, q, category]);
-  const { data, error, loading, reload } = useLoad(() => api<{ leads: LeadRow[] }>("/leads", { query: { view, q, category } }), [view, q, category]);
+  const { data, error, loading, reload } = useLoad(() => api<{ leads: LeadRow[] }>("/leads", { query: { view, q, category, owner: owner || undefined } }), [view, q, category, owner]);
   const s = stats.data?.stats;
   const refreshing = loading && !!data;
   const viewLink = (v: View) => `/leads?filter=${v}`;
 
   return (
-    <>
+    <div className="leads-page">
       <PageHead
         title="Inquiries"
         sub="People who messaged the Page or used the website form about a medicine. Prescription, medical, regulatory and availability questions go to the pharmaceutical team before anyone replies."
@@ -105,13 +108,18 @@ export function LeadsPage() {
       {s && (
         <div className="grid g4 leads-kpis" style={{ marginBottom: 16 }}>
           <KpiCard strong title="Open" sub={`${s.this_week} new this week`} value={s.open} note={`${s.new} not picked up yet`} to={viewLink("all")} />
-          <KpiCard
-            title="Needs pharmaceutical review"
-            sub="Flagged inquiries, or with a reply waiting approval"
-            value={s.needs_review}
-            tag={s.pending_replies ? <Tag tone="warn" dot>{s.pending_replies} {s.pending_replies === 1 ? "reply" : "replies"} waiting approval</Tag> : undefined}
-            to={viewLink("review")}
-          />
+          {can("leads.review") ? (
+            <KpiCard
+              title="Needs pharmaceutical review"
+              sub="Flagged inquiries, or with a reply waiting approval"
+              value={s.needs_review}
+              tag={s.pending_replies ? <Tag tone="warn" dot>{s.pending_replies} {s.pending_replies === 1 ? "reply" : "replies"} waiting approval</Tag> : undefined}
+              to={viewLink("review")}
+            />
+          ) : (
+            // Agents: their own work, not the pharmaceutical team's queue.
+            <KpiCard title="Waiting on me" sub="Your inquiries where the person wrote last" value={s.waiting ?? 0} to={viewLink("waiting")} />
+          )}
           <KpiCard
             title="Follow-ups due"
             sub="Overdue, or due in the next 24 hours"
@@ -138,23 +146,33 @@ export function LeadsPage() {
       <Tabs
         filter="Show"
         value={view}
-        onChange={(v) => setParam("filter", v === "all" ? null : v)}
-        tabs={[
-          { value: "review", label: "Needs review", n: s?.needs_review },
-          { value: "mine", label: "Mine" },
-          // Agents: their inquiries where the customer is waiting on a reply (what the menu badge counts).
-          ...(!can("leads.view_all") ? [{ value: "waiting" as const, label: "Waiting on me" }] : []),
-          { value: "unassigned", label: "Unassigned", n: s?.unassigned },
-          { value: "followups", label: "Follow-ups", n: s?.followups },
-          { value: "all", label: "All open", n: s?.open },
-          { value: "closed", label: "Closed" },
-        ]}
+        onChange={(v) => setParam("filter", v)}
+        tabs={
+          // The pharmaceutical team's queue first for them; for agents, what's waiting on them (as their badge counts).
+          can("leads.review")
+            ? [
+                { value: "review" as View, label: "Needs review", n: s?.needs_review },
+                { value: "mine" as View, label: "Mine", n: s?.mine },
+                { value: "unassigned" as View, label: "Unassigned", n: s?.unassigned },
+                { value: "followups" as View, label: "Follow-ups", n: s?.followups },
+                { value: "all" as View, label: "All open", n: s?.open },
+                { value: "closed" as View, label: "Closed" },
+              ]
+            : [
+                { value: "waiting" as View, label: "Waiting on me", n: s?.waiting },
+                { value: "mine" as View, label: "Mine", n: s?.mine },
+                { value: "unassigned" as View, label: "Unassigned", n: s?.unassigned },
+                { value: "followups" as View, label: "Follow-ups", n: s?.followups },
+                { value: "all" as View, label: "All open", n: s?.open },
+                { value: "closed" as View, label: "Closed" },
+              ]
+        }
       />
       <div className={`table-wrap mt16 ${refreshing ? "inq-loading" : ""}`} aria-busy={loading || undefined}>
         <div className="toolbar">
           <div className="row">
-            <SearchInput value={qInput} onChange={setQInput} placeholder="Search medicine, country or INQ number" />
-            <select className="select" style={{ height: 40, width: 220 }} value={category} onChange={(e) => setParam("category", e.target.value || null)} aria-label="Category">
+            <SearchInput value={qInput} onChange={setQInput} placeholder="Search inquiries" />
+            <select className="select" style={{ width: 220 }} value={category} onChange={(e) => setParam("category", e.target.value || null)} aria-label="Category">
               <option value="">All categories</option>
               {stats.data?.categories.map((c) => (
                 <option key={c.value} value={c.value}>
@@ -162,6 +180,14 @@ export function LeadsPage() {
                 </option>
               ))}
             </select>
+            {owner && (
+              <span className="row" style={{ gap: 6 }}>
+                <Tag tone="outline">One person's inquiries</Tag>
+                <Button size="sm" variant="quiet" onClick={() => setParam("owner", null)}>
+                  Show everyone's
+                </Button>
+              </span>
+            )}
           </div>
         </div>
         {refreshing && (
@@ -214,7 +240,10 @@ export function LeadsPage() {
                         </div>
                       </div>
                     </td>
-                    <td>{l.destination_country ?? <span className="muted">—</span>}</td>
+                    <td>
+                      <span className="sm-only">To </span>
+                      {l.destination_country ?? <span className="muted">—</span>}
+                    </td>
                     <td>
                       <div className="row" style={{ gap: 6 }}>
                         <Tag tone="outline">{l.categoryLabel}</Tag>
@@ -259,7 +288,17 @@ export function LeadsPage() {
               ? "Nothing matches this search or category. Clear the filters to see more."
               : view === "review"
                 ? "Nothing is waiting for the pharmaceutical team."
-                : "Inquiries from Messenger and the website form appear here."}
+                : view === "waiting"
+                  ? "Nobody is waiting on you right now."
+                  : view === "mine"
+                    ? "You haven't taken any inquiries. See Unassigned for ones nobody has yet."
+                    : view === "followups"
+                      ? "No follow-ups are due."
+                      : view === "unassigned"
+                        ? "Every open inquiry has an owner."
+                        : view === "closed"
+                          ? "No closed inquiries yet."
+                          : "Inquiries from Messenger and the website form appear here."}
           </Empty>
         ) : null}
       </div>
@@ -273,7 +312,7 @@ export function LeadsPage() {
           }}
         />
       )}
-    </>
+    </div>
   );
 }
 

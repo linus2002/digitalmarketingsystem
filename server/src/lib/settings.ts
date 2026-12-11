@@ -84,6 +84,20 @@ export async function setSetting(key: string, value: unknown, userId: number | n
   );
 }
 
+/**
+ * Changes some keys of a stored object in one statement (the others are left as they are at that moment), so two
+ * people saving different parts at the same time (brand guidelines, compliance rules) don't undo each other.
+ */
+export async function mergeSetting(key: string, patch: Record<string, unknown>, fallback: Record<string, unknown>, userId: number | null) {
+  const row = await one<{ value: Record<string, unknown> }>(
+    `INSERT INTO settings (key, value, updated_by, updated_at) VALUES ($1, $2::jsonb || $3::jsonb, $4, now())
+     ON CONFLICT (key) DO UPDATE SET value = settings.value || $3::jsonb, updated_by = EXCLUDED.updated_by, updated_at = now()
+     RETURNING value`,
+    [key, JSON.stringify(fallback), JSON.stringify(patch), userId],
+  );
+  return { ...fallback, ...(row?.value ?? {}) };
+}
+
 export const getBrand = () => getSetting<BrandSettings>("brand", DEFAULT_BRAND);
 export const getRetention = () => getSetting<RetentionSettings>("retention", DEFAULT_RETENTION);
 export const getConsent = () => getSetting<ConsentSettings>("consent", DEFAULT_CONSENT);

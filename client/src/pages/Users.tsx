@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Link } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago } from "../lib/format";
@@ -41,7 +42,7 @@ export function UsersPage() {
       const role = edit.role ?? "admin";
       if (edit.id) await api(`/users/${edit.id}`, { method: "PATCH", body: { name: edit.name, role, is_active: edit.is_active, password: edit.password || undefined } });
       else await api("/users", { body: { email: edit.email, name: edit.name, role, password: edit.password } });
-      toast.ok(edit.id ? "User updated" : "User added", edit.id ? (edit.password ? "They choose a new password of their own at their next sign-in." : undefined) : "Share the password with them privately. They choose their own at their first sign-in.");
+      toast.ok(edit.id ? "User updated" : "User added", edit.id ? (edit.password && edit.id !== me?.id ? "They choose a new password of their own at their next sign-in." : undefined) : "Share the password with them privately. They choose their own at their first sign-in.");
       const self = edit.id === me?.id;
       setEdit(null);
       await reload();
@@ -72,7 +73,7 @@ export function UsersPage() {
       {data && (
         <div className="table-wrap">
           <div className="table-scroll">
-            <table>
+            <table className="users-table">
               <thead>
                 <tr>
                   <th>Person</th>
@@ -98,7 +99,10 @@ export function UsersPage() {
                       <Tag tone="outline">{roleLabel(u.role)}</Tag>
                     </td>
                     <td>{u.is_active ? <Tag tone="good" dot>Active</Tag> : <Tag tone="mute" dot>Off</Tag>}</td>
-                    <td>{u.last_login_at ? ago(u.last_login_at) : <span className="muted">Never</span>}</td>
+                    <td>
+                      <span className="sm-only">Last sign-in </span>
+                      {u.last_login_at ? ago(u.last_login_at) : <span className="muted">Never</span>}
+                    </td>
                     <td className="right">
                       <Button size="sm" variant="quiet" icon="edit" onClick={() => { setErr(null); setEdit({ ...u }); }}>
                         Edit
@@ -161,7 +165,8 @@ export function UsersPage() {
             {/* Turning someone off: say what they still hold, so it can be handed over first. */}
             {edit.id && edit.is_active === false && (edit.open_leads ?? 0) > 0 && (
               <Alert tone="warn" title={`${edit.name} still owns ${edit.open_leads} open inquir${edit.open_leads === 1 ? "y" : "ies"}`}>
-                They stay assigned to them and nobody else is told. Open each one under Inquiries and change its Owner before turning the account off.
+                They stay assigned to them and nobody else is told.{" "}
+                <Link to={`/leads?filter=all&owner=${edit.id}`}>See their open inquiries</Link> and change each one's Owner before turning the account off.
               </Alert>
             )}
           </div>

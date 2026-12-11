@@ -209,8 +209,8 @@ export function TrendsPage() {
                           </Tag>
                         </div>
                         {can("content.generate") && (
-                          <Button size="sm" variant="soft" icon="spark" onClick={() => nav(`/studio?topic=${encodeURIComponent(t.label)}${t.angle ? `&notes=${encodeURIComponent(t.angle)}` : ""}`)}>
-                            Create content
+                          <Button size="sm" variant="soft" icon="spark" aria-label={`Draft in AI studio: ${t.label}`} onClick={() => nav(`/studio?topic=${encodeURIComponent(t.label)}${t.angle ? `&notes=${encodeURIComponent(t.angle)}` : ""}`)}>
+                            Draft in AI studio
                           </Button>
                         )}
                       </div>
@@ -233,8 +233,9 @@ export function TrendsPage() {
                         </p>
                       )}
                       <ul className="trend-items">
-                        {t.items.map((it) => (
-                          <li key={it.link + it.title}>
+                        {/* Keys include the position: two feeds can carry the same headline and link. */}
+                        {t.items.map((it, i) => (
+                          <li key={`${i}-${it.link}-${it.title}`}>
                             <FeedLink href={it.link}>{it.title}</FeedLink>
                             <span className="sub">
                               {" "}
@@ -298,9 +299,9 @@ function GoogleNow({ google, pending }: { google: { scanned: number; items: Goog
         </div>
       ) : (
         <div className="grid g2">
-          {google.items.map((g) => (
+          {google.items.map((g, gi) => (
             <div
-              key={g.term}
+              key={`${gi}-${g.term}`}
               className={`card soft gtrend${isWebLink(g.image) ? " has-img" : ""}`}
               style={isWebLink(g.image) ? ({ "--gtrend-img": `url("${g.image.replace(/["\\()]/g, "")}")` } as React.CSSProperties) : undefined}
             >
@@ -335,14 +336,14 @@ function GoogleNow({ google, pending }: { google: { scanned: number; items: Goog
               )}
               {(g.news.length > 0 || (g.web?.length ?? 0) > 0) && (
                 <ul className="trend-items">
-                  {g.news.map((n) => (
-                    <li key={n.url + n.title}>
+                  {g.news.map((n, i) => (
+                    <li key={`n${i}-${n.url}`}>
                       <FeedLink href={n.url}>{g.matchedBy === "news" && n.title === g.term ? "Read the full story" : n.title}</FeedLink>
                       <span className="sub"> · {n.source}</span>
                     </li>
                   ))}
-                  {g.web?.map((w) => (
-                    <li key={w.url + w.title}>
+                  {g.web?.map((w, i) => (
+                    <li key={`w${i}-${w.url}`}>
                       <FeedLink href={w.url}>{w.title || w.url}</FeedLink>
                       <span className="sub"> · web</span>
                     </li>
@@ -351,8 +352,8 @@ function GoogleNow({ google, pending }: { google: { scanned: number; items: Goog
               )}
               {can("content.generate") && (
                 <div className="row gtrend-actions">
-                  <Button size="sm" variant="soft" icon="spark" onClick={() => nav(`/studio?topic=${encodeURIComponent(g.term)}${g.angle ? `&notes=${encodeURIComponent(g.angle)}` : ""}`)}>
-                    Create content
+                  <Button size="sm" variant="soft" icon="spark" aria-label={`Draft in AI studio: ${g.term}`} onClick={() => nav(`/studio?topic=${encodeURIComponent(g.term)}${g.angle ? `&notes=${encodeURIComponent(g.angle)}` : ""}`)}>
+                    Draft in AI studio
                   </Button>
                 </div>
               )}

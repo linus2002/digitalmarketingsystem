@@ -461,7 +461,10 @@ export function PostEditorPage() {
     if (isNew) {
       setBusy("save");
       try {
+        const sent = formRef.current;
         const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
+        // Typed while it was saving: saved too, before the page moves to the new post (which starts from the server).
+        if (formRef.current !== sent) await api(`/posts/${r.post.id}`, { method: "PATCH", body: payload() }).catch(() => undefined);
         setDirty(false);
         dirtyRef.current = false;
         toast.ok("Draft saved");
@@ -488,11 +491,13 @@ export function PostEditorPage() {
   async function saveThen(action: string, body?: unknown, okMsg?: string) {
     const hadEdits = dirty;
     const sent = formRef.current;
-    return run(
+    let saved = false;
+    const ok = await run(
       action,
       async () => {
         if (hadEdits) {
           await api(`/posts/${id}`, { method: "PATCH", body: payload() });
+          saved = true;
           // Only what was sent counts as saved: anything typed meanwhile stays (and stays unsaved).
           if (formRef.current === sent) setDirty(false);
         }
@@ -506,6 +511,12 @@ export function PostEditorPage() {
       },
       okMsg,
     );
+    // Saved, but the next step was refused: show the saved version (it's ours, not "someone else's change").
+    if (!ok && saved) {
+      ownChange.current = Date.now();
+      await detail.reload();
+    }
+    return ok;
   }
 
   async function addComment() {
@@ -529,7 +540,8 @@ export function PostEditorPage() {
   }
 
   if (!isNew && detail.loading && !detail.data) return <Skeleton rows={5} />;
-  if (detail.error && !detail.data && (detail.errorStatus === 404 || detail.errorStatus === 403))
+  // Gone or no longer open to this person: also when it happens after the page loaded (no stale page with live buttons).
+  if (detail.error && (detail.errorStatus === 404 || detail.errorStatus === 403))
     return <Gone status={detail.errorStatus} title="Post" back="/posts" backLabel="Posts" gone="This post was deleted." notAllowed="Your role can't open this post." />;
   if (detail.error && !detail.data) return <LoadError error={detail.error} retry={detail.reload} />;
 
@@ -607,7 +619,9 @@ export function PostEditorPage() {
     }
     setBusy("submit");
     try {
+      const sent = formRef.current;
       const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
+      if (formRef.current !== sent) await api(`/posts/${r.post.id}`, { method: "PATCH", body: payload() }).catch(() => undefined);
       setDirty(false);
       dirtyRef.current = false;
       try {
@@ -694,9 +708,12 @@ export function PostEditorPage() {
                   </Alert>
                 )}
                 {(status === "draft" || status === "changes_requested") && can("posts.edit") && (
-                  <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid} onClick={() => void saveThen("submit", {}, "Sent for review")}>
-                    Send for review
-                  </Button>
+                  // On phones the bottom bar has it (not three of the same button).
+                  <span className="pe-hide-phone">
+                    <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid} onClick={() => void saveThen("submit", {}, "Sent for review")}>
+                      Send for review
+                    </Button>
+                  </span>
                 )}
                 {status === "in_review" &&
                   (canApproveThis ? (
@@ -762,7 +779,12 @@ export function PostEditorPage() {
                     >
                       Schedule
                     </Button>
-                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onBusy={(b) => setBusy(b ? "queue" : null)} onDone={() => void detail.reload()} />
+                    <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onBusy={(b) => setBusy(b ? "queue" : null)}
+                      onDone={() => {
+                        ownChange.current = Date.now();
+                        void detail.reload();
+                      }}
+                    />
                     <Button variant="secondary" disabled={complianceBlocked || dirty} onClick={() => {
                         setAllowNow(false);
                         setConfirm("publish");
@@ -813,6 +835,8 @@ export function PostEditorPage() {
                   <>
                     <Alert tone="bad" title={`Didn't publish after ${post.attempts} attempt${post.attempts === 1 ? "" : "s"}`}>
                       {post.last_error}
+                      {/* Someone who can't retry it needs to know who can. */}
+                      {!can("posts.schedule") && " A marketing manager can try again or cancel it."}
                     </Alert>
                     {can("posts.schedule") && (
                       <>
@@ -914,7 +938,7 @@ export function PostEditorPage() {
               {can("content.generate") && (
                 <>
                   {" "}
-                  Want a first draft from your notes? <Link to="/studio">Draft it in the AI studio</Link>.
+                  Want a first draft from your notes? <Link to="/studio">Draft in AI studio</Link>.
                 </>
               )}
             </>
@@ -922,10 +946,11 @@ export function PostEditorPage() {
         }
         actions={
           editable && (
-            <>
+            // On phones these live in the bar at the bottom instead (one set of buttons, not two).
+            <span className={`row ${canSubmitHere || dirty ? "pe-hide-phone" : ""}`} style={{ gap: 8 }}>
               {/* Why saving isn't possible yet, instead of a greyed-out button with no reason. */}
               {!valid && <span className="small muted">{whyNotValid}</span>}
-              <Button variant={canSubmitHere ? "secondary" : dirty || isNew ? "primary" : "secondary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew)} onClick={save}>
+              <Button variant={canSubmitHere ? "secondary" : dirty || isNew ? "primary" : "secondary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew) || (!!busy && busy !== "save")} onClick={save}>
                 {isNew ? "Save draft" : "Save changes"}
               </Button>
               {/* Writers send it for review from here, in one step (saved first), rather than finding the button further down. */}
@@ -934,24 +959,11 @@ export function PostEditorPage() {
                   Send for review
                 </Button>
               )}
-            </>
+            </span>
           )
         }
       />
 
-      {/* Phones: Save and Send for review stay at hand at the bottom while editing (the header is far up). */}
-      {editable && (dirty || canSubmitHere) && (
-        <div className="pe-phone-bar">
-          <Button variant={canSubmitHere ? "secondary" : "primary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew)} onClick={save}>
-            {isNew ? "Save draft" : "Save"}
-          </Button>
-          {canSubmitHere && (
-            <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid || !!busy} onClick={() => void submitFromHeader()}>
-              Send for review
-            </Button>
-          )}
-        </div>
-      )}
       <div className="grid g-side">
         <div className="stackv" style={{ gap: 20 }}>
           {/* What the reviewer asked for, where the writer works (not only in the history further down). */}
@@ -1144,7 +1156,7 @@ export function PostEditorPage() {
               />
               {status !== "scheduled" && (
                 <TextField
-                  label={`Planned date (${BUSINESS_TZ_LABEL})`}
+                  label={`Planned time (${BUSINESS_TZ_LABEL})`}
                   optional
                   type="datetime-local"
                   value={form.planned}
@@ -1329,6 +1341,26 @@ export function PostEditorPage() {
           )}
         </aside>
       </div>
+      {/* After the form (keyboard and screen readers reach it after the fields); fixed at the bottom on phones. */}
+      {/* Phones: Save and Send for review stay at hand at the bottom while editing (the header is far up). */}
+      {editable && (dirty || canSubmitHere) && (
+        <div className="pe-phone-bar">
+          {/* Why the buttons are off (the header's reason is hidden on phones). */}
+          {!valid && (
+            <span className="small muted pe-bar-why" role="status">
+              {whyNotValid}
+            </span>
+          )}
+          <Button variant={canSubmitHere ? "secondary" : "primary"} loading={busy === "save"} disabled={!valid || (!dirty && !isNew) || (!!busy && busy !== "save")} onClick={save}>
+            {isNew ? "Save draft" : "Save changes"}
+          </Button>
+          {canSubmitHere && (
+            <Button variant="primary" icon="send" loading={busy === "submit"} disabled={!valid || !!busy} onClick={() => void submitFromHeader()}>
+              Send for review
+            </Button>
+          )}
+        </div>
+      )}
 
       {changesOpen && (
         <Modal

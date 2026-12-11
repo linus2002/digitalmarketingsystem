@@ -261,7 +261,7 @@ function LinkClicks({ r }: { r: LinkReport }) {
                 {r.posts.map((p) => (
                   <tr key={p.id}>
                     <td>
-                      <Link className="name" to={`/posts/${p.id}`}>
+                      <Link className="name" to={`/posts/${p.id}`} state={{ from: { to: `/reports${window.location.search}`, label: "Reports" } }}>
                         {p.title}
                       </Link>
                       {p.campaign_name && <span className="sub">{p.campaign_name}</span>}

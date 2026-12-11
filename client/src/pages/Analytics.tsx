@@ -92,7 +92,11 @@ export function AnalyticsPage() {
               onChange={(v) => {
                 if (v === "custom") {
                   setCustom(true);
-                  setDays(customDays);
+                  // Only a valid number of days is asked for (7 to 90); otherwise back to 14.
+                  const n = Number(customDays);
+                  const ok = Number.isInteger(n) && n >= 7 && n <= 90;
+                  if (!ok) setCustomDays("14");
+                  setDays(ok ? String(n) : "14");
                 } else {
                   setCustom(false);
                   setDays(v);
@@ -113,7 +117,7 @@ export function AnalyticsPage() {
                   type="number"
                   min={7}
                   max={90}
-                  style={{ width: 72, height: 36 }}
+                  style={{ width: 80 }}
                   value={customDays}
                   aria-label="Number of days (7 to 90)"
                   onChange={(e) => {
@@ -241,7 +245,7 @@ export function AnalyticsPage() {
                 </table>
               </div>
             ) : (
-              <Empty title="No posts synced for this period">Press Sync now, or wait for the next automatic sync.</Empty>
+              <Empty title="No posts synced for this period">{can("analytics.sync") ? "Press Sync now, or wait for the next automatic sync." : "The numbers update automatically several times a day."}</Empty>
             )}
           </div>
         </>

@@ -169,7 +169,12 @@ export function PublicInquiryPage() {
                 // Another medicine: the contact details stay, the medicine part starts empty.
                 setF((x) => ({ ...x, medicine_name: "", message: "" }));
                 setConsent(false);
+                // A fresh form: no error messages until they try to send it, and the cursor in the medicine box.
+                setTried(false);
+                setServerErrs({});
+                setErr(null);
                 setDone(null);
+                window.setTimeout(() => formRef.current?.querySelector<HTMLInputElement>("input:not([tabindex='-1'])")?.focus(), 0);
               }}
             >
               Ask about another medicine

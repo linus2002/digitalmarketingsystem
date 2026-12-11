@@ -1,10 +1,9 @@
-import { ownVideoCopy, removeFiles } from "./media.js";
+import { ownVideoCopy, prepareVideoCopies, removeFiles } from "./media.js";
+import { complianceOf } from "./signoff.js";
 import { env } from "../config/env.js";
 import { one, q, tx, type Db, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
-import { getBrand, getSetting, setSetting } from "../lib/settings.js";
-import { toFacebookText } from "../lib/fbText.js";
-import { checkCompliance, complianceSig } from "./guardrails.js";
+import { getSetting, setSetting } from "../lib/settings.js";
 import { graph, requirePage } from "./meta.js";
 import { notify, usersWithPerm } from "./notifications.js";
 import { composeMessage } from "./publisher.js";
@@ -400,14 +399,9 @@ export async function generateSeriesSlots(seriesId?: number) {
   }
 }
 
-/** Whether the compliance check still blocks a post (blocking wording without a valid sign-off). */
+/** Whether the compliance check still blocks a post (the same check as approval: captions and subtitles included). */
 async function complianceBlocked(post: Row): Promise<boolean> {
-  const brand = await getBrand();
-  const full = toFacebookText(composeMessage(post as { message: string; hashtags: string[] }));
-  const own = Object.values((post.captions as Record<string, string> | null) ?? {}).filter((v) => v.trim());
-  const blocking = checkCompliance([post.title, full, ...own].join("\n"), brand).some((i) => i.level === "block");
-  const s = post.compliance_signoff as { sig?: string } | null;
-  return blocking && s?.sig !== complianceSig(post);
+  return !(await complianceOf(post)).cleared;
 }
 
 /**
@@ -578,17 +572,19 @@ export async function awarenessReminders() {
  * on the same platforms, for the team to check, approve and schedule as usual. Nothing is reposted on its own.
  */
 export async function recycleEvergreen() {
-  const due = await q<{ id: number }>(
+  const due = await q<{ id: number; media_id: number | null }>(
     // Not past its end date (a finished promotion isn't reposted), and no earlier copy still waiting untouched in
     // drafts (so unused copies don't pile up: the next one comes once that one is used or deleted).
-    `SELECT p.id FROM posts p WHERE p.evergreen AND p.status='published' AND p.published_at IS NOT NULL
+    `SELECT p.id, p.media_id FROM posts p WHERE p.evergreen AND p.status='published' AND p.published_at IS NOT NULL
        AND (p.expires_at IS NULL OR p.expires_at > now())
        AND COALESCE(p.last_recycled_at, p.published_at) <= now() - (p.evergreen_days || ' days')::interval
        AND NOT EXISTS (SELECT 1 FROM posts c WHERE c.recycled_from = p.id AND c.status = 'draft')
      LIMIT 10`,
   );
-  for (const { id } of due) {
+  for (const { id, media_id } of due) {
     const files: string[] = [];
+    // The video is copied before the transaction (copying a big file mustn't hold a database connection).
+    const prepared = await prepareVideoCopies([media_id], files);
     const copy = await tx(async (c) => {
       const p = await one(
         `UPDATE posts SET last_recycled_at=now() WHERE id=$1 AND evergreen AND (expires_at IS NULL OR expires_at > now())
@@ -597,7 +593,7 @@ export async function recycleEvergreen() {
         c,
       );
       if (!p) return null;
-      const mediaId = await ownVideoCopy(p.media_id, c, files);
+      const mediaId = await ownVideoCopy(p.media_id, c, files, prepared);
       const row = await one<{ id: number }>(
         `INSERT INTO posts (title, message, hashtags, image_url, image_prompt, link_url, campaign_id, source_topic, created_by, last_edited_by,
                             video_url, media_id, extra_media_ids, ig_format, captions, recycled_from)
@@ -617,6 +613,7 @@ export async function recycleEvergreen() {
       await removeFiles(files);
       throw err;
     });
+    await removeFiles([...prepared.values()]); // made beforehand but not used (it was claimed by another run)
     if (!copy) continue;
     await notify([copy.from.created_by, copy.from.last_edited_by], {
       kind: "post.evergreen",

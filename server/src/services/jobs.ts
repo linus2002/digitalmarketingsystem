@@ -1,3 +1,4 @@
+import { queueTranscript } from "./transcribe.js";
 import { env } from "../config/env.js";
 import { errMsg, log } from "../lib/logger.js";
 import { getMetaPage, getSetting } from "../lib/settings.js";
@@ -82,6 +83,11 @@ export function startJobs() {
     log.info("Background jobs are off (SCHEDULER_ENABLED=false)");
     return;
   }
+  // Videos with subtitles on that were still being listened to when the server stopped: listened to again (the queue
+  // lives in memory, so a restart would otherwise leave them waiting for nothing).
+  void q("SELECT id FROM media WHERE kind='video' AND subtitles_on AND subtitles IS NULL AND transcribed_at IS NULL AND transcript_error IS NULL")
+    .then((rows) => rows.forEach((r) => queueTranscript(r.id as number)))
+    .catch((err) => log.warn("Couldn't restart listening to videos", { error: errMsg(err) }));
   const safe = (name: string, fn: () => Promise<unknown>) => () => fn().catch((err) => log.error(`${name} failed`, { error: errMsg(err) }));
   timers.push(setInterval(safe("publisher", publishDuePosts), env.SCHEDULER_INTERVAL_SECONDS * 1000));
   // The Editor and Checker Bots look at new or changed team posts.

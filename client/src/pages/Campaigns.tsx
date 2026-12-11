@@ -328,7 +328,9 @@ export function CampaignDetailPage() {
             </table>
           </div>
         ) : (
-          <Empty art="calendar" title="No posts in this campaign">Add a post, or pick this campaign when saving from the AI studio.</Empty>
+          <Empty art="calendar" title="No posts in this campaign">
+            {can("posts.edit") ? "Add a post, or pick this campaign when saving from the AI studio." : "Posts the team adds to this campaign appear here."}
+          </Empty>
         )}
       </div>
       {copy && <CopyCampaign campaign={c} onClose={() => setCopy(false)} />}

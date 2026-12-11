@@ -107,7 +107,20 @@ async function handleDelivery(text: string, inboxId: number | null) {
 }
 
 /** Background job: deliveries not handled yet (the server restarted, or it failed) are tried again, with growing waits. */
+/** One run at a time: a slow run must not overlap the next one (it would take the same deliveries again). */
+let inboxRunning = false;
+
 export async function processWebhookInbox() {
+  if (inboxRunning) return;
+  inboxRunning = true;
+  try {
+    await processInboxOnce();
+  } finally {
+    inboxRunning = false;
+  }
+}
+
+async function processInboxOnce() {
   // Gave up (about 8 hours of tries) or left from before: not kept, so a message never lingers outside its inquiry.
   const dropped = await q("DELETE FROM webhook_inbox WHERE attempts >= $1 OR processed_at IS NOT NULL OR received_at < now() - interval '1 day' RETURNING id", [MAX_TRIES]);
   if (dropped.length) log.warn("Webhook deliveries dropped after failing repeatedly", { count: dropped.length });

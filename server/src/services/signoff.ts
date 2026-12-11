@@ -4,10 +4,43 @@ import { getBrand } from "../lib/settings.js";
 import { notOwnWorkSql } from "./fourEyes.js";
 import { checkCompliance, complianceSig } from "./guardrails.js";
 import { composeMessage } from "./publisher.js";
+import { isListening } from "./transcribe.js";
+
+/**
+ * The words a post's video will show as burned-in subtitles ("" when subtitles are off or there's no video), and
+ * whether they're still being written (subtitles on, but the AI hasn't finished listening yet).
+ */
+export async function subtitlesOf(post: Row): Promise<{ text: string; pending: boolean }> {
+  // (Already joined in when many posts are checked at once: sub_on / sub_cues / sub_pending.)
+  const m =
+    "sub_on" in post
+      ? { on: !!post.sub_on, cues: (post.sub_cues ?? null) as { text: string }[] | null, pending: !!post.sub_pending }
+      : post.media_id
+        ? await one<{ on: boolean; cues: { text: string }[] | null; pending: boolean }>(
+            `SELECT subtitles_on AS on, COALESCE(subtitles, transcript_segments) AS cues,
+                    (subtitles IS NULL AND transcribed_at IS NULL AND transcript_error IS NULL) AS pending
+             FROM media WHERE id=$1 AND kind='video'`,
+            [post.media_id],
+          )
+        : null;
+  if (!m?.on) return { text: "", pending: false };
+  const text = (m.cues ?? []).map((cue) => cue.text).join(" ").trim();
+  // Pending only while the video really is being (or waiting to be) listened to. With listening off, failed or cut short
+  // by a restart, nothing more will come: there are no subtitles to burn in, so nothing to wait for.
+  return { text, pending: !text && m.pending && !!post.media_id && isListening(Number(post.media_id)) };
+}
+
+export const PENDING_TEXT = "The video's subtitles are still being written, so nobody has checked them yet. Wait a few minutes until they're ready, or turn subtitles off.";
+
+/** The signature a sign-off covers: the wording, each platform's caption and the burned-in subtitles. */
+export async function signatureOf(post: Row): Promise<string> {
+  return complianceSig(post, (await subtitlesOf(post)).text);
+}
 
 /**
  * The compliance check on the post as it would be published, and whether the pharmaceutical team signed off this exact
- * wording. Blocking problems stop approval and scheduling unless it's signed off.
+ * wording (subtitles included). Blocking problems stop approval and scheduling unless it's signed off; so do subtitles
+ * that are still being written (nobody has seen them yet).
  */
 export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<typeof getBrand>> } = {}) {
   const brand = pre.brand ?? (await getBrand());
@@ -15,19 +48,21 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
   // Every platform's own caption is checked too: each one goes out as written.
   const own = Object.values((post.captions as Record<string, string> | null) ?? {}).filter((v) => v.trim());
   // Subtitles burned into the video are published words too.
-  // (Already joined in when many posts are checked at once: sub_on / sub_cues.)
-  const subs =
-    "sub_on" in post
-      ? { on: !!post.sub_on, cues: (post.sub_cues ?? null) as { text: string }[] | null }
-      : post.media_id
-    ? await one<{ on: boolean; cues: { text: string }[] | null }>("SELECT subtitles_on AS on, COALESCE(subtitles, transcript_segments) AS cues FROM media WHERE id=$1 AND kind='video'", [post.media_id])
-    : null;
-  const subText = subs?.on ? (subs.cues ?? []).map((cue) => cue.text).join(" ") : "";
-  const issues = checkCompliance([post.title, full, ...own, subText].filter(Boolean).join("\n"), brand);
+  const subs = await subtitlesOf(post);
+  const issues = checkCompliance([post.title, full, ...own, subs.text].filter(Boolean).join("\n"), brand);
   const blocking = issues.filter((i) => i.level === "block");
   const s = post.compliance_signoff as { sig?: string } | null;
-  const signoff = s ? { ...s, valid: s.sig === complianceSig(post) } : null;
-  return { issues, blocking: blocking.length, signoff, cleared: !blocking.length || !!signoff?.valid };
+  const signoff = s ? { ...s, valid: s.sig === complianceSig(post, subs.text) } : null;
+  // Subtitles still being written: not a wording problem (nothing for the pharmaceutical team to sign off yet), but the
+  // post waits until they're there and checked.
+  return {
+    issues,
+    blocking: blocking.length,
+    signoff,
+    pending: subs.pending,
+    pendingText: subs.pending ? PENDING_TEXT : null,
+    cleared: !subs.pending && (!blocking.length || !!signoff?.valid),
+  };
 }
 
 /**
@@ -40,14 +75,20 @@ export async function signoffQueue(userId: number): Promise<number[]> {
   const me = await one<{ role: string }>("SELECT role FROM users WHERE id=$1", [userId]);
   if (me && me.role !== "pharma_team" && (await one("SELECT 1 FROM users WHERE is_active AND role='pharma_team' AND id <> $1 LIMIT 1", [userId]))) return [];
   const rows = await q(
-    `SELECT p.*, COALESCE(m.subtitles_on, false) AS sub_on, COALESCE(m.subtitles, m.transcript_segments) AS sub_cues
+    `SELECT p.*, COALESCE(m.subtitles_on, false) AS sub_on, COALESCE(m.subtitles, m.transcript_segments) AS sub_cues,
+            COALESCE(m.subtitles IS NULL AND m.transcribed_at IS NULL AND m.transcript_error IS NULL, false) AS sub_pending
      FROM posts p LEFT JOIN media m ON m.id = p.media_id AND m.kind = 'video'
-     WHERE p.status='in_review' AND ${notOwnWorkSql("$1::int", "posts.compliance_signoff")} ORDER BY p.updated_at DESC LIMIT 500`,
+     -- In review, or held back at publish time (failed) because the wording now needs a sign-off.
+     WHERE p.status IN ('in_review','failed') AND ${notOwnWorkSql("$1::int", "posts.compliance_signoff")} ORDER BY p.updated_at DESC LIMIT 500`,
     [userId],
   );
   // One query in all: the brand rules are read once, and each post's subtitles came with it.
   const brand = await getBrand();
   const out: number[] = [];
-  for (const p of rows) if (!(await complianceOf(p, { brand })).cleared) out.push(p.id as number);
+  for (const p of rows) {
+    const c = await complianceOf(p, { brand });
+    // Only wording that needs them (pending subtitles aren't theirs to clear).
+    if (c.blocking > 0 && !c.signoff?.valid) out.push(p.id as number);
+  }
   return out;
 }

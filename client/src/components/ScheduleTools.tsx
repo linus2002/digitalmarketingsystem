@@ -34,7 +34,12 @@ export function ScheduleCheckNote({
   const seq = useRef(0);
   const key = `${at}|${postId}|${platforms?.join(",")}|${text?.length}`;
   useEffect(() => {
-    if (!at) return setCheck(null);
+    // A new time: the old answer (or "couldn't check") no longer applies, and an answer still on its way is ignored.
+    setFailed(false);
+    if (!at) {
+      ++seq.current;
+      return setCheck(null);
+    }
     const t = setTimeout(() => {
       const n = ++seq.current;
       checkAt({ at, postId, platforms, text })
@@ -221,6 +226,12 @@ export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged:
                     disabled={!mayEdit}
                     onChange={(e) => setTimes({ ...times, [t.platform]: e.target.value })}
                   />
+                  {/* In the app's own style, under the computer's date format. */}
+                  {times[t.platform] && fromBizInput(times[t.platform]) && (
+                    <span className="field-readout" aria-hidden="true">
+                      {fmtBiz(fromBizInput(times[t.platform]))}
+                    </span>
+                  )}
                 </label>
               ))}
               {post.status === "scheduled" && <BlackoutCheck times={ownTimes2} allow={allow} onAllow={setAllow} />}
@@ -356,7 +367,7 @@ function EvergreenSwitch({ post, onChanged }: { post: ToolsPost; onChanged: () =
           <span className="small muted">Every</span>
           <select
             className="select"
-            style={{ width: "auto", height: 36 }}
+            style={{ width: "auto" }}
             aria-label="How often"
             value={String(days)}
             disabled={!can("posts.edit") || busy}

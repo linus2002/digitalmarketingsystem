@@ -59,9 +59,11 @@ export function SettingsPage() {
     : allowed.map((t) => t.label.toLowerCase()).join(", ").replace(/^./, (c) => c.toUpperCase()) + ".";
   return (
     <>
-      <LeaveGuard when={dirty} message="Your changes in Settings haven't been saved. Leave without saving?" />
-      <PageHead title="Settings" sub={sub} />
-      {allowed.length > 1 && <Tabs idBase="settings" value={tab} onChange={go} tabs={allowed.map(({ value, label }) => ({ value, label }))} />}
+      {/* watchSearch: Back/Forward between tabs (?tab=) also asks, not only leaving the page. */}
+      <LeaveGuard when={dirty} watchSearch message="Your changes in Settings haven't been saved. Leave without saving?" />
+      {/* With one tab (the pharmaceutical team's Compliance rules), the page is named after it. */}
+      <PageHead title={allowed.length === 1 ? allowed[0].label : "Settings"} sub={allowed.length === 1 ? undefined : sub} />
+      {allowed.length > 1 && <Tabs idBase="settings" manual value={tab} onChange={go} tabs={allowed.map(({ value, label }) => ({ value, label }))} />}
       <div className="mt24" {...(allowed.length > 1 ? tabPanel("settings", tab) : {})}>
         {tab === "brand" && <BrandTab onDirty={setDirty} />}
         {tab === "compliance" && <ComplianceTab onDirty={setDirty} />}

@@ -1,4 +1,4 @@
-import { ownVideoCopy, removeFiles } from "../services/media.js";
+import { ownVideoCopy, prepareVideoCopies, removeFiles } from "../services/media.js";
 import { Router, type Request, type Response } from "express";
 import { z } from "zod";
 import { one, q, tx } from "../lib/db.js";
@@ -421,7 +421,13 @@ scheduleRouter.post("/campaigns/:id/copy", requirePerm("campaigns.manage"), asyn
   const moveDay = (d: string | null) => (d ? addDays(d, shiftDays) : null);
   const today = phToday();
 
+  if (posts.length > 200) throw badRequest("This campaign has more than 200 posts: too many to copy at once.");
   const files: string[] = [];
+  // Video files are copied first, outside the transaction (a big video can take a while to copy).
+  const prepared = await prepareVideoCopies(
+    posts.map((p) => p.media_id),
+    files,
+  );
   const result = await tx(async (c) => {
     const camp = await one<{ id: number }>(
       "INSERT INTO campaigns (name, objective, description, start_date, end_date, status, created_by) VALUES ($1,$2,$3,$4,$5,'planned',$6) RETURNING id",
@@ -442,7 +448,7 @@ scheduleRouter.post("/campaigns/:id/copy", requirePerm("campaigns.manage"), asyn
                             video_url, media_id, extra_media_ids, ig_format, captions)
          VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$10,$11,$12,$13,$14,$15) RETURNING id`,
         [p.title, p.message, p.hashtags, p.image_url, p.image_prompt, p.link_url, camp!.id, at, `Copied from campaign "${src.name}"`, req.user!.id, p.video_url,
-          await ownVideoCopy(p.media_id, c, files),
+          await ownVideoCopy(p.media_id, c, files, prepared),
           p.extra_media_ids ?? [], p.ig_format ?? "feed", JSON.stringify(p.captions ?? {})],
         c,
       );
@@ -461,6 +467,8 @@ scheduleRouter.post("/campaigns/:id/copy", requirePerm("campaigns.manage"), asyn
     await removeFiles(files);
     throw err;
   });
+  // Copies made beforehand but not used.
+  await removeFiles([...prepared.values()]);
   await audit(req, "campaign.copied", "campaign", result.id, { from: id, shiftDays, posts: result.copied });
   res.status(201).json({ campaign: { id: result.id }, posts: result.copied, undated: result.undated, slots: result.slots, shiftDays });
 });

@@ -1,7 +1,8 @@
 import { useEffect, useState } from "react";
 import heroArt from "../../images/bgpost.png";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useLocation } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
+import { canOpen, teamFor } from "../lib/routes";
 import { useAuth } from "../lib/auth";
 import { fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
@@ -58,8 +59,10 @@ const n = (v: number) => new Intl.NumberFormat("en").format(v);
 const dayLabel = (d: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" }).format(new Date(`${d}T00:00:00Z`));
 const vsUsual = (cur: number, usual: number) => {
   if (!usual) return cur ? "up from none on a usual day" : "same as a usual day";
+  // In words (the arrow beside it is decoration): no double "▼ -100%".
+  if (!cur) return `none (usually ${n(usual)})`;
   const pct = Math.round(((cur - usual) / usual) * 100);
-  return `${pct >= 0 ? "+" : ""}${pct}% vs a usual day`;
+  return pct === 0 ? "same as a usual day" : `${Math.abs(pct)}% ${pct > 0 ? "above" : "below"} a usual day`;
 };
 
 export function BriefPage() {
@@ -169,8 +172,12 @@ export function BriefPage() {
   );
 }
 
-function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefData; isToday: boolean; canApprove: boolean; canDecide: boolean; onChange: () => void }) {
+function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange }: { b: BriefData; isToday: boolean; canApprove: boolean; canDecide: boolean; onChange: () => void }) {
   const toast = useToast();
+  const { can } = useAuth();
+  const location = useLocation();
+  // Ideas go to the bots from today's brief only: an older brief's ideas were for its own days.
+  const canApprove = canApproveAny && isToday;
   const [busy, setBusy] = useState<string | null>(null);
   const y = b.stats.yesterday;
   const u = b.stats.usual;
@@ -264,6 +271,7 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
       <section className="board br-next">
         <div className="spread">
           <h3>What to post next</h3>
+          {!isToday && canApproveAny && pendingIdeas.length > 0 && <span className="small muted">From an earlier day: send ideas from today's brief.</span>}
           {canApprove && pendingIdeas.length > 1 && (
             <Button variant="primary" icon="bot" loading={busy === "all"} disabled={!!busy} onClick={() => void approve(pendingIdeas.map((a) => a.id))}>
               Send all {pendingIdeas.length} to the bots
@@ -336,12 +344,18 @@ function BriefView({ b, isToday, canApprove, canDecide, onChange }: { b: BriefDa
                 </div>
                 <div className="br-acts">
                   {decided(a)}
-                  {a.link && a.status === "pending" && (
-                    <Link className="btn btn-soft btn-sm" to={a.link}>
-                      Open
-                    </Link>
-                  )}
-                  {!canDecide ? null : a.status === "pending" ? (
+                  {a.link &&
+                    a.status === "pending" &&
+                    // Only for people who can open that page; otherwise it's said who it's for.
+                    (canOpen(a.link, can) ? (
+                      <Link className="btn btn-soft btn-sm" to={a.link} aria-label={`Open: ${a.title}`} state={{ from: { to: location.pathname, label: "Morning brief" } }}>
+                        Open
+                      </Link>
+                    ) : (
+                      <span className="small muted">For {teamFor(a.link)}</span>
+                    ))}
+                  {/* Done / Not now only for tasks this person can act on (another team's task stays theirs). */}
+                  {!canDecide || (a.link && !canOpen(a.link, can)) ? null : a.status === "pending" ? (
                     <>
                       <Button size="sm" variant="quiet" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void decide(a, "done")}>
                         Done

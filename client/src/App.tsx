@@ -1,4 +1,4 @@
-import { Fragment, lazy, Suspense, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { Fragment, lazy, Suspense, useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation } from "react-router-dom";
 import { useAuth } from "./lib/auth";
 import { Layout } from "./components/Layout";
@@ -131,6 +131,15 @@ export function App() {
   const loc = useLocation();
   /** The app has been on screen this visit (so a later forced password change shouldn't replace the page). */
   const appShown = useRef(false);
+  // While the password overlay is up, the page behind it can't be reached by keyboard or screen readers.
+  const behind = useRef<HTMLDivElement>(null);
+  const overlay = !!user?.mustChangePassword && appShown.current;
+  useEffect(() => {
+    const el = behind.current;
+    if (!el) return;
+    if (overlay) el.setAttribute("inert", "");
+    else el.removeAttribute("inert");
+  }, [overlay]);
 
   if (loc.pathname.startsWith("/inquire")) return <PublicInquiryPage />;
   if (!ready)
@@ -140,8 +149,11 @@ export function App() {
       </div>
     );
   // Signed out: the home address shows the one-page overview, every other address asks to sign in.
-  if (!user) return loc.pathname === "/" ? <LandingPage /> : <LoginPage />;
-  // First sign-in with a password an administrator set: choose your own before anything else.
+  if (!user) {
+    // The next person to sign in on this tab starts fresh (a first-time password is the whole screen for them).
+    appShown.current = false;
+    return loc.pathname === "/" ? <LandingPage /> : <LoginPage />;
+  }
   // First sign-in with a password an administrator set: the whole screen. If the app was already open (the session
   // ended and they signed in again after a reset), it's shown over the page instead, so what they were doing stays.
   if (user.mustChangePassword && !appShown.current) return <FirstPasswordPage />;
@@ -149,6 +161,7 @@ export function App() {
 
   return (
     <>
+    <div ref={behind} style={{ display: "contents" }}>
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<HomePage />} />
@@ -180,9 +193,10 @@ export function App() {
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
+    </div>
     {sessionExpired && <SessionExpiredDialog />}
     {user.mustChangePassword && (
-      <div className="first-pw-over">
+      <div className="first-pw-over" role="dialog" aria-modal="true" aria-label="Choose your own password">
         <FirstPasswordPage />
       </div>
     )}

@@ -157,10 +157,15 @@ function ConnectionBanner() {
  */
 function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmin: boolean }) {
   const [, rerender] = useState(0);
-  const [details, setDetails] = useState(false);
+  const { can } = useAuth();
+  // Per notice: opening one notice's details doesn't open the others.
+  const [details, setDetails] = useState<Record<string, boolean>>({});
   const narrow = useNarrow();
   if (!status) return null;
-  const test = status.publishTestMode || status.messengerTestMode;
+  // Only the parts that matter to this person: posting for those who work on posts, replies for those who answer.
+  const postsPart = status.publishTestMode && can("posts.edit");
+  const repliesPart = status.messengerTestMode && (can("leads.reply") || isAdmin);
+  const test = postsPart || repliesPart;
   const modeKey: Record<string, string> = { test: `${status.publishTestMode ? "p" : ""}${status.messengerTestMode ? "m" : ""}`, ai: status.ai.ready ? "ok" : "down" };
   const isHidden = (k: string) => {
     try {
@@ -177,17 +182,30 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
     }
     rerender((n) => n + 1);
   };
+  // When test mode (or the AI problem) is over, the "hidden" note is forgotten: if it comes back, so does the banner.
+  try {
+    if (!test) localStorage.removeItem("banner.test");
+    if (status.ai.ready) localStorage.removeItem("banner.ai");
+  } catch {
+    /* private mode */
+  }
   const hidden = { test: isHidden("test"), ai: isHidden("ai") };
   // One accurate message for every channel (the Comments page relies on it rather than adding its own).
-  const testText =
-    status.publishTestMode && status.messengerTestMode
-      ? "Posts aren't sent to any social platform. Messenger and Instagram replies, comment replies and hiding comments are recorded but not sent."
-      : status.publishTestMode
-        ? "Posts aren't sent to any social platform. Messenger and Instagram replies and comment replies are sent for real."
-        : "Posts are published for real. Messenger and Instagram replies, comment replies and hiding comments are recorded but not sent.";
+  const testText = [
+    postsPart ? "Posts aren't sent to any social platform." : status.publishTestMode ? "" : can("posts.edit") ? "Posts are published for real." : "",
+    repliesPart
+      ? "Messenger and Instagram replies, comment replies and hiding comments are recorded but not sent."
+      : status.messengerTestMode
+        ? ""
+        : can("leads.reply")
+          ? "Messenger, Instagram and comment replies are sent for real."
+          : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
   const notices: { key: string; tone: "info" | "warn"; badge: BadgeKind; title: string; text: string; link?: { to: string; label: string } }[] = [];
   if (test && !hidden.test)
-    notices.push({ key: "test", tone: "info", badge: "test", title: status.publishTestMode && status.messengerTestMode ? "Test mode is on" : status.publishTestMode ? "Posting is in test mode" : "Messenger is in test mode", text: `${testText} ${isAdmin ? "Set in the server's .env file (PUBLISH_DRY_RUN, MESSENGER_DRY_RUN)." : "Your administrator turned this on."}`, link: isAdmin ? { to: "/settings?tab=facebook", label: "See the status" } : undefined });
+    notices.push({ key: "test", tone: "info", badge: "test", title: postsPart && repliesPart ? "Test mode is on" : postsPart ? "Posting is in test mode" : "Messenger is in test mode", text: `${testText} ${isAdmin ? "Set in the server's .env file (PUBLISH_DRY_RUN, MESSENGER_DRY_RUN)." : "Your administrator turned this on."}`, link: isAdmin ? { to: "/settings?tab=facebook", label: "See the status" } : undefined });
   if (!status.ai.ready && !hidden.ai)
     notices.push({
       key: "ai",
@@ -204,11 +222,7 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
           <BannerBadge kind={n.badge} />
           <span className="grow sys-body">
             <strong className="sys-title">{n.title}</strong>
-            {narrow && !details ? (
-              <button type="button" className="linklike sys-more" onClick={() => setDetails(true)}>
-                Details
-              </button>
-            ) : (
+            {(!narrow || details[n.key]) && (
               <span className="sys-text">
                 {n.text}
                 {n.link && (
@@ -218,6 +232,12 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
                   </>
                 )}
               </span>
+            )}
+            {/* On a phone: one button that opens and folds this notice (it stays where it is, so focus isn't lost). */}
+            {narrow && (
+              <button type="button" className="linklike sys-more" aria-expanded={!!details[n.key]} onClick={() => setDetails((d) => ({ ...d, [n.key]: !d[n.key] }))}>
+                {details[n.key] ? "Less" : "Details"}
+              </button>
             )}
           </span>
           <button type="button" className="sys-x" aria-label="Hide this notice" onClick={() => hide(n.key)}>
@@ -287,7 +307,8 @@ export function Layout() {
   // Badges: on every page change and every minute
   useEffect(() => {
     loadBadges();
-  }, [loc.pathname, loc.search, loadBadges]);
+    // Page changes only: the calendar and searches rewrite the address on every click or keystroke.
+  }, [loc.pathname, loadBadges]);
   useEffect(() => {
     const t = window.setInterval(() => {
       if (document.visibilityState === "visible") loadBadges();
@@ -310,6 +331,12 @@ export function Layout() {
     setOpen(false);
     if (restoreFocus) menuBtn.current?.focus();
   }, []);
+  // A menu link closes the phone menu at once (not only after the page changes): if the click is held by a "Leave
+  // without saving?" dialog, that dialog must not sit behind the menu's inert page.
+  const onNavClick = () => {
+    hideTip();
+    if (narrow) setOpen(false);
+  };
 
   // Drawer (phones and small tablets): hidden from keyboard and screen readers while closed
   const drawerHidden = narrow && !open;
@@ -365,7 +392,8 @@ export function Layout() {
           perm: "posts.view",
           // Approvals waiting on this person, and for the pharmaceutical team, wording waiting on their sign-off.
           count: (counts.review ?? 0) + (counts.signoff ?? 0) || undefined,
-          countTo: counts.review ? "/posts?status=in_review&for=me" : "/posts?status=review&for=signoff",
+          // Both kinds waiting: Home lists them together; otherwise straight to the one list.
+          countTo: counts.review && counts.signoff ? "/" : counts.review ? "/posts?status=in_review&for=me" : "/posts?status=review&for=signoff",
           countLabel: counts.review && counts.signoff ? "waiting on you" : counts.review ? "waiting for your approval" : "waiting for your sign-off",
         },
       ],
@@ -382,15 +410,22 @@ export function Layout() {
       title: "Conversations",
       items: [
         { to: "/leads", label: "Inquiries", icon: "inbox", perm: "leads.view", count: counts.leads, countTo: can("leads.review") ? "/leads?filter=review" : "/leads?filter=waiting", countLabel: "waiting on you" },
-        { to: "/comments", label: "Comments", icon: "msg", perm: "comments.view", count: counts.comments, countTo: "/comments", countLabel: "questions in comments" },
+        // The pharmaceutical team's badge opens their own tab.
+        { to: "/comments", label: "Comments", icon: "msg", perm: "comments.view", count: counts.comments, countTo: can("leads.review") ? "/comments?show=review" : "/comments", countLabel: "questions in comments" },
         { to: "/templates", label: "Reply templates", icon: "reply", perm: "templates.view" },
       ],
     },
     {
       // "Admin" only for administrators; others see just Settings here, under a plain heading.
-      title: can("users.manage") ? "Admin" : "Settings",
+      title: can("users.manage") ? "Admin" : can("settings.manage") || can("settings.brand") ? "Settings" : "Compliance",
       items: [
-        { to: "/settings", label: "Settings", icon: "settings", anyOf: ["settings.manage", "settings.brand", "posts.compliance_signoff"] },
+        {
+          to: "/settings",
+          // The pharmaceutical team only has the Compliance rules there: named after it.
+          label: !can("settings.manage") && !can("settings.brand") ? "Compliance rules" : "Settings",
+          icon: "settings",
+          anyOf: ["settings.manage", "settings.brand", "posts.compliance_signoff"],
+        },
         { to: "/users", label: "Users", icon: "users", perm: "users.manage" },
         { to: "/logs/audit", label: "Audit log", icon: "shield", perm: "audit.view" },
       ],
@@ -447,7 +482,7 @@ export function Layout() {
             onMouseLeave={hideTip}
             onFocus={showTip("New post")}
             onBlur={hideTip}
-            onClick={hideTip}
+            onClick={onNavClick}
           >
             <Icon name="plus" />
             <span>New post</span>
@@ -479,7 +514,7 @@ export function Layout() {
                       onMouseLeave={hideTip}
                       onFocus={showTip(i.label)}
                       onBlur={hideTip}
-                      onClick={hideTip}
+                      onClick={onNavClick}
                     >
                       <Icon name={i.icon} />
                       <span className="grow">{i.label}</span>

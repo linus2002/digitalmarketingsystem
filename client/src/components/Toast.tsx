@@ -51,7 +51,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       let extra = live.length - 4;
       for (const old of live) {
         if (extra <= 0) break;
-        if (!withAction.current.has(old)) {
+        // Never the one just added (it would vanish before anyone saw it).
+        if (old !== id && !withAction.current.has(old)) {
           remove(old);
           extra--;
         }
@@ -78,6 +79,18 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       }
     });
   };
+  // Signing out: every message goes, without running its "after Undo time" step (that session is over).
+  useEffect(() => {
+    const clear = () => {
+      timers.current.forEach((x) => window.clearTimeout(x.timer));
+      timers.current.clear();
+      gone.current.clear();
+      withAction.current.clear();
+      setItems([]);
+    };
+    window.addEventListener("app-signed-out", clear);
+    return () => window.removeEventListener("app-signed-out", clear);
+  }, []);
   // A toast with focus in it was closed (Undo or ×): no blur event comes for a removed button, so check here.
   const stack = useRef<HTMLDivElement>(null);
   useEffect(() => {

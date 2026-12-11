@@ -150,6 +150,8 @@ leadsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
       view: z.enum(["all", "review", "mine", "waiting", "unassigned", "followups", "closed"]).default("all"),
       category: z.string().max(60).optional(),
       q: z.string().max(100).optional(),
+      /** One person's inquiries (for people who see every inquiry, e.g. before turning someone's account off). */
+      owner: z.coerce.number().int().positive().optional(),
     }),
     req.query,
   );
@@ -170,6 +172,7 @@ leadsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
   if (f.view === "closed") where.push("l.status IN ('closed','opted_out')");
   if (f.view === "all") where.push("l.anonymized_at IS NULL", "l.status NOT IN ('closed','opted_out')");
   if (f.category) where.push(`l.category = ${p(f.category)}`);
+  if (f.owner && userCan(req, "leads.view_all")) where.push(`l.assigned_to = ${p(f.owner)}`);
   if (f.q) {
     const term = p(`%${f.q}%`);
     const digits = f.q.match(/(\d+)\s*$/)?.[1];
@@ -214,8 +217,17 @@ leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
     `SELECT count(*)::int AS n FROM lead_messages m JOIN leads l ON l.id=m.lead_id WHERE m.status='pending_review' AND ${scopeSql(req, c.p)}`,
     c.list,
   );
+  // Agents' own numbers (the "Mine" and "Waiting on me" tabs, the latter as the menu badge counts it).
+  const [own] = await q<{ mine: number; waiting: number }>(
+    // Not counting the ones the Mine list hides too (still being collected by the assistant).
+    `SELECT count(*) FILTER (WHERE status NOT IN ('closed','opted_out','awaiting_consent','collecting'))::int AS mine,
+            count(*) FILTER (WHERE status IN ('new','in_progress')
+                               AND (last_outbound_at IS NULL OR (last_inbound_at IS NOT NULL AND last_inbound_at > last_outbound_at)))::int AS waiting
+     FROM leads WHERE assigned_to = $1`,
+    [req.user!.id],
+  );
   res.json({
-    stats: { ...stats, pending_replies: pending?.n ?? 0 },
+    stats: { ...stats, pending_replies: pending?.n ?? 0, mine: own?.mine ?? 0, waiting: own?.waiting ?? 0 },
     byCategory: byCategory.map((r) => ({ ...r, label: CATEGORY_LABELS[r.category as keyof typeof CATEGORY_LABELS] ?? r.category })),
     categories: INQUIRY_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] })),
   });
@@ -362,7 +374,9 @@ leadsRouter.post("/:id/messages", requirePerm("leads.reply"), async (req, res) =
 
   // Sensitive inquiries: a reply from someone outside the pharmaceutical team waits for their approval.
   // Placeholders ({{name}}, {{business}}…) are kept as typed and filled in when it's approved and sent.
-  if (lead.needs_review && !userCan(req, "leads.review")) {
+  // Read again now (not from when the page loaded): a new message may have just been flagged for review.
+  const fresh = await one<{ needs_review: boolean }>("SELECT needs_review FROM leads WHERE id=$1", [id]);
+  if ((fresh?.needs_review ?? lead.needs_review) && !userCan(req, "leads.review")) {
     await q(
       `INSERT INTO lead_messages (lead_id, direction, sender_type, sender_user_id, body_enc, status, template_id) VALUES ($1,'out','agent',$2,$3,'pending_review',$4)`,
       [id, req.user!.id, encrypt(b.body), b.templateId ?? null],
