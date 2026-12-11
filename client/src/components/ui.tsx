@@ -242,6 +242,26 @@ export function Tabs<T extends string>({
     if (r.left < b.left) box.scrollLeft -= b.left - r.left + 16;
     else if (r.right > b.right) box.scrollLeft += r.right - b.right + 28;
   }, [value]);
+  // A row longer than the screen fades out at the side(s) with more tabs, so people know to swipe for them.
+  const [more, setMore] = useState({ left: false, right: false });
+  useEffect(() => {
+    const box = listRef.current;
+    if (!box) return;
+    const check = () => {
+      const left = box.scrollLeft > 2;
+      const right = box.scrollLeft + box.clientWidth < box.scrollWidth - 2;
+      setMore((m) => (m.left === left && m.right === right ? m : { left, right }));
+    };
+    check();
+    box.addEventListener("scroll", check, { passive: true });
+    const ro = typeof ResizeObserver !== "undefined" ? new ResizeObserver(check) : null;
+    ro?.observe(box);
+    return () => {
+      box.removeEventListener("scroll", check);
+      ro?.disconnect();
+    };
+  }, [tabs.length]);
+  const moreCls = `${more.left ? " more-left" : ""}${more.right ? " more-right" : ""}`;
   const autoId = useId();
   const baseId = idBase ?? autoId;
   const current = value === null ? null : tabs.some((t) => t.value === value) ? value : tabs[0]?.value;
@@ -249,7 +269,7 @@ export function Tabs<T extends string>({
   const focusable = current ?? tabs[0]?.value;
   if (filter)
     return (
-      <div className="tabs" role="group" aria-label={filter} ref={listRef}>
+      <div className={`tabs${moreCls}`} role="group" aria-label={filter} ref={listRef}>
         {tabs.map((t) => (
           <button key={t.value} type="button" aria-pressed={current === t.value} onClick={() => onChange(t.value)}>
             {t.label}
@@ -281,7 +301,7 @@ export function Tabs<T extends string>({
     listRef.current?.querySelectorAll<HTMLButtonElement>('[role="tab"]')[next]?.focus();
   }
   return (
-    <div className="tabs" role="tablist" ref={listRef} onKeyDown={onKeyDown}>
+    <div className={`tabs${moreCls}`} role="tablist" ref={listRef} onKeyDown={onKeyDown}>
       {tabs.map((t) => (
         <button
           key={t.value}
@@ -598,7 +618,7 @@ export function PageHead({
       )}
       <div className="page-head">
         <div>
-          <h1>{title}</h1>
+          <h1 tabIndex={-1}>{title}</h1>
           {sub && <p>{sub}</p>}
         </div>
         {actions && <div className="row">{actions}</div>}

@@ -88,7 +88,11 @@ export function TemplatesPage() {
     <>
       <PageHead
         title="Reply templates"
-        sub="The only wording the assistant sends, and the starting point for team replies. Changing the wording returns a template to draft until someone else on the pharmaceutical team approves it."
+        sub={
+          can("templates.manage")
+            ? "The only wording the assistant sends, and the starting point for team replies. Changing the wording returns a template to draft until someone else on the pharmaceutical team approves it."
+            : "Approved wording to start your replies from. Copy one, paste it into your reply, then fill in the details."
+        }
         actions={can("templates.manage") && <Button variant="primary" icon="plus" onClick={() => setEdit({ name: "", category: "general", body: "" })}>New template</Button>}
       />
       {drafts > 0 && (
@@ -160,11 +164,27 @@ export function TemplatesPage() {
                 </Button>
               )}
               {can("templates.approve") && t.status === "draft" && !ownEdit(t) && (
-                <Button size="sm" variant="primary" aria-label={`Approve "${t.name}"`} loading={busy === `ap${t.id}`} disabled={!!busy} onClick={() => void act(`ap${t.id}`, () => api(`/templates/${t.id}/approve`, { body: {} }), "Approved")}>
+                <Button size="sm" variant="primary" aria-label={`Approve "${t.name}"`} loading={busy === `ap${t.id}`} disabled={!!busy} onClick={() => void act(`ap${t.id}`, () => api(`/templates/${t.id}/approve`, { body: { seen: t.updated_at } }), "Approved")}>
                   Approve
                 </Button>
               )}
               {can("templates.approve") && t.status === "draft" && ownEdit(t) && <span className="small muted">You wrote this wording, so someone else needs to approve it.</span>}
+              {t.status === "approved" && (
+                <Button
+                  size="sm"
+                  variant="soft"
+                  icon="reply"
+                  aria-label={`Copy "${t.name}"`}
+                  onClick={() =>
+                    void navigator.clipboard
+                      .writeText(t.body)
+                      .then(() => toast.ok("Copied", "Paste it into your reply, then fill in the details."))
+                      .catch(() => toast.err("Couldn't copy", "Select the text and copy it instead."))
+                  }
+                >
+                  Copy
+                </Button>
+              )}
               {can("templates.approve") && !t.key && t.status !== "retired" && (
                 <Button size="sm" variant="quiet" aria-label={`Retire "${t.name}"`} disabled={!!busy} onClick={() => setRetiring(t)}>
                   Retire
@@ -186,7 +206,14 @@ export function TemplatesPage() {
           confirmLabel="Retire template"
           busy={busy === "retire"}
           onClose={() => setRetiring(null)}
-          onConfirm={() => void act("retire", () => api(`/templates/${retiring.id}/retire`, { body: {} }), "Retired").then((ok) => ok && setRetiring(null))}
+          onConfirm={() =>
+            void act("retire", () => api(`/templates/${retiring.id}/retire`, { body: {} }), "Retired").then((ok) => {
+              if (!ok) return;
+              setRetiring(null);
+              // Its Retire button is gone: focus goes to the page heading rather than being lost.
+              requestAnimationFrame(() => document.querySelector<HTMLElement>(".page-head h1")?.focus());
+            })
+          }
         />
       )}
       {edit && (

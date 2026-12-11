@@ -95,8 +95,15 @@ export function MediaUpload({
   // A video uploaded just now gets the Thumbnail Bot's cover straight away.
   const [freshId, setFreshId] = useState<number | null>(null);
 
+  // One upload at a time: a file dropped while another is still uploading is refused, so the slower one can't land on
+  // top of the newer one (or hide the progress bar while it's still going).
+  const uploading = useRef(false);
   async function take(file: File | undefined) {
     if (!file || disabled) return;
+    if (uploading.current) {
+      setError("Wait for the upload in progress to finish, then add the next file.");
+      return;
+    }
     const problem = fileProblem(file);
     if (problem) {
       setError(problem);
@@ -104,6 +111,7 @@ export function MediaUpload({
     }
     setError(null);
     setPct(0);
+    uploading.current = true;
     try {
       const up = await uploadMedia(file, setPct);
       setFreshId(up.kind === "video" ? up.id : null);
@@ -111,6 +119,7 @@ export function MediaUpload({
     } catch (e) {
       setError((e as Error).message);
     } finally {
+      uploading.current = false;
       setPct(null);
       if (input.current) input.current.value = "";
     }
@@ -152,8 +161,8 @@ export function MediaUpload({
           {pct !== null && <div className="bar"><i style={{ width: `${pct}%` }} /></div>}
           {/* Keyed by the video so a new video gets a fresh cover panel (no frames or scan left over from the last one). */}
           {value.kind === "video" && videoNote && !disabled && <p className="note mt0" style={{ color: "var(--warn-ink)" }}>{videoNote}</p>}
-          {value.kind === "video" && <VideoCover key={value.id} videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
-          {value.kind === "video" && <VideoSubtitles key={value.id} videoId={value.id} disabled={disabled} />}
+          {value.kind === "video" && <VideoCover key={`cover-${value.id}`} videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
+          {value.kind === "video" && <VideoSubtitles key={`subs-${value.id}`} videoId={value.id} disabled={disabled} />}
         </div>
         {error && <span className="media-err">{error}</span>}
         {picker}

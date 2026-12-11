@@ -66,7 +66,7 @@ export function PostsPage() {
   const [params, setParams] = useSearchParams();
   const filter = resolveFilter(params.get("status"));
   /** ?for=me (from the "waiting for your approval" badge): only posts this person may approve. */
-  const forMe = params.get("for") === "me" ? "me" : params.get("for") === "signoff" ? "signoff" : undefined;
+  const forMe = (["me", "signoff", "waiting"] as const).find((v) => v === params.get("for"));
   const q = params.get("q") ?? "";
   /** ?overdue=1: only posts whose planned time passed without being approved and scheduled. */
   const overdue = params.get("overdue") === "1" ? "1" : undefined;
@@ -330,9 +330,9 @@ export function PostsPage() {
           )}
           {forMe && (
             <span className="row" style={{ gap: 6 }}>
-              <Tag tone="outline">{forMe === "signoff" ? "Waiting on the pharmaceutical team's sign-off" : "Only posts you can approve"}</Tag>
+              <Tag tone="outline">{forMe === "signoff" ? "Waiting on the pharmaceutical team's sign-off" : forMe === "waiting" ? "Waiting on you" : "Only posts you can approve"}</Tag>
               <Button size="sm" variant="quiet" onClick={showAllInTab}>
-                {forMe === "signoff" ? "Show all in review" : "Show everyone's"}
+                {forMe === "signoff" ? "Show all in review" : forMe === "waiting" ? "Show all posts" : "Show everyone's"}
               </Button>
             </span>
           )}

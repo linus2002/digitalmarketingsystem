@@ -70,7 +70,9 @@ export function ReportsPage() {
         }
       />
       <ReportsNav />
-      <div className="row" style={{ alignItems: "flex-end", marginBottom: 16 }}>
+      {/* Lined up on the boxes' top edge (a date box has its readout below it): the buttons sit under the labels' height. */}
+      <div className="row" style={{ alignItems: "flex-start", marginBottom: 16 }}>
+            <div className="ctl-offset">
             <Seg
               label="Period"
               value={preset ?? "custom"}
@@ -82,17 +84,18 @@ export function ReportsPage() {
                 { value: "custom", label: "Custom" },
               ]}
             />
+            </div>
             <TextField label="From" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} error={rangeErr} />
             <TextField label="To (included)" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
             {rangeErr ? (
-              <span className="btn btn-soft" style={{ alignSelf: "flex-end", opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
+              <span className="btn btn-soft ctl-offset" style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
                 <Icon name="download" />
-                Export to Excel (CSV)
+                Export spreadsheet
               </span>
             ) : (
-              <a className="btn btn-soft" style={{ alignSelf: "flex-end" }} href={`/api/reports/campaigns.csv${csvQs ? `?${csvQs}` : ""}`}>
+              <a className="btn btn-soft ctl-offset" href={`/api/reports/campaigns.csv${csvQs ? `?${csvQs}` : ""}`} title="A CSV file: opens in Excel or Google Sheets">
                 <Icon name="download" />
-                Export to Excel (CSV)
+                Export spreadsheet
               </a>
             )}
       </div>
@@ -101,15 +104,15 @@ export function ReportsPage() {
       {data && (
         <>
           <div className="grid g4">
-            <KpiCard strong title="Posts published" sub="In this period" value={data.totals.published} note={data.totals.failed ? `${data.totals.failed} failed` : "None failed"} />
-            <KpiCard title="Reach" sub="Sum across posts" value={fmtCompact(data.totals.reach)} />
+            <KpiCard strong title="Posts published" sub="In this period" value={data.totals.published} note={data.totals.failed ? `${data.totals.failed} still failed` : "None still failed"} />
+            <KpiCard title="Reach" sub="Added up across posts" value={fmtCompact(data.totals.reach)} />
             <KpiCard title="Engagement" sub="Reactions, comments, shares" value={fmtCompact(data.totals.engagement)} note={data.totals.reach ? `${((data.totals.engagement / data.totals.reach) * 100).toFixed(1)}% of reach` : undefined} />
             <KpiCard
               title="Publishing success"
               sub={`${data.attempts.retried} retries needed`}
               value={`${Math.round(successRate)}%`}
               ring={successRate}
-              note={`${data.attempts.ok} succeeded · ${data.attempts.errors} gave up`}
+              note={`${data.attempts.ok} attempts worked · ${data.attempts.errors} attempts failed (a later retry may have worked)`}
             />
           </div>
           <div className="grid g2 mt24">
@@ -131,7 +134,7 @@ export function ReportsPage() {
                   ))}
                 </dl>
               ) : (
-                <p className="muted small">No consented inquiries in this period.</p>
+                <p className="muted small">No inquiries in this period. (Only people who agreed to be contacted are counted.)</p>
               )}
             </div>
           </div>

@@ -376,14 +376,16 @@ async function postingActivity(level: "good" | "bad", message: string) {
 
 /**
  * Today is a no-post date: posts due now go back to approved (unscheduled) instead of going out, unless someone who can
- * approve allowed that post on a no-post date. Their authors and approvers are told, to pick a new time.
+ * approve allowed that post on this day (an allowance covers the day it was given for only: a retry past midnight, or
+ * a platform's own time on another no-post date, is held). Their authors and approvers are told, to pick a new time.
  */
 async function holdBlackoutPosts() {
   const blackout = await blackoutOn(phDayOf(Date.now()));
   if (!blackout) return;
   const held = await q<{ id: number; title: string; created_by: number | null; approved_by: number | null }>(
     `UPDATE posts SET status='approved', next_attempt_at=NULL, last_error=$1, updated_at=now()
-     WHERE status='scheduled' AND NOT blackout_ok AND next_attempt_at <= now() RETURNING id, title, created_by, approved_by`,
+     WHERE status='scheduled' AND NOT (blackout_ok AND blackout_ok_day = (now() AT TIME ZONE 'Asia/Manila')::date)
+       AND next_attempt_at <= now() RETURNING id, title, created_by, approved_by`,
     [`Held: today is a no-post date (${blackout.title}). Schedule it again for another day.`],
   );
   for (const p of held) {

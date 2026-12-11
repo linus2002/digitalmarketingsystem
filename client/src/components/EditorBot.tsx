@@ -137,8 +137,13 @@ export function RevisionModal({
     setBusy("revise");
     setErr(null);
     try {
-      // Asking again replaces the current suggestion: reject it first so it doesn't linger as pending.
-      if (rev && rev.status === "pending") await api(`/editor/revisions/${rev.id}/decide`, { body: { accepted: false } }).catch(() => undefined);
+      // Asking again replaces the current suggestion: reject it first so it doesn't linger as pending. Once it's
+      // rejected it's gone from the screen too, so a failed request below never leaves an Accept that can't work.
+      if (rev && rev.status === "pending") {
+        const old = rev.id;
+        await api(`/editor/revisions/${old}/decide`, { body: { accepted: false } }).catch(() => undefined);
+        setRev(null);
+      }
       const r = await api<{ revision: Revision }>("/editor/revise", { body: { text: from, feedback: feedback.trim() || null, post_id: postId ?? null, item_id: itemId ?? null } });
       setRev(r.revision);
       setFeedback("");

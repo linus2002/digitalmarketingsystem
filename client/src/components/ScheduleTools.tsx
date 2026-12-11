@@ -89,7 +89,14 @@ export function ScheduleCheckNote({
       )}
       {!!events.length && (
         <p className="note mt0">
-          That day: {events.map((e) => `${e.title} (${EVENT_KIND[e.kind].label.toLowerCase()})`).join(", ")}.
+          That day:{" "}
+          {events
+            .map((e) => {
+              const kind = EVENT_KIND[e.kind].label.toLowerCase();
+              return e.title.toLowerCase().includes(kind) ? e.title : `${e.title} (${kind})`;
+            })
+            .join(", ")}
+          .
         </p>
       )}
     </div>
@@ -198,7 +205,8 @@ export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged:
       <p className="label mt0">Timing</p>
       {post.deadline_missed_at && ["draft", "changes_requested", "in_review", "approved"].includes(post.status) && (
         <Alert tone="bad" title="Not approved in time">
-          It was planned for {fmtBiz(post.scheduled_at)} but wasn't approved and scheduled by then. Pick a new time.
+          It was planned for {fmtBiz(post.scheduled_at)} but wasn't approved and scheduled by then.{" "}
+          {can("posts.approve") || can("posts.schedule") ? "Pick a new time when you approve or schedule it." : "Whoever approves it picks a new time."}
         </Alert>
       )}
       {showTimes && (

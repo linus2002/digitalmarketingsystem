@@ -49,7 +49,10 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
   useEffect(() => {
     let alive = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    // Checking every 5 s, but not for ever: after about 20 minutes it stops (Listen again or reopening starts it anew).
+    let tries = 0;
     const load = async () => {
+      if (++tries > 240) return;
       try {
         const r = await api<State>(`/media/${videoId}/subtitles`);
         if (!alive) return;
@@ -75,7 +78,8 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
       const r = await api<State & { reopened?: number }>(`/media/${videoId}/subtitles`, { method: "PUT", body });
       reopenedNotice(toast, r.reopened);
       setS(r);
-      setLines(r.cues);
+      // Lines being corrected stay as typed when only the style or the on/off switch changed.
+      if (body.cues !== undefined || !editingRef.current) setLines(r.cues);
       if (done) toast.ok(done);
       setPoll((n) => n + 1);
     } catch (e) {
@@ -127,7 +131,7 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
             {status}
           </span>
         </div>
-        {!disabled && <Switch label="Add to the video" checked={s.on} onChange={(v) => void save({ on: v })} />}
+        {!disabled && <Switch label="Add to the video" checked={s.on} disabled={busy} onChange={(v) => void save({ on: v })} />}
       </div>
 
       {s.on && (
@@ -142,7 +146,10 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
           )}
           {s.cues.length > 0 && (
             <>
-              {!disabled && <Seg label="Subtitle style" value={s.style} options={STYLES} onChange={(v) => void save({ style: v })} />}
+              {!disabled && <Seg label="Subtitle style" value={s.style} options={STYLES} onChange={(v) => {
+                    // One change at a time, so two saves can't land out of order.
+                    if (!busy) void save({ style: v });
+                  }} />}
               <div className="vcover-acts">
                 <Button size="sm" variant="quiet" icon="edit" onClick={() => setEditing((v) => !v)}>
                   {editing ? "Hide the lines" : disabled ? "See the lines" : "Fix the lines"}

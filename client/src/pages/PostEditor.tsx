@@ -119,7 +119,16 @@ export function defaultSlot(day: string) {
 }
 
 
-const futureBizInput = (v: string | null | undefined) => toBizInput(v && new Date(v).getTime() > Date.now() + 60_000 ? v : new Date(Date.now() + 3600_000));
+/**
+ * The time offered for approving or scheduling: the planned time when it's still ahead; when it has passed, the same
+ * time of day on the next day it's still ahead (the time the writer chose, not an arbitrary "an hour from now").
+ */
+const futureBizInput = (v: string | null | undefined) => {
+  if (!v) return toBizInput(new Date(Date.now() + 3600_000));
+  let t = new Date(v).getTime();
+  while (t <= Date.now() + 60_000) t += 86_400_000;
+  return toBizInput(new Date(t));
+};
 
 // ---------------- Page ----------------
 
@@ -420,7 +429,8 @@ export function PostEditorPage() {
     setDirty(true);
   };
 
-  const payload = () => ({
+  // From the latest form (formRef), not this render's: a request sent after an await must carry what was typed meanwhile.
+  const payload = (form: Form = formRef.current) => ({
     title: form.title.trim(),
     message: form.message,
     hashtags: splitTags(form.hashtags),
@@ -457,6 +467,19 @@ export function PostEditorPage() {
     }
   }
 
+  /** Saves what was typed while a new post's first save was running (tried twice). False if it couldn't be. */
+  async function saveTyped(postId: number) {
+    for (let i = 0; i < 2; i++) {
+      try {
+        await api(`/posts/${postId}`, { method: "PATCH", body: payload() });
+        return true;
+      } catch {
+        /* tried again once */
+      }
+    }
+    return false;
+  }
+
   async function save() {
     if (isNew) {
       setBusy("save");
@@ -464,10 +487,11 @@ export function PostEditorPage() {
         const sent = formRef.current;
         const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
         // Typed while it was saving: saved too, before the page moves to the new post (which starts from the server).
-        if (formRef.current !== sent) await api(`/posts/${r.post.id}`, { method: "PATCH", body: payload() }).catch(() => undefined);
+        const lost = formRef.current !== sent && !(await saveTyped(r.post.id));
         setDirty(false);
         dirtyRef.current = false;
-        toast.ok("Draft saved");
+        if (lost) toast.warn("Draft saved, without your last few changes", "They were typed while it was saving and couldn't be added. Check the text and type them again.");
+        else toast.ok("Draft saved");
         nav(`/posts/${r.post.id}`, { replace: true, state: location.state });
       } catch (e) {
         toast.err("Couldn't save", (e as Error).message);
@@ -621,7 +645,14 @@ export function PostEditorPage() {
     try {
       const sent = formRef.current;
       const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
-      if (formRef.current !== sent) await api(`/posts/${r.post.id}`, { method: "PATCH", body: payload() }).catch(() => undefined);
+      if (formRef.current !== sent && !(await saveTyped(r.post.id))) {
+        // What was typed meanwhile didn't save: don't send for review wording the writer hasn't finished.
+        setDirty(false);
+        dirtyRef.current = false;
+        toast.warn("Saved as a draft, without your last few changes", "They were typed while it was saving and couldn't be added. Check the text, then send it for review.");
+        nav(`/posts/${r.post.id}`, { replace: true, state: location.state });
+        return;
+      }
       setDirty(false);
       dirtyRef.current = false;
       try {
@@ -721,6 +752,11 @@ export function PostEditorPage() {
                       {decide?.approve.onlyOne && (
                         <p className="note mt0">You're approving your own post because nobody else on the team can approve. Add a second approver on the Users page.</p>
                       )}
+                      {post.scheduled_at && new Date(post.scheduled_at).getTime() <= Date.now() && (
+                        <Alert tone="warn" title="Its planned time has passed">
+                          It was planned for {fmtBiz(post.scheduled_at)}. The time below is the same time on the next day; change it if you like.
+                        </Alert>
+                      )}
                       <TextField label={`Publish at (${BUSINESS_TZ_LABEL})`} type="datetime-local" value={schedAt} onChange={(e) => setSchedAt(e.target.value)} />
                       <SuggestedTimes selected={schedAt} onPick={setSchedAt} />
                       <ScheduleCheckNote at={schedIso} postId={post.id} allow={allowBlackout} onAllow={setAllowBlackout} />
@@ -751,7 +787,7 @@ export function PostEditorPage() {
                         {/* Says what happens: with automatic queueing on, approving also puts it in the queue. */}
                         {autoQueue ? "Approve and add to queue" : "Approve, schedule later"}
                       </Button>
-                      <Button variant="quiet" onClick={() => setChangesOpen(true)}>
+                      <Button variant="secondary" icon="reply" onClick={() => setChangesOpen(true)}>
                         Ask for changes
                       </Button>
                       {dirty && <p className="note mt0">Save your edits first: they'll need another review.</p>}
@@ -762,7 +798,7 @@ export function PostEditorPage() {
                         ? (decide?.approve.reason ?? `Someone else has to approve this, because you ${isAuthor ? "wrote it" : "made the latest changes"}.`)
                         : isAuthor
                           ? "A marketing manager will review it. You'll see their comments here."
-                          : "Only marketing managers can approve posts."}
+                          : "Only marketing managers and administrators can approve posts."}
                     </Alert>
                   ))}
                 {status === "approved" && can("posts.schedule") && (
@@ -912,8 +948,6 @@ export function PostEditorPage() {
             </div>
   ) : null;
   // In review and waiting on this person: the decision comes first, above the preview, not several screens down.
-  const decisionFirst =
-    status === "in_review" && (canApproveThis || (canSignOffThis && !!compliance && compliance.blocking > 0 && !compliance.signoff?.valid));
 
   return (
     <>
@@ -966,6 +1000,11 @@ export function PostEditorPage() {
 
       <div className="grid g-side">
         <div className="stackv" style={{ gap: 20 }}>
+          {!isNew && post && !can("posts.edit") && (
+            <Alert tone="info" title="View only">
+              You can read this post but not change it{can("posts.compliance_signoff") ? ". Sign-off and comments are on the right." : "."}
+            </Alert>
+          )}
           {/* What the reviewer asked for, where the writer works (not only in the history further down). */}
           {status === "changes_requested" &&
             (() => {
@@ -1185,7 +1224,8 @@ export function PostEditorPage() {
         {/* ---- Side panel: live preview, then the workflow ---- */}
         {/* On narrow screens the side column comes after the form, except a decision waiting on you, which comes first. */}
         <aside className="stackv pe-aside" style={{ gap: 16 }}>
-          {decisionFirst && <div className="pe-first">{workflowBoard}</div>}
+          {/* "Where it is" (and any decision) always comes first, for every role, so the column reads the same way. */}
+          <div className="pe-first">{workflowBoard}</div>
           <div>
             <p className="label">Preview{form.platforms.includes("facebook") ? " (as on Facebook)" : ""}</p>
             <div className="card soft">
@@ -1244,7 +1284,7 @@ export function PostEditorPage() {
               }}
             />
           )}
-          {!decisionFirst && workflowBoard}
+
 
           {detail.data?.stats && (
             <div className="board">
@@ -1296,7 +1336,7 @@ export function PostEditorPage() {
                 <div className="grow">
                   <TextField label="Comment" value={comment} onChange={(e) => setComment(e.target.value)} placeholder="Leave a note for the team" maxLength={1000} />
                 </div>
-                <Button size="sm" disabled={!comment.trim()} loading={busy === "comment"} onClick={() => void addComment()}>
+                <Button disabled={!comment.trim()} loading={busy === "comment"} onClick={() => void addComment()}>
                   Add
                 </Button>
               </div>

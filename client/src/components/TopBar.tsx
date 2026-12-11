@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from "react";
 import { Link, useNavigate } from "react-router-dom";
-import { notePending } from "../lib/noteDeletes";
+import { notePending, notificationClears } from "../lib/noteDeletes";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { THEMES, useTheme } from "../lib/theme";
@@ -62,8 +62,6 @@ function usePopover(open: boolean, close: () => void, wrap: RefObject<HTMLElemen
 
 
 
-/** Read notifications cleared a moment ago, still in their Undo time (kept out of reloads meanwhile). */
-const clearedIds = new Set<number>();
 
 export function InitialsAvatar({ name, size = 32 }: { name?: string | null; size?: number }) {
   return (
@@ -103,7 +101,7 @@ function useNotifications() {
     try {
       const r = await api<{ items: Notification[]; unread: number }>("/notifications", { query: { limit: 30 } });
       // Not the ones cleared a moment ago and still in their Undo time.
-      setItems(r.items.filter((n) => !clearedIds.has(n.id)));
+      setItems(r.items.filter((n) => !notificationClears.has(n.id)));
       setUnread(r.unread);
       setLoaded(true);
       const max = r.items.reduce((m, n) => Math.max(m, n.id), 0);
@@ -153,24 +151,26 @@ function useNotifications() {
   // Like notes: hidden at once, deleted only when Undo can no longer be pressed. Only the ones shown as read now are
   // deleted (not ones read meanwhile, or in another tab).
   const clearRead = useCallback(async () => {
-    let before: Notification[] = [];
-    let ids: number[] = [];
-    setItems((xs) => {
-      before = xs;
-      ids = xs.filter((n) => n.read_at).map((n) => n.id);
-      return xs.filter((n) => !n.read_at);
-    });
-    for (const id of ids) clearedIds.add(id);
+    // Worked out from the list as it is now (not inside a state updater, which React may run later).
+    const before = itemsRef.current;
+    const removed = before.filter((n) => n.read_at);
+    const ids = removed.map((n) => n.id);
+    if (!ids.length) return;
+    setItems((xs) => xs.filter((n) => !ids.includes(n.id)));
+    for (const id of ids) notificationClears.add(id);
     toast.undo(
       "Read notifications cleared",
       () => {
-        for (const id of ids) clearedIds.delete(id);
-        setItems(before);
+        for (const id of ids) notificationClears.cancel(id);
+        // Put back only the cleared ones, in their old places; anything that arrived meanwhile stays.
+        const order = new Map(before.map((n, i) => [n.id, i]));
+        setItems((xs) => [...xs, ...removed.filter((r) => !xs.some((x) => x.id === r.id))].sort((a, b) => (order.get(a.id) ?? -1) - (order.get(b.id) ?? -1)));
       },
       6000,
       () => {
-        for (const id of ids) clearedIds.delete(id);
-        void api("/notifications/read", { method: "DELETE", body: { ids } }).catch(() => undefined);
+        // Not undone, and not already sent on sign-out or close.
+        const mine = ids.filter((id) => notificationClears.take(id));
+        if (mine.length) void api("/notifications/read", { method: "DELETE", body: { ids: mine } }).catch(() => undefined);
       },
     );
   }, [toast]);

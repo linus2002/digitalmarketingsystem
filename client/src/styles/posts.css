@@ -59,7 +59,7 @@
 .pcal-nav { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .pcal-range { display: flex; align-items: center; gap: 2px; }
 .pcal-range b { min-width: 124px; text-align: center; font-size: 14px; font-weight: 600; }
-.pcal-range .btn-icon { width: 28px; height: 28px; }
+.pcal-range .btn-icon { width: 36px; height: 36px; }
 .pcal-range .btn-icon svg { width: 14px; height: 14px; }
 .pcal-nav .seg { padding: 3px; }
 .pcal-nav .seg button { padding: 4px 12px; font-size: 12.5px; }
@@ -287,7 +287,9 @@ tr.picked td { background: var(--mint); }
 .queue-list .q-act { display: flex; gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 640px) { .queue-list li { grid-template-columns: 1fr; } .queue-list .q-act { justify-content: flex-start; } }
 .pcal-list .move-to { display: inline-flex; gap: 6px; align-items: center; margin-top: 6px; }
-.pcal-list .move-to .input { height: 32px; width: auto; }
+.pcal-list .move-to { flex-wrap: wrap; }
+.pcal-list .move-to .input { height: 36px; width: auto; }
+.pcal-list .move-to .field-readout { flex-basis: 100%; }
 
 /* Post page on narrow screens: the form first; of the side column only a decision waiting on you goes above it. */
 @media (max-width: 1100px) {
@@ -299,7 +301,9 @@ tr.picked td { background: var(--mint); }
 @media (max-width: 760px) {
   .pe-phone-bar { display: flex; gap: 8px; justify-content: flex-end; position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 25; padding: 10px; border-radius: var(--r-card); background: var(--canvas); border: 1px solid var(--rule); box-shadow: 0 8px 24px rgba(0, 0, 0, .14); }
   /* Room at the bottom so the fixed bar never covers the last fields. */
-  .grid.g-side:has(~ .pe-phone-bar) { padding-bottom: 76px; }
+  /* 46px buttons + padding; more when the "why you can't save" line takes a row of its own. */
+  .grid.g-side:has(~ .pe-phone-bar) { padding-bottom: 92px; }
+  .grid.g-side:has(~ .pe-phone-bar .pe-bar-why) { padding-bottom: 124px; }
   .pe-hide-phone { display: none !important; }
 }
 
@@ -313,7 +317,8 @@ tr.picked td { background: var(--mint); }
 
 /* Under the open phone menu (and its scrim), and messages sit above the bar instead of covering it. */
 @media (max-width: 760px) {
-  body:has(.pe-phone-bar) .toast-stack { bottom: 88px; }
+  body:has(.pe-phone-bar) .toast-stack { bottom: 96px; }
+  body:has(.pe-phone-bar .pe-bar-why) .toast-stack { bottom: 128px; }
 }
 @media (max-width: 640px) {
   .cal-head-acts { flex-wrap: wrap; }
@@ -329,3 +334,10 @@ tr.picked td { background: var(--mint); }
 /* With one platform picked, the others fade, so it's clear which one the calendar is showing. */
 .pcal-pfs:has(.pcal-pf[aria-pressed=true]:not(.pf-all)) .pcal-pf[aria-pressed=false] { opacity: .45; }
 .pcal-pf .pf-showing { position: absolute; top: 8px; right: 10px; font-size: 11px; font-weight: 600; background: rgba(255,255,255,.9); color: #1b1b1b; border-radius: 999px; padding: 2px 8px; z-index: 1; }
+/* "Pause all publishing" reads as the risky action it is (not like Export). */
+.cal-act-pause .btn-secondary { border-color: var(--bad); color: var(--bad); }
+.cal-act-pause .btn-secondary:hover { background: var(--bad-bg); }
+/* Month and week cells: a long name ("Feast of the Immaculate Conception") wraps to a second line instead of being
+   cut off; the full name and dates are also in its tooltip. */
+.cal-evs:not(.big) .cal-ev { display: -webkit-box; -webkit-line-clamp: 2; line-clamp: 2; -webkit-box-orient: vertical; white-space: normal; border-radius: 8px; line-height: 1.35; padding: 2px 7px; }
+.cal-evs:not(.big) .cal-ev svg { vertical-align: -1px; margin-right: 3px; }

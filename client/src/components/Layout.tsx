@@ -416,8 +416,8 @@ export function Layout() {
       ],
     },
     {
-      // "Admin" only for administrators; others see just Settings here, under a plain heading.
-      title: can("users.manage") ? "Admin" : can("settings.manage") || can("settings.brand") ? "Settings" : "Compliance",
+      // "Admin" only for administrators; others see their one item here under "Setup" (not "Settings" over "Settings").
+      title: can("users.manage") ? "Admin" : "Setup",
       items: [
         {
           to: "/settings",

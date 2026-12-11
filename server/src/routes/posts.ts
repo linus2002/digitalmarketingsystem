@@ -231,7 +231,7 @@ async function doSchedule(req: Request, post: Row, at: Date, blackoutOk: boolean
   const run = async (c: Db) => {
     await resetFailedTargets(post.id, c);
     await guarded(
-      "UPDATE posts SET status='scheduled', scheduled_at=$3, next_attempt_at=$3, attempts=0, last_error=NULL, blackout_ok=$4, updated_at=now()",
+      "UPDATE posts SET status='scheduled', scheduled_at=$3, next_attempt_at=$3, attempts=0, last_error=NULL, blackout_ok=$4, blackout_ok_day=(CASE WHEN $4 THEN ($3::timestamptz AT TIME ZONE 'Asia/Manila')::date END), updated_at=now()",
       post.id,
       ["approved", "scheduled"],
       [at, blackoutOk],
@@ -316,7 +316,7 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
       limit: z.coerce.number().int().min(1).max(500).default(200),
       offset: z.coerce.number().int().min(0).default(0),
       /** "me": only posts this person may approve (not their own or last edited), as the nav badge counts them. */
-      for: z.enum(["me", "signoff"]).optional(),
+      for: z.enum(["me", "signoff", "waiting"]).optional(),
       platform: z.enum(PLATFORM_IDS).optional(),
       /** Only posts whose planned time has passed without being approved and scheduled. */
       overdue: z.enum(["1"]).optional(),
@@ -354,6 +354,13 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
   if (f.overdue) add("p.status = ANY(?::text[]) AND p.scheduled_at < now()", PLANNABLE);
   // Same rule as GET /status/badges: authors and last editors can't approve their own posts (admins can).
   if (f.for === "me") add(notOwnWorkSql("?::int", "posts.approve"), req.user!.id);
+  // "waiting": exactly what Home counts as waiting on this person (failed posts they can retry, posts in review they
+  // may approve, and their own posts sent back for changes).
+  if (f.for === "waiting") {
+    params.push(userCan(req, "posts.schedule"), userCan(req, "posts.approve"), req.user!.id);
+    const [sch, apr, me] = [`$${params.length - 2}::boolean`, `$${params.length - 1}::boolean`, `$${params.length}::int`];
+    where.push(`((p.status='failed' AND ${sch}) OR (p.status='in_review' AND ${apr} AND ${notOwnWorkSql(me, "posts.approve")}) OR (p.status='changes_requested' AND p.created_by=${me}))`);
+  }
   // "signoff": the pharmaceutical team's queue (wording the compliance check blocks, not yet signed off).
   if (f.for === "signoff") add("p.id = ANY(?::int[])", userCan(req, "posts.compliance_signoff") ? await signoffQueue(req.user!.id) : []);
   if (f.q) add("(p.title ILIKE ? OR p.message ILIKE ?)", `%${f.q.replace(/[\\%_]/g, (m) => `\\${m}`)}%`);
@@ -918,7 +925,7 @@ postsRouter.post("/:id/publish-now", requirePerm("posts.schedule"), async (req, 
   await tx(async (c) => {
     // The status check first: if the post changed meanwhile, nothing else is touched.
     await guarded(
-      "UPDATE posts SET status='scheduled', scheduled_at=now(), next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, updated_at=now()",
+      "UPDATE posts SET status='scheduled', scheduled_at=now(), next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, blackout_ok_day=(CASE WHEN $3 THEN (now() AT TIME ZONE 'Asia/Manila')::date END), updated_at=now()",
       id,
       allowed,
       [blackoutOk],
@@ -971,7 +978,7 @@ postsRouter.post("/:id/retry", requirePerm("posts.schedule"), async (req, res) =
     // The status change first (it fails if someone else got there), then only the platforms that failed are tried
     // again; ones it's already on are never posted twice. Together, so a refused retry changes nothing.
     await guarded(
-      "UPDATE posts SET status='scheduled', next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, expired_at=NULL, updated_at=now()",
+      "UPDATE posts SET status='scheduled', next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, blackout_ok_day=(CASE WHEN $3 THEN (now() AT TIME ZONE 'Asia/Manila')::date END), expired_at=NULL, updated_at=now()",
       id,
       ["failed"],
       [blackoutOk],
@@ -1128,7 +1135,7 @@ postsRouter.patch("/:id/target-times", requirePerm("posts.edit"), async (req, re
     for (const [platform, iso] of Object.entries(b.times))
       await q("UPDATE post_targets SET scheduled_at=$3, updated_at=now() WHERE post_id=$1 AND platform=$2 AND status <> 'published'", [id, platform, iso], c);
     if (post.status === "scheduled") {
-      await q("UPDATE posts SET blackout_ok=$2, updated_at=now() WHERE id=$1", [id, blackoutOk], c);
+      await q("UPDATE posts SET blackout_ok=$2, blackout_ok_day=(CASE WHEN $2 THEN (scheduled_at AT TIME ZONE 'Asia/Manila')::date END), updated_at=now() WHERE id=$1", [id, blackoutOk], c);
       await refreshNextAttempt(id, c);
     }
   });

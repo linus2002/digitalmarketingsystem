@@ -63,6 +63,8 @@ templatesRouter.post("/:id/approve", requirePerm("templates.approve"), async (re
   if (!current) throw notFound("Template");
   if (current.status === "retired") throw conflict("This template is retired, so it can't be approved.");
   if (current.status !== "draft") throw conflict("This template is already approved.");
+  // The version the approver saw (sent by the screen): wording changed since then is never approved unseen.
+  const seen = parse(z.object({ seen: z.string().datetime({ offset: true }).optional() }), req.body ?? {}).seen ?? current.updated_at;
   // Four eyes: whoever wrote the wording can't approve it.
   if ((current.updated_by ?? current.created_by) === req.user!.id) throw forbidden("You edited this wording, so someone else on the pharmaceutical team needs to approve it.");
   const t = await tx(async (c) => {
@@ -72,10 +74,10 @@ templatesRouter.post("/:id/approve", requirePerm("templates.approve"), async (re
          AND updated_at BETWEEN $3::timestamptz - interval '2 milliseconds' AND $3::timestamptz + interval '2 milliseconds' RETURNING *`,
       // The four-eyes rule is part of the update itself, and only the version checked above is approved: an edit made
       // at the same moment (even by the approver) can't slip through.
-      [id, req.user!.id, current.updated_at],
+      [id, req.user!.id, seen],
       c,
     );
-    if (!row) throw conflict("This template changed while you were approving it. Reload and try again.");
+    if (!row) throw conflict("This template's wording changed since you opened it. Read the new wording, then approve it.");
     await q("INSERT INTO response_template_versions (template_id, body, edited_by, approved_by) VALUES ($1,$2,$3,$4)", [id, row.body, row.updated_by ?? row.created_by, req.user!.id], c);
     return row;
   });

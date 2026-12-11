@@ -128,6 +128,16 @@ const DRUG = /\b[a-z]{4,}(?:mab|nib|ciclib|parib|platin|taxel|rubicin|lisib|leuc
  * Pass everything that gets published (title, caption with hashtags). `brandDisclaimer: false` skips the
  * brand-disclaimer check, for callers that report it themselves.
  */
+/** The topic disclaimers this text needs (its topic is mentioned), whether or not the text already carries them. */
+export function topicDisclaimersFor(text: string, brand: ComplianceBrand): { topic: string; text: string }[] {
+  const out: { topic: string; text: string }[] = [];
+  for (const d of brand.topicDisclaimers ?? []) {
+    const topic = d.when.map((w) => found(text, w)).find(Boolean);
+    if (topic && d.text.trim()) out.push({ topic, text: d.text.trim() });
+  }
+  return out;
+}
+
 export function checkCompliance(text: string, brand: ComplianceBrand, opts: { brandDisclaimer?: boolean } = {}): ComplianceIssue[] {
   const out: ComplianceIssue[] = [];
   const push = (i: ComplianceIssue) => {

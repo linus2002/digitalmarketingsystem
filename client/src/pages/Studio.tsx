@@ -389,16 +389,16 @@ export function StudioPage() {
             />
           </div>
           <TextField label="Topic" value={topic} onChange={(e) => setTopic(e.target.value)} maxLength={300} placeholder="e.g. World Cancer Day screening awareness" />
-          <TextField label="Audience" optional value={audience} onChange={(e) => setAudience(e.target.value)} maxLength={200} placeholder="e.g. caregivers of cancer patients" />
-          <TextField label="Tone" optional value={tone} onChange={(e) => setTone(e.target.value)} maxLength={100} />
-          <TextArea label="Notes for the AI" optional value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={800} rows={3} placeholder="Facts to include, things to avoid" />
-          <SelectField
-            label="How many"
-            value={count}
-            onChange={(e) => setCount(Number(e.target.value))}
-            options={[1, 2, 3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))}
-          />
-          {kind === "captions" && <SelectField label="Length of each caption" value={words} onChange={(e) => setWords(Number(e.target.value))} options={LENGTHS} />}
+          {/* How many and how long come right after the topic: set before Generate, not found after it. */}
+          <div className="grid g2" style={{ gap: 12 }}>
+            <SelectField
+              label="How many"
+              value={count}
+              onChange={(e) => setCount(Number(e.target.value))}
+              options={[1, 2, 3, 4, 5, 6].map((n) => ({ value: n, label: String(n) }))}
+            />
+            {kind === "captions" && <SelectField label="Length of each caption" value={words} onChange={(e) => setWords(Number(e.target.value))} options={LENGTHS} />}
+          </div>
           {kind === "captions" && words >= 300 && <p className="note mt0">Long pieces take the local AI a few minutes. Generate 1 or 2 at a time.</p>}
           {kind === "captions" && (
             <SelectField
@@ -409,6 +409,9 @@ export function StudioPage() {
               options={[{ value: "", label: "None" }, ...(campaigns.data?.campaigns ?? []).filter((c) => c.status !== "archived").map((c) => ({ value: c.id, label: c.name }))]}
             />
           )}
+          <TextField label="Audience" optional value={audience} onChange={(e) => setAudience(e.target.value)} maxLength={200} placeholder="e.g. caregivers of cancer patients" />
+          <TextField label="Tone" optional value={tone} onChange={(e) => setTone(e.target.value)} maxLength={100} />
+          <TextArea label="Notes for the AI" optional value={notes} onChange={(e) => setNotes(e.target.value)} maxLength={800} rows={3} placeholder="Facts to include, things to avoid" />
           {/* Stays in view at the bottom of the form while scrolling, so it's never below the fold. */}
           <div className="studio-go">
             <Button variant="primary" icon="spark" loading={busy} disabled={topic.trim().length < 3} onClick={generate}>
@@ -460,7 +463,8 @@ function AddToBatch({ item, input, onClose, onLeave }: { item: Item; input: Inpu
   const [choice, setChoice] = useState<string>("new");
   const [name, setName] = useState(input.topic.slice(0, 120));
   const [busy, setBusy] = useState(false);
-  const batches = (overview.data?.batches ?? []).filter((b) => !b.handed_off_at);
+  // Every batch: one already handed off in part can still take new posts (handed_off_at only says one post went).
+  const batches = overview.data?.batches ?? [];
   useEffect(() => {
     if (overview.data && batches.length && choice === "new") setChoice(String(batches[0].id));
     // Only pick a default once the list arrives.
@@ -491,6 +495,12 @@ function AddToBatch({ item, input, onClose, onLeave }: { item: Item; input: Inpu
       toast.ok("Added to the batch", "The bot writes its caption when the batch runs.");
       onClose();
       onLeave();
+      // Open the batch it went into (the AI bots page opens the batch it remembers).
+      try {
+        localStorage.setItem("bots.batch", String(id));
+      } catch {
+        /* private browsing: the page picks a batch itself */
+      }
       nav("/bots");
     } catch (e) {
       toast.err("Couldn't add it to the batch", (e as Error).message);

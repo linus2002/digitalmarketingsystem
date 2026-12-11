@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -34,7 +34,14 @@ export function SettingsPage() {
   // An unknown or not-allowed ?tab= falls back to the first tab this person may use.
   const tab: Tab | undefined = allowed.find((t) => t.value === asked)?.value ?? allowed[0]?.value;
   /** Unsaved edits on the current tab (Brand, Facebook or Privacy). */
-  const [dirty, setDirty] = useState(false);
+  const [dirty, setDirtyState] = useState(false);
+  // Also kept in a ref: "Leave without saving" clears it and switches tab in one go, before React re-renders, so the
+  // leave guard doesn't ask a second time.
+  const dirtyRef = useRef(false);
+  const setDirty = useCallback((d: boolean) => {
+    dirtyRef.current = d;
+    setDirtyState(d);
+  }, []);
   const [pendingTab, setPendingTab] = useState<Tab | null>(null);
 
   const go = (t: Tab) => {
@@ -60,7 +67,7 @@ export function SettingsPage() {
   return (
     <>
       {/* watchSearch: Back/Forward between tabs (?tab=) also asks, not only leaving the page. */}
-      <LeaveGuard when={dirty} watchSearch message="Your changes in Settings haven't been saved. Leave without saving?" />
+      <LeaveGuard when={() => dirtyRef.current} watchSearch message="Your changes in Settings haven't been saved. Leave without saving?" />
       {/* With one tab (the pharmaceutical team's Compliance rules), the page is named after it. */}
       <PageHead title={allowed.length === 1 ? allowed[0].label : "Settings"} sub={allowed.length === 1 ? undefined : sub} />
       {allowed.length > 1 && <Tabs idBase="settings" manual value={tab} onChange={go} tabs={allowed.map(({ value, label }) => ({ value, label }))} />}
@@ -69,8 +76,8 @@ export function SettingsPage() {
         {tab === "compliance" && <ComplianceTab onDirty={setDirty} />}
         {tab === "scheduling" && <SchedulingTab onDirty={setDirty} />}
         {tab === "facebook" && <FacebookTab onDirty={setDirty} />}
-        {tab === "social" && <SocialAccountsTab />}
-        {tab === "sources" && <SourcesTab />}
+        {tab === "social" && <SocialAccountsTab onDirty={setDirty} />}
+        {tab === "sources" && <SourcesTab onDirty={setDirty} />}
         {tab === "privacy" && <PrivacyTab onDirty={setDirty} />}
         {tab === "system" && <SystemTab />}
       </div>
@@ -200,7 +207,7 @@ function ComplianceFields({ b, set, readOnly }: { b: Record<keyof Brand, string>
     <div className="stackv" style={{ gap: 16 }}>
       {readOnly && (
         <p className="note mt0">
-          Compliance rules: set by the pharmaceutical team, because they decide what needs their sign-off.
+          <b>Compliance rules (read only here).</b> They're set by the pharmaceutical team, because they decide what needs their sign-off.
           {can("posts.compliance_signoff") ? (
             <>
               {" "}
@@ -457,13 +464,17 @@ interface Source {
 
 const EMPTY_SOURCE = { name: "", kind: "rss" as Source["kind"], url: "", query: "" };
 
-function SourcesTab() {
+function SourcesTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   const toast = useToast();
   const { data, error, reload } = useLoad(() => api<{ sources: Source[] }>("/trends/sources"), []);
   const [n, setN] = useState(EMPTY_SOURCE);
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Source | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  // A new source typed in but not added yet.
+  const unsaved = !!(n.name.trim() || n.url.trim() || n.query.trim());
+  useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
+  useEffect(() => () => onDirty(false), [onDirty]);
   if (error) return <LoadError error={error} retry={reload} />;
   if (!data) return <Skeleton />;
   /** Runs a change and reports whether it worked, so callers only reset their form on success. */
@@ -493,7 +504,11 @@ function SourcesTab() {
     setBusyId(src.id);
     const done = await run(() => api(`/trends/sources/${src.id}`, { method: "DELETE" }), "Source removed");
     setBusyId(null);
-    if (done) setRemoving(null);
+    if (done) {
+      setRemoving(null);
+      // Its Remove button is gone: focus goes to the page heading rather than being lost.
+      requestAnimationFrame(() => document.querySelector<HTMLElement>(".page-head h1")?.focus());
+    }
   }
   return (
     <div className="stackv" style={{ gap: 20 }}>
@@ -654,8 +669,14 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   const [busy, setBusy] = useState<string | null>(null);
   /** The confirmation before a run or before lowering the limits, with what it would remove. */
   const [confirm, setConfirm] = useState<{ kind: "run" | "save"; anonymize: number; deleteUnconsented: number; historyLowered?: boolean } | null>(null);
+  // Follows the server, but never over limits typed and not saved yet (saving the consent wording or "Run now" reloads
+  // these too).
+  const retBase = useRef<string | null>(null);
   useEffect(() => {
-    if (ret.data) setR(Object.fromEntries(Object.entries(ret.data.retention).map(([k, v]) => [k, String(v)])));
+    if (!ret.data) return;
+    const next = Object.fromEntries(Object.entries(ret.data.retention).map(([k, v]) => [k, String(v)]));
+    setR((cur) => (!cur || JSON.stringify(cur) === retBase.current ? next : cur));
+    retBase.current = JSON.stringify(next);
   }, [ret.data]);
   useEffect(() => {
     if (con.data) setC(con.data.consent);

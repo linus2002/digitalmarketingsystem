@@ -953,7 +953,7 @@ export async function handOff(batchId: number, user: { id: number; role: string 
       const post = await one<{ id: number }>(
         `INSERT INTO posts (title, message, hashtags, image_url, video_url, campaign_id, scheduled_at, ai_generated, source_topic, created_by, status,
                             approved_by, approved_at, next_attempt_at, last_edited_by, media_id)
-         VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,$12,$13,$9,$14) RETURNING id`,
+         VALUES ($1,$2,$3,$4,$5,$6,$7,true,$8,$9,$10,$11,$12,$13,$15,$14) RETURNING id`,
         [
           (it.title || message.split(/[.!?\n]/)[0]).slice(0, 200),
           message,
@@ -969,6 +969,8 @@ export async function handOff(batchId: number, user: { id: number; role: string 
           mode === "schedule" ? new Date() : null,
           mode === "schedule" ? at : null,
           it.media_id ?? null,
+          // Whoever last changed its wording in the batch (the two-person rule sees them), else the person handing off.
+          it.last_edited_by ?? user.id,
         ],
         c,
       );

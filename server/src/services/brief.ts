@@ -238,6 +238,15 @@ export function planActions(s: BriefStats): BriefAction[] {
       status: "pending",
     }),
   );
+  // Days to fill but nothing to build on (no results yet, no trending topics): everyday ideas that always fit a
+  // pharmacy's page, so an empty day never gets "nothing to suggest".
+  const EVERYDAY = [
+    { title: "A practical everyday health tip", brief: "A short, practical everyday health tip for families (for example staying hydrated, sleep, or hand washing). Friendly and useful, no medical claims." },
+    { title: "How to take your medicines safely", brief: "A short post on taking medicines safely: follow the label, don't share prescriptions, keep them out of children's reach, ask a pharmacist when unsure." },
+    { title: "A question people often ask a pharmacist", brief: "Answer one common question people ask a pharmacist, in plain words, and invite readers to ask theirs." },
+  ];
+  for (const [i, e] of EVERYDAY.entries())
+    if (ideas.length < s.emptyDays.length) ideas.push({ id: `post-everyday-${i + 1}`, kind: "post", title: e.title, why: "Nothing is planned for that day, and there are no recent results or trending topics to build on yet.", brief: e.brief, status: "pending" });
   // One idea per empty day in the next three days; at least one, so there's always something to approve.
   out.push(...ideas.slice(0, Math.max(1, s.emptyDays.length)));
 

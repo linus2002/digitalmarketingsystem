@@ -76,5 +76,14 @@ dashboardRouter.get("/", async (req, res) => {
     );
     out.attentionLeadsTotal = (await one<{ n: number }>(`SELECT count(*)::int AS n FROM leads ${leadWhere}`, [all, uid]))?.n ?? 0;
   }
+  // Questions waiting in the comments, for the people who answer them: the same count (and list) as the sidebar badge,
+  // so Home never says "all caught up" while the badge says otherwise.
+  if (userCan(req, "leads.reply")) {
+    const review = userCan(req, "leads.review");
+    const c = await one<{ n: number; oldest: string | null }>(
+      `SELECT count(*)::int AS n, min(commented_at) AS oldest FROM social_comments WHERE status='open' AND ${review ? "needs_review" : "is_inquiry"}`,
+    );
+    out.attentionComments = { total: c?.n ?? 0, oldest: c?.oldest ?? null, review };
+  }
   res.json(out);
 });

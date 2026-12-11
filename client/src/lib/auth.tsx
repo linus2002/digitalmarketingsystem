@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { api, ApiError } from "./api";
-import { flushNoteDeletes } from "./noteDeletes";
+import { flushNoteDeletes, flushNotificationClears } from "./noteDeletes";
 
 export interface User {
   id: number;
@@ -62,7 +62,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const logout = useCallback(async () => {
     // Notes deleted in the last few seconds go now, while this session can still delete them.
-    await flushNoteDeletes();
+    await Promise.all([flushNoteDeletes(), flushNotificationClears()]);
     // Messages with Undo belong to this session: gone with it (their changes were sent above, or are dropped).
     window.dispatchEvent(new Event("app-signed-out"));
     await api("/auth/logout", { method: "POST" }).catch(() => undefined);

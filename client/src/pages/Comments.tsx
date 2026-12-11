@@ -255,9 +255,26 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
           <td className="cm-act">
             {open ? (
               <>
+              {/* Why a reply button can't be pressed: right above the buttons, in visible text (a disabled button's tooltip can't be reached by keyboard or touch). */}
+              {(!privateOk || publicBlocked) && (
+                <p className="sub cm-why">
+                  {[
+                    !privateOk &&
+                      (c.platform === "youtube"
+                        ? "YouTube has no private messages."
+                        : c.private_reply_at
+                          ? "A private message was already sent."
+                          : "Too late for a private message: Facebook and Instagram allow one within 7 days of the comment."),
+                    publicBlocked && "The pharmaceutical team answers this one in public: it's in their tab.",
+                  ]
+                    .filter(Boolean)
+                    .join(" ")}
+                </p>
+              )}
               <div className="cm-actions">
                 <Button
-                  variant="primary"
+                  // The main action only when it can be used: otherwise Reply in public is.
+                  variant={privateOk ? "primary" : "secondary"}
                   size="sm"
                   icon="msg"
                   loading={busy === "private"}
@@ -278,6 +295,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                 <Button
                   size="sm"
                   icon="send"
+                  variant={!privateOk && !publicBlocked ? "primary" : "secondary"}
                   disabled={publicBlocked || !!busy || replying}
                   title={publicBlocked ? "This comment is for the pharmaceutical team to answer in public. You can still reply privately." : undefined}
                   onClick={() => setReplying(true)}
@@ -299,22 +317,6 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                   Mark done
                 </Button>
               </div>
-              {/* Why a reply button can't be pressed, in visible text (a disabled button's tooltip can't be reached by keyboard or touch). */}
-              {(!privateOk || publicBlocked) && (
-                <p className="sub cm-why">
-                  {[
-                    !privateOk &&
-                      (c.platform === "youtube"
-                        ? "YouTube has no private messages."
-                        : c.private_reply_at
-                          ? "A private message was already sent."
-                          : "Too late for a private message: Facebook and Instagram allow one within 7 days of the comment."),
-                    publicBlocked && "The pharmaceutical team answers this one in public: it's in their tab.",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                </p>
-              )}
               {/* Neither reply is open to you: the way forward is to make sure the pharmaceutical team sees it. */}
               {publicBlocked && !privateOk && (
                 <Button size="sm" variant="soft" icon="shield" loading={busy === "ask"} disabled={!!busy} onClick={() => void act("ask", "ask-pharma", {}, "The pharmaceutical team was asked to answer it")}>

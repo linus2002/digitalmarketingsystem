@@ -21,6 +21,7 @@ interface Dash {
   engagement?: { reach: number; engagement: number; posts: number };
   trends?: { at: string; topics: { rank: number; label: string; category: string; mentions: number }[] } | null;
   leads?: { open: number; needs_review: number; overdue: number; new: number };
+  attentionComments?: { total: number; oldest: string | null; review: boolean };
   attentionLeads?: { id: number; medicine_name: string | null; destination_country: string | null; category: string; needs_review: boolean; follow_up_at: string | null }[];
 }
 
@@ -40,7 +41,7 @@ function GettingStarted() {
   const steps: { text: string; to: string; link: string }[] = [];
   if (can("posts.edit")) steps.push({ text: "Write a post, or plan one on the calendar, then press Send for review. Another person approves it before it goes out.", to: "/posts/new", link: "New post" });
   if (can("posts.approve")) steps.push({ text: "Posts waiting for your approval are counted next to Posts in the menu. You can't approve your own.", to: "/posts?status=in_review&for=me", link: "Waiting for you" });
-  if (can("posts.compliance_signoff")) steps.push({ text: "Wording the compliance check blocks waits for your sign-off. It's counted next to Posts in the menu.", to: "/posts?status=review&for=signoff", link: "Needs your sign-off" });
+  if (can("posts.compliance_signoff")) steps.push({ text: "Posts the compliance check blocks wait for your sign-off. The number next to Posts in the menu counts them.", to: "/posts?status=review&for=signoff", link: "Needs your sign-off" });
   if (can("leads.view") && !can("leads.view_all"))
     steps.push({ text: "Take an inquiry from Unassigned (open it and press Take this inquiry), then reply. Only an inquiry's owner can answer it.", to: "/leads?filter=unassigned", link: "Unassigned inquiries" });
   if (can("leads.review"))
@@ -166,6 +167,8 @@ function SetupCard() {
 
 /** How many "Needs your attention" items show before "See all". */
 const ATTENTION_PREVIEW = 5;
+/** How many to show before "Show more": everything when only one or two more would be hidden. */
+const previewOf = (n: number) => (n <= ATTENTION_PREVIEW + 2 ? n : ATTENTION_PREVIEW);
 
 const gridFor = (n: number) => (n >= 4 ? "g4" : n === 3 ? "g3" : n === 2 ? "g2" : "");
 
@@ -200,19 +203,43 @@ export function HomePage() {
       title: l.medicine_name ?? `Inquiry INQ-${String(l.id).padStart(6, "0")}`,
       meta: `${l.needs_review ? "Needs pharmaceutical review" : "Follow-up due"} · INQ-${String(l.id).padStart(6, "0")} · ${l.destination_country ?? "country not given"}${l.follow_up_at ? ` · due ${ago(l.follow_up_at)}` : ""}`,
     })),
+    // Questions in the comments: one line for all of them (it opens the same list as the sidebar badge).
+    ...(data?.attentionComments?.total
+      ? [
+          {
+            key: "comments",
+            to: data.attentionComments.review ? "/comments?show=review" : "/comments",
+            icon: "msg" as const,
+            title: `${data.attentionComments.total} question${data.attentionComments.total === 1 ? "" : "s"} in the comments`,
+            meta: `${data.attentionComments.review ? "Waiting on the pharmaceutical team" : "Waiting for an answer"}${data.attentionComments.oldest ? ` · oldest ${ago(data.attentionComments.oldest)}` : ""}`,
+          },
+        ]
+      : []),
   ];
   // The full count (the lists hold the latest six of each), so this matches the badges in the sidebar.
   const postsMore = Math.max(0, (data?.attentionPostsTotal ?? 0) - (data?.attentionPosts?.length ?? 0));
   const leadsMore = Math.max(0, (data?.attentionLeadsTotal ?? 0) - (data?.attentionLeads?.length ?? 0));
   const signoffMore = Math.max(0, (data?.signoffTotal ?? 0) - (data?.signoffPosts?.length ?? 0));
-  const attentionTotal = attention.length + postsMore + leadsMore + signoffMore;
+  // The comments line stands for all of them.
+  // Read-only roles can't act on anything, so they get no "Needs your attention" panel (it would always say 0).
+  const canAct = can("posts.edit") || can("posts.approve") || can("posts.schedule") || can("posts.compliance_signoff") || can("leads.reply");
+  const homeSub = [
+    can("posts.view") && "What's planned",
+    canAct && "what's waiting on you",
+    can("analytics.view") && "how the Page is doing",
+  ].filter(Boolean) as string[];
+  const attentionTotal = attention.length + postsMore + leadsMore + signoffMore + Math.max(0, (data?.attentionComments?.total ?? 0) - 1);
 
   return (
     <>
       <PageHead
         title={`${greet}, ${user?.name.split(" ")[0]}`}
         docTitle="Home"
-        sub="What's planned, what's waiting on you and how the Page is doing."
+        sub={
+          homeSub.length
+            ? `${homeSub.length > 1 ? `${homeSub.slice(0, -1).join(", ")} and ${homeSub[homeSub.length - 1]}` : homeSub[0]}.`.replace(/^./, (c) => c.toUpperCase())
+            : undefined
+        }
         actions={
           <>
             {can("content.generate") && (
@@ -272,7 +299,7 @@ export function HomePage() {
                   tone="yellow"
                   icon="trend"
                   title="Reach"
-                  sub="Last 28 days"
+                  sub="Added up across posts, last 28 days"
                   value={fmtCompact(data.engagement.reach)}
                   to="/analytics"
                   note={`${fmtCompact(data.engagement.engagement)} reactions, comments and shares`}
@@ -306,7 +333,8 @@ export function HomePage() {
 
             {user?.role === "admin" ? <SetupCard /> : <GettingStarted />}
 
-            <div className={`grid ${gridFor(1 + (data.upcoming ? 1 : 0) + (data.trends !== undefined ? 1 : 0))} mt24 home-main`}>
+            <div className={`grid ${gridFor((canAct ? 1 : 0) + (data.upcoming ? 1 : 0) + (data.trends !== undefined ? 1 : 0))} mt24 home-main`}>
+              {canAct && (
               <div className="panel attention">
                 <div className="spread">
                   <h2 style={{ margin: 0, fontSize: 17, fontWeight: 600 }}>Needs your attention</h2>
@@ -315,7 +343,7 @@ export function HomePage() {
                 {attention.length ? (
                   <>
                     <ul className={showAll ? "scroll" : undefined}>
-                      {(showAll ? attention : attention.slice(0, ATTENTION_PREVIEW)).map((a) => (
+                      {(showAll ? attention : attention.slice(0, previewOf(attention.length))).map((a) => (
                         <li key={a.key}>
                           <span className="ico">
                             <Icon name={a.icon} />
@@ -327,7 +355,7 @@ export function HomePage() {
                         </li>
                       ))}
                     </ul>
-                    {attention.length > ATTENTION_PREVIEW && (
+                    {attention.length > previewOf(attention.length) && (
                       <button type="button" className="attention-more" aria-expanded={showAll} onClick={() => setShowAll((v) => !v)}>
                         {showAll ? "Show less" : `Show ${attention.length - ATTENTION_PREVIEW} more here`}
                       </button>
@@ -336,30 +364,20 @@ export function HomePage() {
                       <p className="note small">
                         {signoffMore > 0 && (
                           <>
-                            <Link to="/posts?status=review&for=signoff">{signoffMore} more waiting for your sign-off</Link>
+                            <Link to="/posts?status=review&for=signoff">See all {data.signoffTotal} waiting for your sign-off</Link>
                             {(postsMore > 0 || leadsMore > 0) && " · "}
                           </>
                         )}
                         {postsMore > 0 && (
                           // To the list those posts are in (as the sidebar badge does), not every post.
-                          <Link
-                            to={
-                              can("posts.approve") && can("posts.schedule")
-                                ? "/posts?status=in_review,failed"
-                                : can("posts.approve")
-                                  ? "/posts?status=in_review&for=me"
-                                  : can("posts.schedule")
-                                    ? "/posts?status=failed"
-                                    : "/posts?status=changes_requested"
-                            }
-                          >
-                            {postsMore} more post{postsMore === 1 ? "" : "s"} waiting on you
+                          <Link to="/posts?for=waiting">
+                            See all {data.attentionPostsTotal} post{data.attentionPostsTotal === 1 ? "" : "s"} waiting on you
                           </Link>
                         )}
                         {postsMore > 0 && leadsMore > 0 && " · "}
                         {leadsMore > 0 && (
                           <Link to={can("leads.review") ? "/leads?filter=review" : "/leads?filter=mine"}>
-                            {leadsMore} more inquir{leadsMore === 1 ? "y" : "ies"} waiting on you
+                            See all {data.attentionLeadsTotal} inquir{data.attentionLeadsTotal === 1 ? "y" : "ies"} waiting on you
                           </Link>
                         )}
                       </p>
@@ -373,6 +391,7 @@ export function HomePage() {
                   </div>
                 )}
               </div>
+              )}
 
               {data.upcoming && (
                 <div className="card soft">

@@ -242,8 +242,13 @@ export function useTeamWatch() {
 }
 
 /** On the AI bots page: every post on its way to the Page, with what each bot is doing. */
+const TEAM_PREVIEW = 5;
+
 export function TeamWatch({ data }: { data: TeamData | null }) {
+  // The first few, with "Show all": a long list of posts in review otherwise pushes everything else far down.
+  const [all, setAll] = useState(false);
   if (!data) return null;
+  const shown = all ? data.posts : data.posts.slice(0, TEAM_PREVIEW);
   return (
     <section className="board mt24 bw-team">
       <div className="spread" style={{ gap: 12, flexWrap: "wrap" }}>
@@ -263,7 +268,7 @@ export function TeamWatch({ data }: { data: TeamData | null }) {
         <p className="muted">No posts are waiting for review or scheduled right now.</p>
       ) : (
         <ul className="bw-rows">
-          {data.posts.map((p) => {
+          {shown.map((p) => {
             const l = postLines(p, data.live);
             const active = isBusy(p, data.live);
             return (
@@ -278,12 +283,19 @@ export function TeamWatch({ data }: { data: TeamData | null }) {
                 <div className="bw-row-bots">
                   <Line line={l.editor} compact />
                   <Line line={l.checker} compact />
-                  <Line line={l.posting} compact />
+                  {/* The Posting Bot's line only when it says something about this post (not the same
+                      "waits for approval" on every row). */}
+                  {!(l.posting.state === "idle" && p.status === "in_review") && <Line line={l.posting} compact />}
                 </div>
               </li>
             );
           })}
         </ul>
+      )}
+      {data.posts.length > TEAM_PREVIEW && (
+        <button type="button" className="linklike mt8" aria-expanded={all} onClick={() => setAll((v) => !v)}>
+          {all ? "Show fewer" : `Show all ${data.posts.length}`}
+        </button>
       )}
     </section>
   );

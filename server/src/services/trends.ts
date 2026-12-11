@@ -319,7 +319,7 @@ function lexHits(words: string[]): number {
 }
 
 const titleCase = (s: string) =>
-  s.replace(/\b([a-z])([a-z-]*)/g, (_, a: string, b: string) => (["fda", "who", "ema", "nih", "car-t", "adc"].includes(a + b) ? (a + b).toUpperCase() : a.toUpperCase() + b));
+  s.replace(/\b([a-z])([a-z-]*)/g, (_, a: string, b: string) => (["fda", "who", "ema", "nih", "car-t", "adc", "ii", "iii", "iv", "covid", "hiv", "doh", "fda-approved"].includes(a + b) ? (a + b).toUpperCase() : a.toUpperCase() + b));
 
 export function rankTopics(items: FeedItem[], top = 5): TrendTopic[] {
   const now = Date.now();

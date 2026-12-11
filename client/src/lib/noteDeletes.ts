@@ -22,3 +22,29 @@ export async function flushNoteDeletes(): Promise<void> {
 }
 
 if (typeof window !== "undefined") window.addEventListener("pagehide", () => void flushNoteDeletes());
+
+// The same for "Clear read" notifications: cleared at once, deleted when Undo can no longer be pressed, and sent at
+// once on sign-out or close.
+const clears = new Set<number>();
+
+export const notificationClears = {
+  add: (id: number) => clears.add(id),
+  cancel: (id: number) => clears.delete(id),
+  has: (id: number) => clears.has(id),
+  take: (id: number) => clears.delete(id),
+};
+
+export async function flushNotificationClears(): Promise<void> {
+  const ids = [...clears];
+  clears.clear();
+  if (!ids.length) return;
+  await fetch("/api/notifications/read", {
+    method: "DELETE",
+    credentials: "same-origin",
+    keepalive: true,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ ids }),
+  }).catch(() => undefined);
+}
+
+if (typeof window !== "undefined") window.addEventListener("pagehide", () => void flushNotificationClears());

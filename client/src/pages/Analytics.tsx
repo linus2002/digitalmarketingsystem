@@ -55,9 +55,19 @@ export function AnalyticsPage() {
     setSyncing(true);
     try {
       const r = await api<{ result: { ok: boolean; postsSynced: number; error?: string }; platforms: { label: string; updated: number; error?: string }[] }>("/analytics/sync", { body: {} });
-      const others = r.platforms.filter((p) => p.label !== "Facebook" && !p.error).map((p) => `${p.label} ${p.updated}`);
-      if (r.result.ok || !data?.connected) toast.ok("Synced", [data?.connected ? `Facebook ${r.result.postsSynced}` : "", ...others].filter(Boolean).join(" · ") + " posts updated");
-      else toast.err("Facebook sync failed", r.result.error);
+      const worked = [
+        ...(data?.connected && r.result.ok ? [`Facebook ${r.result.postsSynced}`] : []),
+        ...r.platforms.filter((p) => p.label !== "Facebook" && !p.error).map((p) => `${p.label} ${p.updated}`),
+      ];
+      // Every platform that failed is named: a green "Synced" never hides one.
+      const failed = [
+        ...(data?.connected && !r.result.ok ? [`Facebook: ${r.result.error ?? "failed"}`] : []),
+        ...r.platforms.filter((p) => p.label !== "Facebook" && p.error).map((p) => `${p.label}: ${p.error}`),
+      ];
+      const done = worked.length ? `Posts updated: ${worked.join(" · ")}.` : "";
+      if (!failed.length) toast.ok("Synced", done || undefined);
+      else if (worked.length) toast.warn("Synced, but some platforms failed", `${done} Failed: ${failed.join(" · ")}`);
+      else toast.err("Sync failed", failed.join(" · "));
       setSynced((n) => n + 1);
       await reload();
     } catch (e) {
@@ -151,12 +161,19 @@ export function AnalyticsPage() {
       )}
       {data && data.connected && (
         <>
-          <h2 className="section mt24" style={{ marginBottom: 6 }}>Facebook Page</h2>
-          {data.lastSync && (
+          <h2 className="section" style={{ marginTop: 40, marginBottom: 6 }}>Facebook Page</h2>
+          {data.lastSync && data.lastSync.ok && (
             <p className="note mt0" style={{ marginBottom: 14 }}>
               Last synced {ago(data.lastSync.at)}
-              {data.lastSync.ok ? "" : ` · failed: ${data.lastSync.error}`}
             </p>
+          )}
+          {/* A failed sync means the figures below may be out of date: said as a warning, not a grey caption. */}
+          {data.lastSync && !data.lastSync.ok && (
+            <div style={{ marginBottom: 16 }}>
+              <Alert tone="warn" title={`The last Facebook sync failed (${ago(data.lastSync.at)})`}>
+                {data.lastSync.error ?? "Facebook didn't answer."} The figures below may be out of date. Press Sync now to try again.
+              </Alert>
+            </div>
           )}
           {data.lastSync?.skippedMetrics?.length ? (
             <div style={{ marginBottom: 16 }}>
@@ -167,7 +184,7 @@ export function AnalyticsPage() {
             </div>
           ) : null}
           <div className="grid g4">
-            <KpiCard strong title="Reach" sub={s?.reach ? `Page, ${days} days` : "Sum of synced posts"} value={fmtCompact(s?.reach?.total ?? t?.reach)} />
+            <KpiCard strong title="Reach" sub={s?.reach ? `People reached by the Page, ${days} days (counted once each)` : "Added up across synced posts"} value={fmtCompact(s?.reach?.total ?? t?.reach)} />
             <KpiCard title="Views" sub={s?.impressions ? `Page, ${days} days` : "Sum of synced posts"} value={fmtCompact(s?.impressions?.total ?? t?.impressions)} />
             <KpiCard
               title="Engagement"

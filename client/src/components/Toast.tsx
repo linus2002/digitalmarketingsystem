@@ -45,8 +45,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       timers.current.set(id, { due: Date.now() + ms, left: ms, timer: paused.current ? undefined : window.setTimeout(() => remove(id), ms) });
       if (t.onGone) gone.current.set(id, t.onGone);
       if (t.action) withAction.current.add(id);
-      // At most four at a time. Plain messages make room first: a toast with Undo stays until its own time is up, so a
-      // burst of notifications can't make a delete final early. (Six at the very most.)
+      // At most four at a time. Only plain messages make room: a toast with Undo always stays until its own time is up,
+      // so a burst of messages can never make a delete final early (they last a few seconds, so they don't pile up).
       const live = [...timers.current.keys()];
       let extra = live.length - 4;
       for (const old of live) {
@@ -57,7 +57,6 @@ export function ToastProvider({ children }: { children: ReactNode }) {
           extra--;
         }
       }
-      for (const old of [...timers.current.keys()].slice(0, -6)) remove(old);
     },
     [remove],
   );

@@ -58,11 +58,20 @@ async function pharmaTeamExists(except: number[]): Promise<boolean> {
  * Signing off wording the compliance check blocks: the two-person rule, and it's the pharmaceutical team's call. Others
  * with the permission (administrators) sign off only when there's nobody on the pharmaceutical team to do it.
  */
-export async function maySignOff(post: { created_by?: number | null; last_edited_by?: number | null }, user: { id: number; role: string }) {
+export async function maySignOff(
+  post: { created_by?: number | null; last_edited_by?: number | null; approved_by?: number | null; status?: string },
+  user: { id: number; role: string },
+) {
   const d = await mayDecide(post, user.id, "posts.compliance_signoff");
   if (!d.ok) return d;
   if (user.role !== "pharma_team" && (await pharmaTeamExists(authorsOf(post))))
     return { ok: false, onlyOne: false, reason: "The pharmaceutical team signs off this wording. They've been asked to look at it." };
+  // The mirror of mayApprove: whoever approved the post (and the approval still stands) doesn't also sign off its
+  // wording, unless nobody else could.
+  if (post.approved_by === user.id && ["approved", "scheduled", "failed"].includes(post.status ?? "")) {
+    const others = await usersWithPerm("posts.compliance_signoff", [...authorsOf(post), user.id], { strict: true });
+    if (others.length) return { ok: false, onlyOne: false, reason: "You approved this post, so someone else needs to sign off its wording." };
+  }
   return d;
 }
 

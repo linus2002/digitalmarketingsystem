@@ -488,9 +488,14 @@ export async function expirePosts() {
     const removed: string[] = [];
     const manual: string[] = [];
     for (const t of live) {
-      const test = env.PUBLISH_DRY_RUN || !!t.external_id?.startsWith("dryrun_");
-      if (test) {
+      // Only a post that test mode recorded was never really out. A real post (published before test mode was turned
+      // on) is still up: in test mode nothing is sent to the platform, so it has to be removed by hand.
+      if (t.external_id?.startsWith("dryrun_")) {
         removed.push(`${PLATFORM_LABEL[t.platform]} (Test mode)`);
+        continue;
+      }
+      if (env.PUBLISH_DRY_RUN) {
+        manual.push(PLATFORM_LABEL[t.platform]);
         continue;
       }
       if (t.platform === "facebook" && t.external_id) {

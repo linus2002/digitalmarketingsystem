@@ -98,7 +98,7 @@ export function UsersPage() {
                     <td>
                       <Tag tone="outline">{roleLabel(u.role)}</Tag>
                     </td>
-                    <td>{u.is_active ? <Tag tone="good" dot>Active</Tag> : <Tag tone="mute" dot>Off</Tag>}</td>
+                    <td>{u.is_active ? <Tag tone="good" dot>Active</Tag> : <Tag tone="mute" dot>Deactivated</Tag>}</td>
                     <td>
                       <span className="sm-only">Last sign-in </span>
                       {u.last_login_at ? ago(u.last_login_at) : <span className="muted">Never</span>}

@@ -115,12 +115,16 @@ export function TrendsPage() {
   const pending = snap?.ai_status === "pending";
   const snapId = snap?.id;
   useEffect(() => {
+    // A check already on its way when a newer scan arrives (or this effect restarts) is ignored when it answers, so an
+    // older snapshot never replaces a newer one.
+    let live = true;
     const t = setInterval(
       () => {
         if (document.hidden) return;
         api<{ latest: Snapshot | null; autoRefreshMinutes?: number }>("/trends")
           .then((r) => {
-            if (!r.latest) return;
+            if (!live || !r.latest) return;
+            if (snapId !== undefined && r.latest.id < snapId) return;
             if (r.latest.id !== snapId) setData(r);
             else if (pending && r.latest.ai_status !== "pending") {
               setData(r);
@@ -131,7 +135,10 @@ export function TrendsPage() {
       },
       pending ? 8000 : 60_000,
     );
-    return () => clearInterval(t);
+    return () => {
+      live = false;
+      clearInterval(t);
+    };
   }, [pending, snapId, setData]);
 
   return (

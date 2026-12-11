@@ -326,6 +326,11 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   }
   // A person setting the time keeps it; clearing the time lets the Scheduler Bot pick again.
   if ("scheduled_at" in b && !("time_locked" in b)) set.push(b.scheduled_at ? "time_locked=true" : "time_locked=false");
+  // A change to the wording makes this person one of its authors (the two-person rule, once it's a post).
+  if (["title", "caption", "hashtags", "keywords"].some((k) => (b as Record<string, unknown>)[k] !== undefined)) {
+    params.push(req.user!.id);
+    set.push(`last_edited_by=$${params.length}`);
+  }
   if (set.length) {
     await tx(async (c) => {
       // The last check no longer applies to the edited post: clear its findings and the batch's "checked" mark.
@@ -369,9 +374,10 @@ botsRouter.post("/items/:id/caption", edit, async (req, res) => {
   const c = await writeCaption(item);
   await tx(async (db) => {
     await q(
-      `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, issues='[]'::jsonb, updated_at=now()
+      `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, issues='[]'::jsonb,
+              last_edited_by=$6, updated_at=now()
        WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL`,
-      [id, c.caption, c.keywords, c.hashtags, c.title],
+      [id, c.caption, c.keywords, c.hashtags, c.title, req.user!.id],
       db,
     );
     await q("UPDATE bot_batches SET checked_at=NULL, updated_at=now() WHERE id=$1", [item.batch_id], db);

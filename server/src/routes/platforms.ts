@@ -170,7 +170,8 @@ oauthCallbackRouter.get("/:platform/callback", async (req, res) => {
   const valid =
     pending &&
     Date.now() - pending.at < PENDING_MINUTES * 60_000 &&
-    state.length === pending.state.length &&
+    // Compared as bytes: a value with non-ASCII characters can match in length as text but not as bytes.
+    Buffer.byteLength(state) === Buffer.byteLength(pending.state) &&
     crypto.timingSafeEqual(Buffer.from(state), Buffer.from(pending.state));
   if (!valid) return back(id, "The sign-in link expired or didn't match. Press Connect again.");
   await setSetting(`oauth.pending.${id}`, null, pending.userId); // one use only

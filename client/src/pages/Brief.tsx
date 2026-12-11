@@ -60,7 +60,8 @@ const dayLabel = (d: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UT
 const vsUsual = (cur: number, usual: number) => {
   if (!usual) return cur ? "up from none on a usual day" : "same as a usual day";
   // In words (the arrow beside it is decoration): no double "▼ -100%".
-  if (!cur) return `none (usually ${n(usual)})`;
+  // A daily average under one ("0.1 posts") reads as nonsense: say it in words.
+  if (!cur) return `none (usually ${usual < 1 ? "less than one a day" : n(Math.round(usual))})`;
   const pct = Math.round(((cur - usual) / usual) * 100);
   return pct === 0 ? "same as a usual day" : `${Math.abs(pct)}% ${pct > 0 ? "above" : "below"} a usual day`;
 };
@@ -279,7 +280,11 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
           )}
         </div>
         {!ideas.length ? (
-          <p className="muted mt0">No new ideas today: the next few days are already planned.</p>
+          <p className="muted mt0">
+            {b.stats.emptyDays.length
+              ? "No post ideas in this brief. Plan posts for the empty days in the post calendar, or write some in AI studio."
+              : "No new ideas today: the next three days already have posts planned."}
+          </p>
         ) : (
           <ul className="br-ideas">
             {ideas.map((a) => (

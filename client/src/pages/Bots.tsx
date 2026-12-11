@@ -291,10 +291,20 @@ export function BotsPage() {
 
   // Unsaved Team rules / Scheduler settings / Editor standards: ask before switching away from them (inside the page
 // here; leaving the page or closing the tab is handled by <LeaveGuard>).
+  // Several parts can hold unsaved input at once (a bot's panel, and Add posts): unsaved while any of them is.
   const dirtyRef = useRef(false);
-  const setDirty = useCallback((d: boolean) => {
-    dirtyRef.current = d;
+  const dirtyParts = useRef(new Set<string>());
+  const setPartDirty = useCallback((part: string, d: boolean) => {
+    if (d) dirtyParts.current.add(part);
+    else dirtyParts.current.delete(part);
+    dirtyRef.current = dirtyParts.current.size > 0;
   }, []);
+  const setDirty = useCallback((d: boolean) => setPartDirty("panel", d), [setPartDirty]);
+  const setAddDirty = useCallback((d: boolean) => setPartDirty("add", d), [setPartDirty]);
+  const clearDirty = () => {
+    dirtyParts.current.clear();
+    dirtyRef.current = false;
+  };
   const [leave, setLeave] = useState<null | (() => void)>(null);
   const guard = (fn: () => void) => {
     if (dirtyRef.current) setLeave(() => fn);
@@ -308,7 +318,7 @@ export function BotsPage() {
   const pickBatch = (id: number | null) => {
     if (id === batchId) return;
     guard(() => {
-      dirtyRef.current = false;
+      clearDirty();
       choose(id);
     });
   };
@@ -318,7 +328,7 @@ export function BotsPage() {
     };
     if (b === bot) return reveal();
     guard(() => {
-      dirtyRef.current = false;
+      clearDirty();
       setBot(b);
       reveal();
     });
@@ -358,7 +368,8 @@ export function BotsPage() {
 
   const refresh = () => Promise.all([batch.reload(), ov.reload()]);
 
-  if (ov.error) return <LoadError error={ov.error} retry={ov.reload} />;
+  // Only when there's nothing to show yet: a failed refresh during a run keeps the page (and any unsaved edits).
+  if (ov.error && !ov.data) return <LoadError error={ov.error} retry={ov.reload} />;
   if (!ov.data)
     return (
       <div className="board">
@@ -373,9 +384,14 @@ export function BotsPage() {
   return (
     <div className="bots-page">
       <LeaveGuard when={() => dirtyRef.current} message="You have unsaved bot settings. Leave without saving?" />
+      {ov.error && (
+        <div role="status" style={{ marginBottom: 12 }}>
+          <Alert tone="warn">Couldn't refresh just now ({ov.error}). Trying again; nothing you typed is lost.</Alert>
+        </div>
+      )}
       <PageHead
         title="AI bots"
-        sub="Six bots that turn your notes into scheduled posts: one writes captions, one learns your style, one revises to your standards, one picks times, one checks everything and one hands the posts over. Every post is still approved by someone other than its writer before it goes out."
+        sub="Six bots that turn your notes into scheduled posts: one writes captions, one learns your style, one revises to your standards, one picks times, one checks everything and one hands the posts over. A seventh, the Thumbnail Bot, picks a cover for each video where you upload it. Every post is still approved by someone other than its writer before it goes out."
       />
       <p className="note mt0" style={{ marginBottom: 12 }}>
         Which AI tool? <b>AI bots</b> (here): a whole set of posts at once. For one post or a few quick ideas, use the <Link to="/studio">AI studio</Link>.
@@ -457,6 +473,7 @@ export function BotsPage() {
               admin={admin}
               editable={editable}
               onChange={refresh}
+              onAddDirty={setAddDirty}
               setBatch={(d) => batch.setData({ id: d.batch.id, d })}
               onDeleted={() => {
                 if (batchId) gone.current.add(batchId);
@@ -500,7 +517,7 @@ export function BotsPage() {
           onClose={() => setNewOpen(false)}
           onCreated={(id) => {
             setNewOpen(false);
-            dirtyRef.current = false;
+            clearDirty();
             choose(id);
             void ov.reload();
             toast.ok("Batch started", "Add the posts the bots should work on.");
@@ -510,13 +527,13 @@ export function BotsPage() {
       {leave && (
         <ConfirmModal
           title="Leave without saving?"
-          warning="Your changes to the Team rules or the Scheduler Bot's settings haven't been saved."
+          warning="What you typed here (bot settings, or posts you were adding) hasn't been saved."
           confirmLabel="Leave without saving"
           onClose={() => setLeave(null)}
           onConfirm={() => {
             const go = leave;
             setLeave(null);
-            dirtyRef.current = false;
+            clearDirty();
             go();
           }}
         />
@@ -660,6 +677,7 @@ function Workspace({
   onChange,
   setBatch,
   onDeleted,
+  onAddDirty,
 }: {
   data: BatchData;
   o: Overview;
@@ -668,6 +686,7 @@ function Workspace({
   onChange: () => Promise<unknown>;
   setBatch: (d: BatchData) => void;
   onDeleted: () => void;
+  onAddDirty?: (d: boolean) => void;
 }) {
   const toast = useToast();
   const [busy, setBusy] = useState<string | null>(null);
@@ -701,12 +720,20 @@ function Workspace({
     }
   }
   const runBots = (steps: string[], label: string) => act(label, () => api(`/bots/batches/${data.batch.id}/run`, { body: { steps, recaption: recaption && !aiDown } }));
-  const move = (i: number, dir: -1 | 1) => {
-    const ids = items.map((x) => x.id);
-    const j = i + dir;
-    if (j < 0 || j >= ids.length) return;
-    [ids[i], ids[j]] = [ids[j], ids[i]];
-    void act("move", async () => setBatch({ ...data, ...(await api<Omit<BatchData, "schedule" | "run">>(`/bots/batches/${data.batch.id}/reorder`, { body: { ids } })) }));
+  // One move at a time: each starts from the order the last one left (a quick second click waits for the first).
+  const moving = useRef<Promise<unknown>>(Promise.resolve());
+  const orderRef = useRef(items.map((x) => x.id));
+  orderRef.current = items.map((x) => x.id);
+  const move = (id: number, dir: -1 | 1) => {
+    moving.current = moving.current.then(() => {
+      const ids = [...orderRef.current];
+      const i = ids.indexOf(id);
+      const j = i + dir;
+      if (i < 0 || j < 0 || j >= ids.length) return;
+      [ids[i], ids[j]] = [ids[j], ids[i]];
+      orderRef.current = ids;
+      return act("move", async () => setBatch({ ...data, ...(await api<Omit<BatchData, "schedule" | "run">>(`/bots/batches/${data.batch.id}/reorder`, { body: { ids } })) }));
+    });
   };
 
   return (
@@ -723,6 +750,7 @@ function Workspace({
           <AddPosts
             batchId={data.batch.id}
             disabled={!!run}
+            onDirty={onAddDirty}
             onAdded={(d) => {
               setBatch({ ...data, ...d });
               void onChange();
@@ -732,10 +760,11 @@ function Workspace({
       </div>
 
       {run && (
-        <div className="card soft bot-run" aria-live="polite">
+        <div className="card soft bot-run">
           <BotFace bot={RUN_BOT[run.step]} mood="focus" size={60} />
           <div className="grow">
-            <b>{run.cancelling ? `${BOTS[RUN_BOT[run.step]].name} is stopping` : `${BOTS[RUN_BOT[run.step]].name} is working`}</b>
+            {/* Only which bot is working is read out (once per step), not the progress every two seconds. */}
+            <b aria-live="polite">{run.cancelling ? `${BOTS[RUN_BOT[run.step]].name} is stopping` : `${BOTS[RUN_BOT[run.step]].name} is working`}</b>
             <p className="muted mt0 mb0">{run.cancelling ? "Finishing the post in hand, then stopping." : run.message}</p>
             {run.total > 1 && (
               <div className="bar">
@@ -794,7 +823,7 @@ function Workspace({
       ) : (
         <div className="stackv" style={{ gap: 12 }}>
           {items.map((it, i) => (
-            <ItemCard key={it.id} it={it} n={i + 1} checked={!!data.batch.checked_at} last={i === items.length - 1} locked={locked} onMove={(d) => move(i, d)} onEdit={() => setEditing(it)} onDelete={() => setRemoving(it)} onReview={() => setReviewing(it)} />
+            <ItemCard key={it.id} it={it} n={i + 1} checked={!!data.batch.checked_at} last={i === items.length - 1} locked={locked} onMove={(d) => move(it.id, d)} onEdit={() => setEditing(it)} onDelete={() => setRemoving(it)} onReview={() => setReviewing(it)} />
           ))}
         </div>
       )}
@@ -815,7 +844,12 @@ function Workspace({
         <EditItemModal
           item={editing}
           aiReady={!aiDown}
-          onClose={() => setEditing(null)}
+          onClose={() => {
+            setEditing(null);
+            // A Rewrite (or the notes saved with it) already changed the post on the server: reload, so the card and
+            // the next Edit start from what's saved rather than the old caption.
+            void onChange();
+          }}
           onSaved={() => {
             setEditing(null);
             void onChange();
@@ -894,7 +928,7 @@ function guessType(url: string): "image" | "video" {
   return /\.(mp4|mov|m4v|webm)(\?|$)/i.test(url) ? "video" : "image";
 }
 
-function AddPosts({ batchId, disabled, onAdded }: { batchId: number; disabled: boolean; onAdded: (d: Omit<BatchData, "schedule" | "run">) => void }) {
+function AddPosts({ batchId, disabled, onAdded, onDirty }: { batchId: number; disabled: boolean; onAdded: (d: Omit<BatchData, "schedule" | "run">) => void; onDirty?: (d: boolean) => void }) {
   const toast = useToast();
   const [mode, setMode] = useState<"one" | "many">("one");
   const [title, setTitle] = useState("");
@@ -904,6 +938,10 @@ function AddPosts({ batchId, disabled, onAdded }: { batchId: number; disabled: b
   const [uploaded, setUploaded] = useState<UploadedMedia | null>(null);
   const [lines, setLines] = useState("");
   const [busy, setBusy] = useState(false);
+  // Notes or links typed but not added yet: leaving or switching batch asks first.
+  const unsaved = !!(title.trim() || brief.trim() || url.trim() || uploaded || lines.trim());
+  useEffect(() => onDirty?.(unsaved), [unsaved, onDirty]);
+  useEffect(() => () => onDirty?.(false), [onDirty]);
 
   const many = lines
     .split("\n")
@@ -922,7 +960,9 @@ function AddPosts({ batchId, disabled, onAdded }: { batchId: number; disabled: b
       : longLines.length
         ? `Line${longLines.length === 1 ? "" : "s"} ${longLines.slice(0, 5).join(", ")}${longLines.length > 5 ? "…" : ""} ${longLines.length === 1 ? "is" : "are"} longer than ${BRIEF_MAX.toLocaleString("en")} characters.`
         : undefined;
-  const canAdd = mode === "one" ? !!brief.trim() && !briefErr : many.length > 0 && !manyErr;
+  // A video or picture on its own is enough (the Caption Bot works from it); otherwise notes are needed.
+  const hasMedia = (mediaType === "upload" && !!uploaded) || ((mediaType === "image" || mediaType === "video") && !!url.trim());
+  const canAdd = mode === "one" ? (!!brief.trim() || hasMedia) && !briefErr : many.length > 0 && !manyErr;
 
   function pickMedia(v: "none" | "upload" | "image" | "video") {
     setMediaType(v);
@@ -1394,7 +1434,7 @@ function BotPanel({
       </div>
       <p className="bot-says">"{BOTS[bot].line}"</p>
       {bot === "caption" && <CaptionPanel o={o} canEdit={canBrand} admin={admin} onChange={onChange} onDirty={onDirty} />}
-      {bot === "style" && <StylePanel o={o} canEdit={canBrand} onChange={onChange} />}
+      {bot === "style" && <StylePanel o={o} canEdit={canBrand} onChange={onChange} onDirty={onDirty} />}
       {bot === "scheduler" && <SchedulerPanel data={data} editable={editable} onChange={onChange} onDirty={onDirty} />}
       {bot === "checker" && <CheckerPanel o={o} data={data} editable={editable} onChange={onChange} />}
       {bot === "posting" && <PostingPanel o={o} data={data} editable={editable} setBatch={setBatch} />}
@@ -1451,7 +1491,7 @@ function CaptionPanel({ o, canEdit, admin, onChange, onDirty }: { o: Overview; c
       <p className="label mb0">Team rules</p>
       {canEdit ? (
         <>
-          <SelectField label="Keyword phrases per caption" value={r.keywordCount} onChange={(e) => setR({ ...r, keywordCount: Number(e.target.value) })} options={[3, 5, 8, 10, 12, 15, 20].map((n) => ({ value: n, label: String(n) }))} />
+          <SelectField label="Keyword phrases per caption" value={r.keywordCount} onChange={(e) => setR({ ...r, keywordCount: Number(e.target.value) })} options={[...new Set([3, 5, 8, 10, 12, 15, 20, r.keywordCount])].sort((x, y) => x - y).map((n) => ({ value: n, label: String(n) }))} />
           <SelectField label="Language" value={r.language} onChange={(e) => setR({ ...r, language: e.target.value as Rules["language"] })} options={["English", "Filipino", "Taglish"].map((l) => ({ value: l, label: l }))} />
           <SelectField label="Length" value={r.words} onChange={(e) => setR({ ...r, words: Number(e.target.value) })} options={LENGTHS.some((l) => l.value === r.words) ? LENGTHS : [...LENGTHS, { value: r.words, label: `About ${r.words} words` }]} />
           <Switch label="Add hashtags" checked={r.hashtags} onChange={(v) => setR({ ...r, hashtags: v })} />
@@ -1497,10 +1537,14 @@ function CaptionPanel({ o, canEdit, admin, onChange, onDirty }: { o: Overview; c
   );
 }
 
-function StylePanel({ o, canEdit, onChange }: { o: Overview; canEdit: boolean; onChange: () => Promise<unknown> }) {
+function StylePanel({ o, canEdit, onChange, onDirty }: { o: Overview; canEdit: boolean; onChange: () => Promise<unknown>; onDirty: (d: boolean) => void }) {
   const toast = useToast();
   const [text, setText] = useState("");
   const [files, setFiles] = useState<{ name: string; text: string }[]>([]);
+  // Pasted captions or files not yet learned from: switching bot or leaving the page asks first.
+  const unsaved = !!text.trim() || files.length > 0;
+  useEffect(() => onDirty(unsaved), [unsaved, onDirty]);
+  useEffect(() => () => onDirty(false), [onDirty]);
   const [busy, setBusy] = useState<string | null>(null);
   const [confirmForget, setConfirmForget] = useState(false);
   const samples = useMemo(
@@ -1652,6 +1696,16 @@ const COMMON_ZONES: [string, string][] = [
   ["America/Toronto", "Canada (Toronto)"],
   ["America/Vancouver", "Canada (Vancouver)"],
 ];
+/** Today's date (YYYY-MM-DD) in a time zone; the business's own when none is set. */
+function tzToday(tz?: string) {
+  if (!tz) return bizToday();
+  try {
+    return new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
+  } catch {
+    return bizToday();
+  }
+}
+
 function timeZoneOptions(current?: string) {
   const common = COMMON_ZONES.map(([value, label]) => ({ value, label }));
   let all: string[] = [];
@@ -1700,16 +1754,20 @@ function SchedulerPanel({ data, editable, onChange, onDirty }: { data: BatchData
   const timesErr = s.mode === "times" && parsedTimes.some((t) => !/^([01]\d|2[0-3]):[0-5]\d$/.test(t)) ? "Use 24-hour times like 09:00, separated by commas." : undefined;
   async function save(andRun: boolean) {
     setBusy(andRun ? "run" : "save");
+    let saved = false;
     try {
       await api(`/bots/batches/${data!.batch.id}`, { method: "PATCH", body: { schedule: body } });
+      saved = true;
       setBase(JSON.stringify(body));
       if (andRun) await api(`/bots/batches/${data!.batch.id}/schedule`, { body: {} });
       toast.ok(andRun ? "Times picked" : "Saved");
-      await onChange();
     } catch (e) {
-      toast.err("Couldn't save", (e as Error).message);
+      // Say which part failed: the settings may well be saved even though picking times didn't work.
+      if (saved) toast.err("Saved, but couldn't pick the times", (e as Error).message);
+      else toast.err("Couldn't save", (e as Error).message);
     } finally {
       setBusy(null);
+      await onChange().catch(() => undefined);
     }
   }
   const dis = !editable || !!data.run;
@@ -1735,7 +1793,14 @@ function SchedulerPanel({ data, editable, onChange, onDirty }: { data: BatchData
           ))}
         </div>
       )}
-      <TextField label="Start on" type="date" min={bizToday()} value={s.startDate ?? ""} onChange={(e) => setS({ ...s, startDate: e.target.value || null })} hint={`Empty means today (${BUSINESS_TZ_LABEL}).`} />
+      <TextField
+        label="Start on"
+        type="date"
+        min={tzToday(s.timeZone)}
+        value={s.startDate ?? ""}
+        onChange={(e) => setS({ ...s, startDate: e.target.value || null })}
+        hint={`Empty means today (${s.timeZone && s.timeZone !== "Asia/Manila" ? s.timeZone.replace(/_/g, " ") : BUSINESS_TZ_LABEL}).`}
+      />
       <p className="label mb0">Times</p>
       <Seg
         grid

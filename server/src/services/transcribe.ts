@@ -122,8 +122,26 @@ async function listen(mediaId: number, storageName: string): Promise<string | nu
         "SELECT id, title, created_by FROM posts WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed')",
         [mediaId],
       );
-      const n = await reopenPostsUsing(mediaId, null, "subtitles").catch((err) => {
+      const n = await reopenPostsUsing(mediaId, null, "subtitles").catch(async (err) => {
         log.warn("Couldn't send posts back after new subtitles", { mediaId, error: errMsg(err) });
+        // Already out on a platform, so it can't go back to draft: hold the platforms still to go instead, so the new
+        // words don't go out unchecked. Someone checks the subtitles, then tries again.
+        const held = await q<{ id: number; title: string; created_by: number | null; approved_by: number | null }>(
+          `UPDATE posts SET status='failed', next_attempt_at=NULL, updated_at=now(),
+                  last_error='Held: the video''s subtitles were just written and nobody has checked them yet. Check them in the video, then try again.'
+           WHERE media_id=$1 AND status IN ('approved','scheduled','failed')
+             AND EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=posts.id AND t.status <> 'published')
+           RETURNING id, title, created_by, approved_by`,
+          [mediaId],
+        ).catch(() => []);
+        for (const h of held)
+          await notify([h.created_by, h.approved_by], {
+            kind: "post.held",
+            level: "warn",
+            title: "A post was held: new subtitles",
+            body: `"${h.title}" is already on some platforms, but its video's subtitles were only just written. The rest is held until someone checks them and tries again.`,
+            link: `/posts/${h.id}`,
+          }).catch(() => undefined);
         return 0;
       });
       // Said to the writers, so the post doesn't quietly turn back into a draft.

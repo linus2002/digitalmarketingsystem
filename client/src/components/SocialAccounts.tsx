@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { ago, fmtDate } from "../lib/format";
@@ -37,8 +37,19 @@ interface Summary {
   testMode: boolean;
 }
 
-export function SocialAccountsTab() {
+export function SocialAccountsTab({ onDirty }: { onDirty?: (dirty: boolean) => void } = {}) {
   const toast = useToast();
+  // Unsaved input in any card (keys typed, default platforms changed): Settings asks before leaving the tab.
+  const parts = useRef(new Set<string>());
+  const partDirty = useCallback(
+    (part: string, d: boolean) => {
+      if (d) parts.current.add(part);
+      else parts.current.delete(part);
+      onDirty?.(parts.current.size > 0);
+    },
+    [onDirty],
+  );
+  useEffect(() => () => onDirty?.(false), [onDirty]);
   const [params, setParams] = useSearchParams();
   const data = useLoad(() => api<Summary>("/platforms"), []);
 
@@ -80,10 +91,10 @@ export function SocialAccountsTab() {
           </Alert>
         )}
       </div>
-      <DefaultPlatforms connected={Object.fromEntries(items.map((it) => [it.id, it.connected])) as Record<PlatformKey, boolean>} testMode={testMode} />
+      <DefaultPlatforms connected={Object.fromEntries(items.map((it) => [it.id, it.connected])) as Record<PlatformKey, boolean>} testMode={testMode} onDirty={partDirty} />
       <div className="sa-list">
         {items.map((it) => (
-          <AccountCard key={it.id} item={it} reload={data.reload} />
+          <AccountCard key={it.id} item={it} reload={data.reload} onDirty={partDirty} />
         ))}
       </div>
     </div>
@@ -91,7 +102,7 @@ export function SocialAccountsTab() {
 }
 
 /** The platforms every new post starts with. Writers can still change them on each post. */
-function DefaultPlatforms({ connected, testMode }: { connected: Record<PlatformKey, boolean>; testMode: boolean }) {
+function DefaultPlatforms({ connected, testMode, onDirty }: { connected: Record<PlatformKey, boolean>; testMode: boolean; onDirty: (part: string, d: boolean) => void }) {
   const toast = useToast();
   const saved = useLoad(() => api<{ platforms: PlatformKey[] }>("/platforms/defaults"), []);
   const [picked, setPicked] = useState<PlatformKey[] | null>(null);
@@ -101,6 +112,7 @@ function DefaultPlatforms({ connected, testMode }: { connected: Record<PlatformK
   }, [saved.data]);
   const current = picked ?? saved.data?.platforms ?? [];
   const dirty = !!saved.data && current.slice().sort().join() !== saved.data.platforms.slice().sort().join();
+  useEffect(() => onDirty("defaults", dirty), [dirty, onDirty]);
   const toggle = (p: PlatformKey) => setPicked(current.includes(p) ? current.filter((x) => x !== p) : PLATFORM_KEYS.filter((k) => k === p || current.includes(k)));
   const notConnected = current.filter((p) => !connected[p]);
 
@@ -169,7 +181,7 @@ function DefaultPlatforms({ connected, testMode }: { connected: Record<PlatformK
   );
 }
 
-function AccountCard({ item, reload }: { item: Item; reload: () => void }) {
+function AccountCard({ item, reload, onDirty }: { item: Item; reload: () => void; onDirty: (part: string, d: boolean) => void }) {
   const toast = useToast();
   const [open, setOpen] = useState(false);
   const [values, setValues] = useState<Record<string, string>>({});
@@ -185,6 +197,10 @@ function AccountCard({ item, reload }: { item: Item; reload: () => void }) {
     setValues(Object.fromEntries(item.fields.map((f) => [f.key, f.secret ? "" : (f.value ?? "")])));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedFields, saved]);
+  // Typed but not saved: a secret typed in, or a value changed from what's saved.
+  const unsaved = item.fields.some((f) => (f.secret ? !!values[f.key]?.trim() : (values[f.key] ?? "") !== (f.value ?? "")));
+  useEffect(() => onDirty(item.id, unsaved), [unsaved, onDirty, item.id]);
+  useEffect(() => () => onDirty(item.id, false), [onDirty, item.id]);
 
   const act = async (label: string, fn: () => Promise<void>) => {
     setBusy(label);
@@ -214,6 +230,17 @@ function AccountCard({ item, reload }: { item: Item; reload: () => void }) {
     });
   const connect = () =>
     act("connect", async () => {
+      // Keys typed but not saved yet are saved first: Connect leaves this page for the platform's sign-in.
+      if (unsaved) {
+        const s = await api<{ error: string | null }>(`/platforms/${item.id}`, { method: "PUT", body: { values } });
+        if (s.error) {
+          toast.err("Saved, but the check failed", s.error);
+          setSaved((n) => n + 1);
+          reload();
+          return;
+        }
+      }
+      onDirty(item.id, false);
       const r = await api<{ url: string }>(`/platforms/${item.id}/connect`, { body: {} });
       window.location.assign(r.url);
     });

@@ -151,6 +151,9 @@ function ItemLink({
   );
 }
 
+/** A real calendar date written YYYY-MM-DD (not "2027-02-31"). */
+const realDay = (d: string | null | undefined): d is string => !!d && /^\d{4}-\d{2}-\d{2}$/.test(d) && new Date(`${d}T00:00:00Z`).toISOString().slice(0, 10) === d;
+
 export function CalendarPage() {
   const { can } = useAuth();
   const nav = useNavigate();
@@ -162,10 +165,11 @@ export function CalendarPage() {
   // post and coming back (or Back) lands on the same view, period and filter.
   const [view, setView] = useState<View>(() => (["month", "week", "year"].includes(params.get("v") ?? "") ? (params.get("v") as View) : "month"));
   const [month, setMonth] = useState(() => {
-    const m = /^(\d{4})-(\d{2})$/.exec(params.get("m") ?? "");
+    // A month from the address only when it's a real one (01 to 12): "2027-13" would show the wrong month.
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(params.get("m") ?? "");
     return m ? { y: Number(m[1]), m: Number(m[2]) - 1 } : { y: Number(today.slice(0, 4)), m: Number(today.slice(5, 7)) - 1 };
   });
-  const [weekStart, setWeekStart] = useState(() => (/^\d{4}-\d{2}-\d{2}$/.test(params.get("w") ?? "") ? mondayOf(params.get("w")!) : mondayOf(today)));
+  const [weekStart, setWeekStart] = useState(() => (realDay(params.get("w")) ? mondayOf(params.get("w")!) : mondayOf(today)));
   const [year, setYear] = useState(() => (/^\d{4}$/.test(params.get("y") ?? "") ? Number(params.get("y")) : Number(today.slice(0, 4))));
   const [only, setOnly] = useState<PlatformKey | null>(() => (PLATFORM_KEYS.includes(params.get("pf") as PlatformKey) ? (params.get("pf") as PlatformKey) : null));
   // (Also when the address lost them: the sidebar link opens a bare /calendar while this view stays as it was.)
@@ -212,7 +216,7 @@ export function CalendarPage() {
   // removes it, in the same update as everything else (two separate address updates in one go can undo each other).
   const askedDay = params.get("date");
   useEffect(() => {
-    if (askedDay && /^\d{4}-\d{2}-\d{2}$/.test(askedDay)) showDay(askedDay);
+    if (realDay(askedDay)) showDay(askedDay);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [askedDay]);
 
@@ -567,12 +571,9 @@ export function CalendarPage() {
         title="Post calendar"
         sub={`Planned, scheduled and published posts on every platform, in ${BUSINESS_TZ_LABEL}. Open a day to see everything on it.`}
         actions={
-          // On phones, New post comes first; the pause switch (rarely used, high stakes) last.
+          // New post first; the pause switch (rarely used, high stakes) last, styled as a warning, so it isn't the
+          // first thing a hurried click lands on.
           <span className="row cal-head-acts" style={{ gap: 8 }}>
-            <span className="cal-act-pause">
-              <PauseControl />
-            </span>
-            <ExportMenu build={buildExport} pngTarget={pngTarget} disabled={loading || view === "year"} />
             {can("posts.edit") && (
               <span className="cal-act-new">
                 <LinkButton to="/posts/new" variant="primary" icon="plus">
@@ -580,6 +581,10 @@ export function CalendarPage() {
                 </LinkButton>
               </span>
             )}
+            <ExportMenu build={buildExport} pngTarget={pngTarget} disabled={loading || view === "year"} />
+            <span className="cal-act-pause">
+              <PauseControl />
+            </span>
           </span>
         }
       />

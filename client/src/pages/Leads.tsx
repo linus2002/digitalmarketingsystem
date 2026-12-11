@@ -56,7 +56,10 @@ export function LeadsPage() {
   const location = useLocation();
   const rawView = params.get("filter") as View | null;
   // No ?filter: the first tab (what's waiting on this person), so the tab shown and the list agree.
-  const view: View = rawView && VIEWS.includes(rawView) ? rawView : can("leads.review") ? "review" : "waiting";
+  // Only this person's own tabs: an old "Needs review" link opened by an agent (or "Waiting on me" by the
+  // pharmaceutical team) falls back to their first tab, so the highlighted tab and the list always agree.
+  const myViews = VIEWS.filter((v) => v !== (can("leads.review") ? "waiting" : "review"));
+  const view: View = rawView && myViews.includes(rawView) ? rawView : can("leads.review") ? "review" : "waiting";
   // ?owner=<id>: one person's inquiries (from Users, before turning someone off). For people who see every inquiry.
   const owner = can("leads.view_all") && /^\d+$/.test(params.get("owner") ?? "") ? params.get("owner")! : "";
   const category = params.get("category") ?? "";
