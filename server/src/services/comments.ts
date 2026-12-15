@@ -54,6 +54,8 @@ export async function ingestComment(c: IncomingComment, opts: { notifyIfInquiry:
   if (!text) return false;
   const own = await ownIds();
   if (c.authorId && (c.authorId === own.pageId || c.authorId === own.igId)) return false;
+  // Deleted on the platform already (the deletion may arrive before the comment itself): its text is never saved.
+  if (await one("SELECT 1 FROM social_comment_removals WHERE platform=$1 AND external_id=$2", [c.platform, c.externalId])) return false;
   const cls = classifyInquiry(text);
   const inquiry = looksLikeInquiry(text);
   const at = c.at && !Number.isNaN(c.at.getTime()) ? c.at : new Date();
@@ -300,8 +302,15 @@ async function oneAtATime<T>(id: number, fn: () => Promise<T>): Promise<T> {
 export async function privateReply(id: number, userId: number | null): Promise<{ dryRun: boolean; text: string }> {
   return oneAtATime(id, () => privateReplyNow(id, userId));
 }
+
+/** A comment deleted on the platform can't be answered, hidden or put back in the inbox. */
+function assertNotRemoved(c: Row) {
+  if (c.removed_at) throw new HttpError(409, "This comment was deleted by the person who wrote it, so it can't be answered or reopened.");
+}
+
 async function privateReplyNow(id: number, userId: number | null): Promise<{ dryRun: boolean; text: string }> {
   const c = await getComment(id);
+  assertNotRemoved(c);
   if (c.platform === "youtube") throw new HttpError(400, "YouTube has no private messages. Answer in public instead.");
   if (c.private_reply_at) throw new HttpError(409, "A private reply was already sent for this comment. Meta allows only one.");
   if (Date.now() - new Date(c.commented_at).getTime() > PRIVATE_REPLY_DAYS * 86_400_000)
@@ -329,6 +338,7 @@ export async function publicReply(id: number, text: string, userId: number | nul
 }
 async function publicReplyNow(id: number, text: string, userId: number | null): Promise<{ dryRun: boolean }> {
   const c = await getComment(id);
+  assertNotRemoved(c);
   const body = text.trim();
   if (!body) throw new HttpError(400, "Write a reply first.");
   // Answered seconds ago (the other click of a double click, or a colleague): not posted twice.
@@ -359,6 +369,7 @@ async function publicReplyNow(id: number, text: string, userId: number | null): 
 /** Hides the comment from everyone except the person who wrote it (and their friends, on Facebook). */
 export async function hideComment(id: number, userId: number): Promise<{ dryRun: boolean }> {
   const c = await getComment(id);
+  assertNotRemoved(c);
   if (!env.MESSENGER_DRY_RUN && c.platform === "youtube") {
     try {
       await youtubeHide(ctxFor("youtube", await getCreds("youtube")), c.external_id);
@@ -384,6 +395,10 @@ export async function hideComment(id: number, userId: number): Promise<{ dryRun:
  * someone's health), and it leaves the open inbox. Returns true when a stored comment was changed.
  */
 export async function markCommentRemoved(platform: CommentPlatform, externalId: string): Promise<boolean> {
+  // Remembered even if the comment isn't stored yet (a retried "add" can arrive after the "remove"). Kept 30 days,
+  // well past Meta's retry window.
+  await q("INSERT INTO social_comment_removals (platform, external_id) VALUES ($1,$2) ON CONFLICT DO NOTHING", [platform, externalId]);
+  await q("DELETE FROM social_comment_removals WHERE removed_at < now() - interval '30 days'").catch(() => undefined);
   const r = await q(
     `UPDATE social_comments SET body_enc=NULL, author_name_enc=NULL, author_id=NULL, removed_at=now(),
        status=CASE WHEN status='open' THEN 'dismissed' ELSE status END, auto_note='Deleted on ' || $3 || '; its text was removed from here too.'
@@ -398,8 +413,17 @@ export async function markCommentHidden(platform: CommentPlatform, externalId: s
   await q("UPDATE social_comments SET status='hidden', handled_at=COALESCE(handled_at, now()) WHERE platform=$1 AND external_id=$2 AND status='open'", [platform, externalId]);
 }
 
+/** Unhidden on Facebook itself: back in the open inbox (unless it was answered or deleted meanwhile). */
+export async function markCommentUnhidden(platform: CommentPlatform, externalId: string): Promise<void> {
+  await q(
+    "UPDATE social_comments SET status='open', handled_by=NULL, handled_at=NULL WHERE platform=$1 AND external_id=$2 AND status='hidden' AND removed_at IS NULL",
+    [platform, externalId],
+  );
+}
+
 export async function setCommentStatus(id: number, status: "open" | "dismissed", userId: number) {
-  await getComment(id);
+  const c = await getComment(id);
+  if (status === "open") assertNotRemoved(c);
   await q(
     "UPDATE social_comments SET status=$2, handled_by=CASE WHEN $2='open' THEN NULL ELSE $3 END, handled_at=CASE WHEN $2='open' THEN NULL ELSE now() END WHERE id=$1",
     [id, status, userId],

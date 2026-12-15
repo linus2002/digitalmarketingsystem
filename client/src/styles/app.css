@@ -132,6 +132,9 @@ h2.section { font-size: 19px; font-weight: 600; margin: 0; }
 .spin { width: 16px; height: 16px; border: 2px solid rgba(255,255,255,.35); border-top-color: #fff; border-radius: 50%; animation: spin .8s linear infinite; }
 .btn-secondary .spin, .btn-soft .spin, .btn-quiet .spin { border-color: rgba(20,20,20,.2); border-top-color: var(--ink); }
 @keyframes spin { to { transform: rotate(360deg); } }
+/* "Signing out…" in the main area while the session ends (instead of a blank page). */
+.signing-out { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 40vh; color: var(--ink-2); }
+.signing-out .spin { border-color: rgba(127,127,127,.3); border-top-color: var(--ink); }
 
 /* ---- Fields ---- */
 .field { display: block; }

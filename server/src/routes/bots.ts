@@ -6,9 +6,9 @@ import { badRequest, conflict, forbidden, HttpError, intParam, notFound, parse, 
 import { audit } from "../lib/audit.js";
 import { setSetting } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
-import { aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
+import { abortOnDisconnect, aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { mayDecide } from "../services/fourEyes.js";
-import { aiStatus } from "../services/ai.js";
+import { aiStatus, cancelledError } from "../services/ai.js";
 import {
   activity,
   aiRunOf,
@@ -315,9 +315,17 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
       hashtags: z.array(z.string().max(60)).max(30).optional(),
       scheduled_at: z.string().datetime({ offset: true }).nullable().optional(),
       time_locked: z.boolean().optional(),
+      // Undo and similar: only change the post if its caption is still this one (else someone changed it meanwhile).
+      expect_caption: z.string().max(5000).nullable().optional(),
+      // Undo of a Rewrite: the caption goes back to whoever wrote it before (a person, or the Caption Bot).
+      by_person: z.boolean().optional(),
     }),
     req.body,
   );
+  const { expect_caption: expect, by_person: byPerson, ...rest } = b;
+  const norm = (t: unknown) => String(t ?? "").trim();
+  const changedMsg = "Someone changed this caption since, so nothing was changed. Check the post and edit it by hand if you still need to.";
+  if (expect !== undefined && norm(expect) !== norm(item.caption)) throw conflict(changedMsg);
   // An uploaded file replaces any link, and sets the media type from the file itself.
   if (b.media_id) {
     b.media_type = await uploadedKind(b.media_id);
@@ -325,7 +333,7 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   }
   const set: string[] = [];
   const params: unknown[] = [id];
-  for (const [k, v] of Object.entries(b)) {
+  for (const [k, v] of Object.entries(rest)) {
     if (v === undefined) continue;
     params.push(k === "media_url" ? v || null : v);
     set.push(`${k}=$${params.length}`);
@@ -342,16 +350,25 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   // A new caption: an old "couldn't write it" message no longer applies, and Editor Bot suggestions made from the old
   // caption are closed (below), so the Editor step checks this one afresh.
   const captionChanged = b.caption !== undefined && (b.caption ?? "").trim() !== String(item.caption ?? "").trim();
-  if (captionChanged && b.caption?.trim()) set.push("caption_error=NULL");
+  // A caption a person typed: the batch check warns about its links instead of blocking them (they're on purpose).
+  if (captionChanged && b.caption?.trim()) set.push("caption_error=NULL", `caption_by_person=${byPerson === false ? "false" : "true"}`);
   if (set.length) {
     await tx(async (c) => {
+      let guard = "";
+      if (expect !== undefined) {
+        params.push(expect ?? "");
+        guard = ` AND btrim(COALESCE(caption, ''), E' \\t\\r\\n') = btrim($${params.length}, E' \\t\\r\\n')`;
+      }
       // The last check no longer applies to the edited post: clear its findings and the batch's "checked" mark.
       const row = await one(
-        `UPDATE bot_items SET ${set.join(", ")}, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
+        `UPDATE bot_items SET ${set.join(", ")}, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL${guard} RETURNING id`,
         params,
         c,
       );
-      if (!row) throw conflict(handedOffMsg);
+      if (!row) {
+        const now = await one("SELECT post_id, handed_off_at FROM bot_items WHERE id=$1", [id], c);
+        throw conflict(!now || now.post_id || now.handed_off_at ? handedOffMsg : changedMsg);
+      }
       if (captionChanged) await closePendingRevisions([id], c);
       await q("UPDATE bot_batches SET checked_at=NULL, updated_at=now() WHERE id=$1", [item.batch_id], c);
     });
@@ -384,13 +401,16 @@ botsRouter.post("/items/:id/caption", edit, aiRateLimit(20, 15), oneAtATime("bot
   await assertNotRunning(item.batch_id);
   if (item.post_id || item.handed_off_at) throw conflict("This post was already handed off.");
   await assertAiReady(req.user!.role);
-  const c = await writeCaption(item);
+  // Closing the window stops the AI too, so the one-at-a-time slot isn't freed while it keeps writing.
+  const signal = abortOnDisconnect(res);
+  const c = await writeCaption(item, { signal });
+  if (signal.aborted) throw cancelledError();
   // Writing takes a while: only replace the caption if it's still the one the Caption Bot started from, the post
   // hasn't been handed off and no run has started meanwhile.
   await assertNotRunning(item.batch_id);
   const saved = await tx(async (db) => {
     const row = await one(
-      `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, issues='[]'::jsonb,
+      `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, caption_by_person=false, issues='[]'::jsonb,
               last_edited_by=$6, updated_at=now()
        WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL AND caption IS NOT DISTINCT FROM $7 RETURNING id`,
       [id, c.caption, c.keywords, c.hashtags, c.title, req.user!.id, item.caption ?? null],

@@ -17,8 +17,11 @@ const formLimiter = rateLimit({ windowMs: 60 * 60_000, limit: 10, standardHeader
 
 /** A person needs a few seconds to fill in the form; a script doesn't. */
 const MIN_FILL_MS = 3_000;
-/** The same person sending the same question again within this time gets the first reference, not a new inquiry. */
-const DUPLICATE_HOURS = 24;
+/**
+ * The same form sent again within this time (a double click, a reload, a bot) gets the first reference, not a new
+ * inquiry. Short on purpose: anything later is treated as a new inquiry.
+ */
+const DUPLICATE_MINUTES = 10;
 /** Above this many website inquiries an hour, new ones skip the AI and the per-inquiry notifications (a flood). */
 const HOURLY_CAP = 30;
 let lastFloodAlert = 0;
@@ -77,12 +80,18 @@ publicRouter.post("/inquiries", formLimiter, async (req, res) => {
   const phone = b.contact_preference === "email" ? undefined : b.phone;
   const thanks = "Thank you. Our team will contact you using the method you chose.";
 
-  // The same question from the same person again (a double send, a reload): the first inquiry's reference, nothing new.
+  // Exactly the same form again (a double send, a reload): the first inquiry's reference, nothing new. Every field
+  // counts, so a corrected country, another family member on the same email or a different contact method is a new
+  // inquiry; and so is anything sent after the first was closed, opted out or erased.
   const contactKey = email ?? (phone ?? "").replace(/\D/g, "");
-  const submitHash = hmac(`website|${contactKey}|${b.medicine_name.toLowerCase()}|${(b.message ?? "").toLowerCase().replace(/\s+/g, " ")}`);
+  const norm = (v: string | undefined) => (v ?? "").toLowerCase().replace(/\s+/g, " ").trim();
+  const submitHash = hmac(
+    ["website", contactKey, norm(b.name), norm(b.medicine_name), norm(b.destination_country), b.contact_preference, norm(b.message)].join("|"),
+  );
   const dup = await one<{ id: number }>(
-    `SELECT id FROM leads WHERE submit_hash=$1 AND source='website' AND created_at > now() - make_interval(hours => $2) AND anonymized_at IS NULL ORDER BY id DESC LIMIT 1`,
-    [submitHash, DUPLICATE_HOURS],
+    `SELECT id FROM leads WHERE submit_hash=$1 AND source='website' AND created_at > now() - make_interval(mins => $2)
+       AND status IN ('new','in_progress','waiting_customer') AND opted_out_at IS NULL AND anonymized_at IS NULL ORDER BY id DESC LIMIT 1`,
+    [submitHash, DUPLICATE_MINUTES],
   );
   if (dup) return void res.status(201).json({ ref: leadRef(dup.id), message: thanks });
 
@@ -125,9 +134,10 @@ publicRouter.post("/inquiries", formLimiter, async (req, res) => {
     log.error("Website inquiry keyword classification failed", { leadId: id, error: errMsg(err) });
     return undefined;
   });
-  // Assigned (and the owner told) straight away; the catch-up job retries any that still have nobody.
+  // Assigned (and the owner told) straight away; the catch-up job retries any that still have nobody. During a flood
+  // nobody is told per inquiry, including the "nobody can take it" alert (one summary an hour instead).
   await assignNewInquiry(id, !!cls?.needsReview, { quiet: flood }).catch((err) => log.error("Website inquiry auto-assign failed", { leadId: id, error: errMsg(err) }));
   res.status(201).json({ ref: leadRef(id), message: thanks });
   // The AI may refine the category afterwards (it can be slow); a newly flagged one moves to the pharmaceutical team.
-  if (!flood) classifyInBackground(id, { moveIfFlagged: true });
+  if (!flood) classifyInBackground(id);
 });

@@ -379,6 +379,20 @@ export async function withDbLock<T>(key: number, sub: number, busyMessage: strin
 /** Any fixed number: the lock for writing a week's digest (the week's Monday as 20261214 is the second key). */
 const DIGEST_LOCK_KEY = 727_405;
 export const dayNumber = (day: string) => Number(day.replaceAll("-", ""));
+/**
+ * Weeks whose digest is being written by any server copy: this copy's, plus weeks whose database lock another copy
+ * holds (so the page sees it being written, and waits for it, whichever copy took the request).
+ */
+export async function writingWeeksAll(): Promise<string[]> {
+  const held = await q<{ sub: string }>(
+    `SELECT objid::bigint::text AS sub FROM pg_locks
+     WHERE locktype = 'advisory' AND granted AND objsubid = 2 AND classid::bigint = $1
+       AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+    [DIGEST_LOCK_KEY],
+  ).catch(() => []);
+  const weeks = held.map((h) => h.sub).filter((n) => /^\d{8}$/.test(n)).map((n) => `${n.slice(0, 4)}-${n.slice(4, 6)}-${n.slice(6, 8)}`);
+  return [...new Set([...running, ...weeks])];
+}
 /** A 409 from withDbLock or a write already running: another run has it in hand. */
 export const isBusy = (err: unknown) => err instanceof HttpError && err.status === 409;
 

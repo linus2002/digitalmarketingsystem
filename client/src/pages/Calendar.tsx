@@ -213,7 +213,14 @@ export function CalendarPage() {
     if (only) n.set("pf", only);
     else n.delete("pf");
     if (n.toString() === cur.toString()) return;
-    const moved = cur.has("v") && !cur.has("date") && ["v", "m", "w", "y"].some((k) => cur.get(k) !== n.get(k));
+    // Correcting an address that wasn't a real view and period (?m=2026-13, a week not starting on Monday) replaces it,
+    // so Back doesn't return to the broken one.
+    const cv = cur.get("v");
+    const curValid =
+      (cv === "month" && /^\d{4}-(0[1-9]|1[0-2])$/.test(cur.get("m") ?? "")) ||
+      (cv === "week" && realDay(cur.get("w")) && mondayOf(cur.get("w")!) === cur.get("w")) ||
+      (cv === "year" && /^\d{4}$/.test(cur.get("y") ?? ""));
+    const moved = curValid && !cur.has("date") && ["v", "m", "w", "y"].some((k) => cur.get(k) !== n.get(k));
     setParams(n, { replace: !moved });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, month, weekStart, year, only, params.has("v")]);
@@ -223,16 +230,28 @@ export function CalendarPage() {
   useEffect(() => {
     const v = params.get("v") as View | null;
     if (!v || !["month", "week", "year"].includes(v)) return;
+    // Any change of view or period from the address (Back, Forward) closes an open day: it may no longer be shown.
+    let changed = false;
     if (v !== view) {
       setView(v);
-      setOpenDay(null);
+      changed = true;
     }
     const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(params.get("m") ?? "");
-    if (v === "month" && m && (Number(m[1]) !== month.y || Number(m[2]) - 1 !== month.m)) setMonth({ y: Number(m[1]), m: Number(m[2]) - 1 });
+    if (v === "month" && m && (Number(m[1]) !== month.y || Number(m[2]) - 1 !== month.m)) {
+      setMonth({ y: Number(m[1]), m: Number(m[2]) - 1 });
+      changed = true;
+    }
     const w = params.get("w");
-    if (v === "week" && realDay(w) && mondayOf(w) !== weekStart) setWeekStart(mondayOf(w));
+    if (v === "week" && realDay(w) && mondayOf(w) !== weekStart) {
+      setWeekStart(mondayOf(w));
+      changed = true;
+    }
     const y = params.get("y");
-    if (v === "year" && /^\d{4}$/.test(y ?? "") && Number(y) !== year) setYear(Number(y));
+    if (v === "year" && /^\d{4}$/.test(y ?? "") && Number(y) !== year) {
+      setYear(Number(y));
+      changed = true;
+    }
+    if (changed) setOpenDay(null);
     const pf = PLATFORM_KEYS.includes(params.get("pf") as PlatformKey) ? (params.get("pf") as PlatformKey) : null;
     if (pf !== only) setOnly(pf);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -244,6 +263,8 @@ export function CalendarPage() {
   const [dragging, setDragging] = useState(false);
   const [dropDay, setDropDay] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
+  // The same, read when it's called: an Undo runs a movePost from an earlier render, where `moving` is stale.
+  const movingRef = useRef(false);
   /** Bumped after anything changes, so "Coming up" counts again. */
   const [version, setVersion] = useState(0);
 
@@ -443,10 +464,11 @@ export function CalendarPage() {
     else if (!notes.length) toast.ok(`Moved "${title}"`);
   };
   async function movePost(id: number, day: string, override = false, isUndo = false, time?: string) {
-    if (moving) return void toast.info("One move at a time", "Wait for the last move to finish, then try again.");
+    if (movingRef.current) return void toast.info("One move at a time", "Wait for the last move to finish, then try again.");
     const p = data?.posts.find((x) => x.id === id);
     const was = p?.scheduled_at ?? null;
     const title = p?.title ?? blocked?.title ?? "the post";
+    movingRef.current = true;
     setMoving(true);
     try {
       const r = await api<{ check?: ScheduleCheck }>(`/posts/${id}/move`, { body: { day, override, ...(time ? { time } : {}) } });
@@ -462,6 +484,7 @@ export function CalendarPage() {
       if (ev) setBlocked({ id, day, title, event: ev, time, isUndo });
       else toast.err(isUndo ? "Couldn't move it back" : "Couldn't move it", (e as Error).message);
     } finally {
+      movingRef.current = false;
       setMoving(false);
     }
   }

@@ -8,7 +8,7 @@ import { encrypt, safeDecrypt } from "../lib/crypto.js";
 import { getMetaPage } from "../lib/settings.js";
 import { verifyWebhookSignature } from "../services/meta.js";
 import { handleInbound, type ChatChannel, type InboundEvent } from "../services/bot.js";
-import { ingestComment, instagramPermalink, markCommentHidden, markCommentRemoved } from "../services/comments.js";
+import { ingestComment, instagramPermalink, markCommentHidden, markCommentRemoved, markCommentUnhidden } from "../services/comments.js";
 import { getCreds } from "../services/platforms/core.js";
 
 // Meta webhook: Messenger and Instagram direct messages, and comments on the Page's and Instagram account's posts.
@@ -209,6 +209,9 @@ interface Change {
     post_id?: string;
     parent_id?: string;
     message?: string;
+    /** Sent with some hide/unhide changes instead of (or as well as) the verb. */
+    is_hidden?: boolean;
+    hidden?: boolean;
     created_time?: number | string;
     from?: { id?: string; name?: string; username?: string };
     // Instagram "comments"
@@ -227,8 +230,11 @@ async function handleCommentChange(channel: ChatChannel, ch: Change) {
   if (!v) return;
   if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "remove" || v.verb === "delete")) {
     await markCommentRemoved("facebook", v.comment_id);
-  } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && v.verb === "hide") {
+  } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "hide" || (!v.verb && (v.is_hidden === true || v.hidden === true)))) {
     await markCommentHidden("facebook", v.comment_id);
+  } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "unhide" || (!v.verb && (v.is_hidden === false || v.hidden === false)))) {
+    // Unhidden in Meta Business Suite: back in the open inbox.
+    await markCommentUnhidden("facebook", v.comment_id);
   } else if (channel === "instagram" && ch.field === "comments" && v.id && (v.verb === "remove" || v.verb === "delete")) {
     // Instagram doesn't usually send deletions, but if it does they're handled the same way.
     await markCommentRemoved("instagram", v.id);

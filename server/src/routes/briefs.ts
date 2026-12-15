@@ -37,10 +37,13 @@ briefsRouter.get("/:id", view, async (req, res) => {
 /** Writes (or rewrites) today's brief now, in the background. */
 briefsRouter.post("/", requirePerm("analytics.sync"), aiRateLimit(6, 60), async (req, res) => {
   const day = phToday();
-  if (writingDays().includes(day)) return void res.status(202).json({ day, started: false });
+  // since: this server's clock when the request came in, so the page compares a failure's time with the server's own
+  // (a computer clock that's off would otherwise hide a failure, or show an older one).
+  const since = new Date().toISOString();
+  if (writingDays().includes(day)) return void res.status(202).json({ day, started: false, since });
   void createBrief(day, req.user!.id, { notifyTeam: false }).catch((err) => log.error("Morning brief failed", { day, error: errMsg(err) }));
   await audit(req, "report.brief_written", "brief", day);
-  res.status(202).json({ day, started: true });
+  res.status(202).json({ day, started: true, since });
 });
 
 /** Approves post ideas: they go to the AI bots, which write, check and schedule them. */

@@ -277,19 +277,52 @@ interface InsightRow {
 }
 
 /** Requests each metric separately so one renamed/deprecated metric doesn't fail the rest. */
+/**
+ * Metrics Facebook said don't exist (any more) for this kind of object: skipped for the rest of the process, so a
+ * deprecated metric isn't asked for, and refused, on every post of every sync. Keyed by metric and request kind.
+ */
+const deadMetrics = new Map<string, string>();
+const isDeadMetricError = (err: unknown) => /valid insights metric|deprecat|invalid metric|no longer (available|supported)/i.test(String((err as Error)?.message ?? err));
+
+/**
+ * Insights for one object, all metrics in a single request (metric=a,b,c). If Facebook refuses the batch, each
+ * metric is asked for on its own to find the one at fault, and a metric it says doesn't exist is remembered and
+ * skipped from then on.
+ */
 export async function objectInsights(
   objectId: string,
   metrics: string[],
   params: Record<string, string | number | undefined> = {},
 ): Promise<{ rows: InsightRow[]; errors: { metric: string; error: string }[] }> {
   const page = await requirePage();
+  const kind = String(params.period ?? "");
   const rows: InsightRow[] = [];
   const errors: { metric: string; error: string }[] = [];
+  const wanted: string[] = [];
   for (const metric of metrics) {
+    const dead = deadMetrics.get(`${kind}:${metric}`);
+    if (dead) errors.push({ metric, error: dead });
+    else wanted.push(metric);
+  }
+  if (!wanted.length) return { rows, errors };
+  try {
+    const r = await graph<{ data: InsightRow[] }>(`${objectId}/insights`, { token: page.token, params: { metric: wanted.join(","), ...params } });
+    rows.push(...(r.data ?? []));
+    return { rows, errors };
+  } catch (err) {
+    if (wanted.length === 1) {
+      if (isDeadMetricError(err)) deadMetrics.set(`${kind}:${wanted[0]}`, (err as Error).message);
+      errors.push({ metric: wanted[0], error: (err as Error).message });
+      return { rows, errors };
+    }
+  }
+  // The batch was refused: one at a time, to keep the metrics that work.
+  for (const metric of wanted) {
     try {
       const r = await graph<{ data: InsightRow[] }>(`${objectId}/insights`, { token: page.token, params: { metric, ...params } });
       rows.push(...(r.data ?? []));
     } catch (err) {
+      if (isDeadMetricError(err)) deadMetrics.set(`${kind}:${metric}`, (err as Error).message);
       errors.push({ metric, error: (err as Error).message });
     }
   }

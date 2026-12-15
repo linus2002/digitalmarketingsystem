@@ -35,7 +35,7 @@ const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time like 09:3
 
 scheduleRouter.get("/events", requirePerm("posts.view"), async (req, res) => {
   const f = parse(z.object({ from: day, to: day }), req.query);
-  if (f.to < f.from) throw badRequest("to: must be on or after from");
+  if (f.to < f.from) throw badRequest("The end of the range can't be before its start.");
   if (Date.parse(f.to) - Date.parse(f.from) > 400 * 86_400_000) throw badRequest("Ask for 400 days at most.");
   res.json({ events: await eventsBetween(f.from, f.to) });
 });
@@ -81,7 +81,7 @@ async function postsOnNoPostDate(eventId: number) {
 
 scheduleRouter.post("/events", requirePerm("campaigns.manage"), async (req, res) => {
   const b = parse(eventBody, req.body);
-  if (b.end_day < b.start_day) throw badRequest("end_day: The end can't be before the start.");
+  if (b.end_day < b.start_day) throw badRequest("The end can't be before the start.");
   if (tooLongForYearly(b)) throw badRequest(YEARLY_MAX);
   requireEventRights(req, b.kind);
   const row = await one(
@@ -98,7 +98,7 @@ scheduleRouter.patch("/events/:id", requirePerm("campaigns.manage"), async (req,
   if (!cur) throw notFound("That date");
   const b = parse(patchOf(eventBody), req.body);
   const next = { ...cur, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined)) };
-  if (next.end_day < next.start_day) throw badRequest("end_day: The end can't be before the start.");
+  if (next.end_day < next.start_day) throw badRequest("The end can't be before the start.");
   if (tooLongForYearly(next as { yearly: boolean; start_day: string; end_day: string })) throw badRequest(YEARLY_MAX);
   requireEventRights(req, cur.kind);
   requireEventRights(req, next.kind);
@@ -220,8 +220,11 @@ scheduleRouter.patch("/slots/:id", requirePerm("posts.edit"), async (req, res) =
   const b = parse(patchOf(slotBody), req.body);
   if (b.at && new Date(b.at).getTime() < Date.now() - 60_000) throw badRequest("Pick a time in the future.");
   const row = await one(
-    // A series slot moved by hand remembers the time the series made it for, so the series doesn't put it back.
-    `UPDATE plan_slots SET series_at=CASE WHEN series_id IS NOT NULL AND $2::timestamptz IS NOT NULL AND $2::timestamptz <> at THEN COALESCE(series_at, at) ELSE series_at END,
+    // A series slot moved by hand remembers the time the series made it for, so the series doesn't put it back; moved
+    // back to that time, it's the series' own slot again.
+    `UPDATE plan_slots SET series_at=CASE WHEN series_id IS NULL OR $2::timestamptz IS NULL THEN series_at
+         WHEN $2::timestamptz = COALESCE(series_at, at) THEN NULL
+         WHEN $2::timestamptz <> at THEN COALESCE(series_at, at) ELSE series_at END,
        at=COALESCE($2, at), topic=COALESCE($3, topic), note=CASE WHEN $4 THEN $5 ELSE note END,
        platforms=COALESCE($6, platforms), campaign_id=CASE WHEN $7 THEN $8::int ELSE campaign_id END WHERE id=$1 RETURNING *`,
     [id, b.at ?? null, b.topic ?? null, "note" in b, b.note ?? null, b.platforms ?? null, "campaign_id" in b, b.campaign_id ?? null],
@@ -272,7 +275,7 @@ scheduleRouter.get("/series", requirePerm("posts.view"), async (_req, res) => {
 
 scheduleRouter.post("/series", requirePerm("campaigns.manage"), async (req, res) => {
   const b = parse(seriesBody, req.body);
-  if (b.end_day && b.end_day < b.start_day) throw badRequest("end_day: The end can't be before the start.");
+  if (b.end_day && b.end_day < b.start_day) throw badRequest("The end can't be before the start.");
   const row = await one(
     `INSERT INTO post_series (name, topic, message, hashtags, platforms, weekdays, time_of_day, every_weeks, start_day, end_day, campaign_id, active, created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *`,
@@ -296,7 +299,7 @@ scheduleRouter.patch("/series/:id", requirePerm("campaigns.manage"), async (req,
     const cur = await one("SELECT * FROM post_series WHERE id=$1 FOR UPDATE", [id], c);
     if (!cur) throw notFound("That series");
     const n = { ...cur, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined)) };
-    if (n.end_day && n.end_day < n.start_day) throw badRequest("end_day: The end can't be before the start.");
+    if (n.end_day && n.end_day < n.start_day) throw badRequest("The end can't be before the start.");
     const weekdays = [...new Set(n.weekdays as number[])].sort();
     const timing =
       JSON.stringify(weekdays) !== JSON.stringify([...(cur.weekdays as number[])].sort()) ||
@@ -313,7 +316,21 @@ scheduleRouter.patch("/series/:id", requirePerm("campaigns.manage"), async (req,
       c,
     );
     if (stopped) await q("DELETE FROM plan_slots WHERE series_id=$1 AND post_id IS NULL AND at > now()", [id], c);
-    else if (timing) await q("DELETE FROM plan_slots WHERE series_id=$1 AND post_id IS NULL AND at > now() AND series_at IS NULL", [id], c);
+    else if (timing) {
+      await q("DELETE FROM plan_slots WHERE series_id=$1 AND post_id IS NULL AND at > now() AND series_at IS NULL", [id], c);
+      // A moved slot stays only while the time the series made it for still fits the new timing (its weekday, the
+      // start and end, and the every-N-weeks rhythm counted from the Monday of the start day, as the generator does).
+      await q(
+        `DELETE FROM plan_slots s WHERE s.series_id=$1 AND s.post_id IS NULL AND s.at > now() AND s.series_at IS NOT NULL AND NOT (
+           extract(dow FROM s.series_at AT TIME ZONE 'Asia/Manila')::int = ANY($2::int[])
+           AND to_char(s.series_at AT TIME ZONE 'Asia/Manila', 'HH24:MI') = $3
+           AND (s.series_at AT TIME ZONE 'Asia/Manila')::date >= $4::date
+           AND ($5::date IS NULL OR (s.series_at AT TIME ZONE 'Asia/Manila')::date <= $5::date)
+           AND (((s.series_at AT TIME ZONE 'Asia/Manila')::date - ($4::date - ((extract(isodow FROM $4::date)::int - 1)))) / 7) % $6 = 0)`,
+        [id, weekdays, String(n.time_of_day).slice(0, 5), n.start_day, n.end_day ?? null, n.every_weeks],
+        c,
+      );
+    }
     // What the slots show, where it's still the series' own (a slot someone renamed keeps its name).
     if (!stopped)
       await q(

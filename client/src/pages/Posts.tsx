@@ -198,11 +198,18 @@ export function PostsPage() {
       type Err = { id: number; title: string; error: string; blackout?: boolean };
       const r =
         kind === "shift"
-          ? await api<{ moved: number[]; errors: Err[] }>("/posts/bulk/shift", { body: { ids, days: Number(shiftDays), ...(override ? { override: true } : {}) } })
+          ? await api<{ moved: number[]; errors: Err[]; warnings?: { id: number; title: string; warning: string }[] }>("/posts/bulk/shift", { body: { ids, days: Number(shiftDays), ...(override ? { override: true } : {}) } })
           : await api<{ queued: { id: number }[]; errors: Err[] }>("/posts/bulk/queue", { body: { ids: pickedRows.filter((p) => p.status === "approved").map((p) => p.id) } });
       const done = "moved" in r ? r.moved.length : r.queued.length;
       const verb = kind === "shift" ? "moved" : "queued";
       if (done) toast.ok(`${done} post${done === 1 ? "" : "s"} ${verb}`);
+      // Planned posts moved onto a no-post date: moved, but said so (they're held on that date when scheduled).
+      const onNoPost = "warnings" in r ? (r.warnings ?? []) : [];
+      if (onNoPost.length)
+        toast.warn(
+          `${onNoPost.length} moved onto a no-post date`,
+          onNoPost.slice(0, 4).map((w) => `"${w.title}": ${w.warning}`).join(" "),
+        );
       // Landing on a no-post date: listed in the dialog to decide on (not just an error).
       const hits = kind === "shift" ? r.errors.filter((e) => e.blackout) : [];
       const rest = r.errors.filter((e) => !hits.includes(e));
@@ -258,7 +265,7 @@ export function PostsPage() {
       )}
       {shiftOpen && (
         <Modal
-          title={blackoutHits ? "Some posts would land on a no-post date" : `Move ${picked.size} post${picked.size === 1 ? "" : "s"}`}
+          title={blackoutHits ? "Some scheduled posts would land on a no-post date" : `Move ${picked.size} post${picked.size === 1 ? "" : "s"}`}
           onClose={() => setShiftOpen(false)}
           actions={
             blackoutHits ? (
@@ -287,8 +294,8 @@ export function PostsPage() {
           {blackoutHits ? (
             <div className="stackv">
               <p className="muted mt0">
-                {blackoutHits.length === 1 ? "This post wasn't" : `These ${blackoutHits.length} posts weren't`} moved: {blackoutHits.length === 1 ? "it" : "they"} would land on a
-                no-post date.
+                {blackoutHits.length === 1 ? "This scheduled post wasn't" : `These ${blackoutHits.length} scheduled posts weren't`} moved:{" "}
+                {blackoutHits.length === 1 ? "it" : "they"} would go out on a no-post date.
               </p>
               <ul className="mt0">
                 {blackoutHits.map((h) => (
@@ -300,7 +307,7 @@ export function PostsPage() {
               <p className="note mt0">
                 {can("posts.approve")
                   ? "Move them anyway if they really must go out then, or leave them and pick other days one by one."
-                  : "Only someone who can approve posts can move a post onto a no-post date. Leave them, or pick other days one by one."}
+                  : "Only someone who can approve posts can move a scheduled post onto a no-post date. Leave them, or pick other days one by one."}
               </p>
             </div>
           ) : (
@@ -314,8 +321,9 @@ export function PostsPage() {
               autoFocus
             />
             <p className="note mt0">
-              Planned posts just move. Scheduled ones are rescheduled{can("posts.schedule") ? "" : " (only people who can schedule can move those)"}. Ones that would land in
-              the past aren't moved. Ones that would land on a no-post date are listed after, so you can decide. Published posts don't move.
+              Planned posts just move (if one lands on a no-post date, you'll be told, and it won't go out that day unless someone allows it when scheduling). Scheduled ones
+              are rescheduled{can("posts.schedule") ? "" : " (only people who can schedule can move those)"}; a scheduled one that would land on a no-post date is listed
+              after, so you can decide. Ones that would land in the past aren't moved. Published posts don't move.
             </p>
           </div>
           )}

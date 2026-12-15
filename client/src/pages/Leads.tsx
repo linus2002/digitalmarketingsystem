@@ -40,6 +40,8 @@ interface Stats {
 type View = "all" | "review" | "mine" | "waiting" | "unassigned" | "followups" | "closed";
 /** Rows per page of the list. */
 const PAGE = 300;
+/** The most the server lists at once (its limit); past this, a search or category narrows the list. */
+const MAX_ROWS = 3000;
 const VIEWS: View[] = ["all", "review", "mine", "waiting", "unassigned", "followups", "closed"];
 
 /** Maps zod issues from the server ({ path, message }[]) to field errors. */
@@ -99,7 +101,11 @@ export function LeadsPage() {
 
   // Counted again whenever the list changes, so the tab counts don't go stale after handling inquiries.
   // The cards count everything; the tab counts and category chips follow the search and category being used.
-  const stats = useLoad(() => api<Stats>("/leads/stats", { query: { view, q: q || undefined, category: category || undefined } }), [view, q, category]);
+  // With ?owner, the counts are that person's too, so they match the list.
+  const stats = useLoad(
+    () => api<Stats>("/leads/stats", { query: { view, q: q || undefined, category: category || undefined, owner: owner || undefined } }),
+    [view, q, category, owner],
+  );
   const { data, error, loading, reload } = useLoad(
     () => api<{ leads: LeadRow[]; total?: number; more?: boolean }>("/leads", { query: { view, q, category, owner: owner || undefined, limit: limit === PAGE ? undefined : limit } }),
     [view, q, category, owner, limit],
@@ -306,9 +312,13 @@ export function LeadsPage() {
                 <span className="muted small">
                   Showing {data.leads.length} of {data.total}.
                 </span>
-                <Button size="sm" loading={loading} onClick={() => setLimit((n) => n + PAGE)}>
-                  Show more
-                </Button>
+                {limit < MAX_ROWS ? (
+                  <Button size="sm" loading={loading} onClick={() => setLimit((n) => Math.min(n + PAGE, MAX_ROWS))}>
+                    Show more
+                  </Button>
+                ) : (
+                  <span className="muted small">That's as many as can be shown at once. Narrow the list with a search or a category.</span>
+                )}
               </div>
             )}
           </div>

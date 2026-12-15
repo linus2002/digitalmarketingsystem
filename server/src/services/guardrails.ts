@@ -135,12 +135,18 @@ export function plainText(text: string): string {
     .replace(/\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*/g, "$1");
 }
 
+/**
+ * A word or phrase from the brand rules, folded the same way as the text it's looked for in ("½ price", "Brand™", "…",
+ * "℞" would otherwise never match the folded text). "" when nothing is left.
+ */
+const brandTerm = (s: string) => plainText(s).trim();
+
 /** The topic disclaimers this text needs (its topic is mentioned), whether or not the text already carries them. */
 export function topicDisclaimersFor(text: string, brand: ComplianceBrand): { topic: string; text: string }[] {
   text = plainText(text);
   const out: { topic: string; text: string }[] = [];
   for (const d of brand.topicDisclaimers ?? []) {
-    const topic = d.when.map((w) => found(text, w)).find(Boolean);
+    const topic = d.when.map((w) => (brandTerm(w) ? found(text, brandTerm(w)) : null)).find(Boolean);
     if (topic && d.text.trim()) out.push({ topic, text: d.text.trim() });
   }
   return out;
@@ -163,14 +169,14 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
   const hit = (re: RegExp) => text.match(re)?.[0] ?? null;
 
   for (const phrase of brand.bannedPhrases) {
-    if (!phrase.trim()) continue;
-    const m = found(text, phrase);
+    if (!brandTerm(phrase)) continue;
+    const m = found(text, brandTerm(phrase));
     if (m) push({ rule: "banned", level: "block", match: m, text: `Uses "${m}", which the brand guidelines don't allow.`, fix: "Remove it or say it another way." });
   }
   const restricted = new Set<string>();
   for (const name of brand.restrictedMedicines ?? []) {
-    if (!name.trim()) continue;
-    const m = found(text, name);
+    if (!brandTerm(name)) continue;
+    const m = found(text, brandTerm(name));
     if (!m) continue;
     restricted.add(m.toLowerCase());
     push({
@@ -218,7 +224,7 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
 
   const t = norm(text);
   for (const d of brand.topicDisclaimers ?? []) {
-    const topic = d.when.map((w) => found(text, w)).find(Boolean);
+    const topic = d.when.map((w) => (brandTerm(w) ? found(text, brandTerm(w)) : null)).find(Boolean);
     if (topic && d.text.trim() && !t.includes(norm(plainText(d.text))))
       push({ rule: "topic_disclaimer", level: "block", match: topic, text: `Mentions "${topic}", so it must carry: "${d.text.trim()}"`, add: d.text.trim() });
   }
@@ -250,21 +256,48 @@ export const YES = /^\s*(yes|y|yeah|yep|ok|okay|i agree|agree|sure|oo|opo)\b/i;
 export const NO = /^\s*(no|n|nope|no thanks|don'?t|hindi)\b/i;
 
 const EMAIL_IN_TEXT = /[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/gi;
-// 7+ digits, optionally with a leading + and separators: phone numbers, not doses ("100 mg") or years.
-const PHONE_IN_TEXT = /\+?\d[\d\s().-]{5,}\d/g;
+/*
+ * Phone numbers by their shape, not just "a run of digits", so promos, opening hours, codes and dates aren't read as
+ * phones (and masked or flagged). Counted:
+ *   "0917 123 4567", "09171234567", "0917-123-4567", "+63 917 123 4567"  Philippine mobiles
+ *   "(02) 8123-4567", "032 234 5678"                                      landlines with an area code
+ *   "8123-4567", "8123 4567"                                              local landlines
+ *   "+44 20 7946 0958", "+1 (555) 123-4567"                               international, with + and a country code
+ * Not counted: "11.11-12.12" (a sale), "8.00-22.00" / "8:00-22:00" (hours), "100 200 300", "FR-4000001234" (a
+ * registration code: letters before it), "2024-2025-2026" and "2024-2025" (years), "20251215" (a date), "100 mg".
+ */
+const PHONE_BEFORE = String.raw`(?<![\p{L}\p{N}_./#\-])`;
+const PHONE_AFTER = String.raw`(?![\p{L}\p{N}_]|[.:/\-]\d)`;
+const PHONE_SHAPES = [
+  String.raw`(?:\+?\(?63\)?[\s.\-]?|\(?0)9\d{2}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}`, // PH mobile: 09xx / +639xx
+  String.raw`\+\d{1,3}(?:[\s.\-]?\(?\d{1,4}\)?){1,4}[\s.\-]?\d{2,4}`, // international: +CC …
+  String.raw`(?:\(0?\d{1,4}\)|0\d{1,3})[\s\-]?\d{3,4}[\s\-]?\d{4}`, // landline with area code
+  String.raw`[2-9]\d{2,3}[\s\-]\d{4}`, // local landline
+];
+const PHONE_IN_TEXT = new RegExp(`${PHONE_BEFORE}(?:${PHONE_SHAPES.join("|")})${PHONE_AFTER}`, "gu");
 const digitCount = (v: string) => v.replace(/\D/g, "").length;
+/** A phone-shaped match that really is one: 7 to 15 digits, not a run of years ("2024-2025") or round numbers. */
+function isPhone(m: string): boolean {
+  const d = digitCount(m);
+  if (d < 7 || d > 15) return false;
+  const groups = m.match(/\d+/g) ?? [];
+  if (groups.every((g) => /^(19|20)\d\d$/.test(g))) return false;
+  if (groups.length === 2 && /^(19|20)\d\d$/.test(groups[0]) && !m.trim().startsWith("+")) return false; // "2024-0001"
+  if (groups.length > 1 && groups.every((g) => Number(g) % 100 === 0)) return false; // "2000 3000"
+  return true;
+}
 
 /** True when the text contains something that looks like an email address or phone number. */
 export function hasContactData(text: string | null | undefined): boolean {
   if (!text) return false;
-  return (text.match(EMAIL_IN_TEXT)?.length ?? 0) > 0 || (text.match(PHONE_IN_TEXT) ?? []).some((m) => digitCount(m) >= 7);
+  return (text.match(EMAIL_IN_TEXT)?.length ?? 0) > 0 || (text.match(PHONE_IN_TEXT) ?? []).some(isPhone);
 }
 
 /** Replaces email addresses and phone numbers in free text (for masking, and before text goes to the AI). */
 export function redactContactData(text: string, replacer: { email?: (v: string) => string; phone?: (v: string) => string } = {}): string {
   return text
     .replace(EMAIL_IN_TEXT, (m) => (replacer.email ? replacer.email(m) : "[email removed]"))
-    .replace(PHONE_IN_TEXT, (m) => (digitCount(m) >= 7 ? (replacer.phone ? replacer.phone(m) : "[phone removed]") : m));
+    .replace(PHONE_IN_TEXT, (m) => (isPhone(m) ? (replacer.phone ? replacer.phone(m) : "[phone removed]") : m));
 }
 
 // ---------------------------------------------------------------- staying on the brief (AI-written posts)

@@ -41,23 +41,29 @@ export function ReportsPage() {
   // (?from=…&to=…), so going back from a post or campaign returns to the same period.
   const [params, setParams] = useSearchParams();
   const location = useLocation();
-  const from = params.get("from") ?? phDay(-27);
-  const to = params.get("to") ?? bizToday();
+  // A missing, cleared or invalid date means the default period (the last 28 days), and that's what the boxes show.
+  const rawFrom = params.get("from") ?? "";
+  const rawTo = params.get("to") ?? "";
+  const from = isDay(rawFrom) ? rawFrom : phDay(-27);
+  const to = isDay(rawTo) ? rawTo : bizToday();
   const setRange = (f: string, t: string) =>
     setParams(
       (cur) => {
         const next = new URLSearchParams(cur);
-        next.set("from", f);
-        next.set("to", t);
+        // A cleared box goes back to the default: nothing empty is left in the address.
+        if (isDay(f)) next.set("from", f);
+        else next.delete("from");
+        if (isDay(t)) next.set("to", t);
+        else next.delete("to");
         return next;
       },
       { replace: true },
     );
-  const setFrom = (f: string) => setRange(f, to);
-  const setTo = (t: string) => setRange(from, t);
-  const rangeErr = isDay(from) && isDay(to) && from > to ? "The start date can't be after the end date." : null;
-  // Empty or invalid fields fall back to the server's defaults (last 30 days, up to today).
-  const query = { from: isDay(from) ? from : undefined, to: isDay(to) ? to : undefined };
+  const setFrom = (f: string) => setRange(f, isDay(rawTo) ? to : "");
+  const setTo = (t: string) => setRange(isDay(rawFrom) ? from : "", t);
+  const rangeErr = from > to ? "The start date can't be after the end date." : null;
+  // Always the dates shown, so the figures match the boxes whatever the server's own default is.
+  const query = { from, to };
   const { data, error, loading, reload } = useLoad(
     () => (rangeErr ? Promise.resolve(null) : api<Summary>("/reports/summary", { query })),
     [query.from, query.to, rangeErr],

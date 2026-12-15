@@ -11,7 +11,7 @@ import { requirePerm, userCan } from "../middleware/auth.js";
 import { notify, usersWithPerm } from "../services/notifications.js";
 import { systemText } from "../services/leads.js";
 import { getComment, hideComment, privateReply, publicReply, setCommentStatus, syncComments } from "../services/comments.js";
-import { createRule, decideAutoAnswer, deleteRule, listRules, RULE_PLATFORMS, updateRule } from "../services/commentRules.js";
+import { createRule, decideAutoAnswer, deleteRule, listRulesChecked, RULE_PLATFORMS, updateRule } from "../services/commentRules.js";
 
 // Comments inbox: comments on the Facebook Page's and Instagram account's posts.
 // Seen by the inquiry team (leads.view); answered by people who can reply to inquiries (leads.reply).
@@ -85,7 +85,7 @@ const ruleSchema = z.object({
 });
 
 commentsRouter.get("/rules", requirePerm("comments.view"), async (req, res) => {
-  res.json({ rules: await listRules(), canManage: userCan(req, "templates.approve") });
+  res.json({ rules: await listRulesChecked(), canManage: userCan(req, "templates.approve") });
 });
 
 commentsRouter.post("/rules", requirePerm("templates.approve"), async (req, res) => {

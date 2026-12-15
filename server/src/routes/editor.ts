@@ -1,5 +1,6 @@
 import { Router } from "express";
 import { z } from "zod";
+import { env } from "../config/env.js";
 import { one, q, tx } from "../lib/db.js";
 import { badRequest, conflict, HttpError, intParam, notFound, parse } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
@@ -7,7 +8,7 @@ import { getBrand } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
 import { abortOnDisconnect, aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { aiStatus, cancelledError } from "../services/ai.js";
-import { activity, assertNotRunning } from "../services/bots.js";
+import { activity, assertNotRunning, closePendingRevisions, runningIn } from "../services/bots.js";
 import { DEFAULT_STANDARDS, evaluate, getStandards, revise, saveStandards } from "../services/editor.js";
 
 // The Editor Bot: the creator's standards, checking a caption against them, and revisions (before/after)
@@ -51,8 +52,10 @@ editorRouter.put("/standards", requirePerm("settings.brand"), async (req, res) =
 /** How a caption scores against the standards (no AI, instant), and which AI would revise it (for how long it takes). */
 editorRouter.post("/check", view, async (req, res) => {
   const { text } = parse(z.object({ text: z.string().max(10_000) }), req.body);
-  const [s, brand, ai] = await Promise.all([getStandards(), getBrand(), aiStatus().catch(() => null)]);
-  res.json({ results: evaluate(text, s, brand), provider: ai?.provider ?? null });
+  const [s, brand] = await Promise.all([getStandards(), getBrand()]);
+  // The provider comes from the settings, not a live probe: asking the AI host (up to 4 seconds when it's down) would
+  // hold back the instant score. Whether the AI is actually up is checked when someone asks for a revision.
+  res.json({ results: evaluate(text, s, brand), provider: env.AI_PROVIDER });
 });
 
 /** Revisions being written right now, per person, so the revision window's Cancel can stop one. */
@@ -81,14 +84,20 @@ editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), as
   const ai = await aiStatus();
   if (!ai.ready) throw new HttpError(503, req.user!.role === "admin" ? `${ai.label} isn't ready: ${ai.problem ?? ""}`.trim() : "The AI isn't running, so the Editor Bot can't revise. Ask your administrator to start the AI.");
   if (b.post_id && !(await one("SELECT id FROM posts WHERE id=$1", [b.post_id]))) throw notFound("Post");
+  const norm = (t: unknown) => String(t ?? "").trim();
+  const HANDED_OFF = "This post was already handed off. Revise it in Post approvals.";
+  const CAPTION_CHANGED = "The caption changed while the Editor Bot was writing, so its suggestion wasn't saved. Ask it again.";
+  const ONE_PENDING = "There's already a suggestion waiting for this caption. Accept or reject it first.";
   if (b.item_id) {
-    const item = await one("SELECT batch_id, post_id, handed_off_at FROM bot_items WHERE id=$1", [b.item_id]);
+    const item = await one("SELECT batch_id, caption, post_id, handed_off_at FROM bot_items WHERE id=$1", [b.item_id]);
     if (!item) throw notFound("Post in this batch");
-    if (item.post_id || item.handed_off_at) throw conflict("This post was already handed off. Revise it in Post approvals.");
+    if (item.post_id || item.handed_off_at) throw conflict(HANDED_OFF);
+    // The suggestion is for this post's caption, so it must be made from the caption as it is now.
+    if (norm(b.text) !== norm(item.caption)) throw conflict("This caption was changed since you opened it. Reload the batch and ask again.");
     // The bots may be changing this caption right now, and one suggestion at a time per caption.
     await assertNotRunning(item.batch_id);
     if (await one("SELECT id FROM content_revisions WHERE bot_item_id=$1 AND status='pending'", [b.item_id]))
-      throw conflict("There's already a suggestion waiting for this caption. Accept or reject it first.");
+      throw conflict(ONE_PENDING);
   }
   // Stops the AI when the person presses Cancel (POST /revise/cancel) or leaves the page.
   const ac = new AbortController();
@@ -101,11 +110,25 @@ editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), as
   // A second pass only happens if the first one still misses a rule.
   const r = await revise(b.text, { feedback: b.feedback, signal: ac.signal, tries: 2 });
   if (ac.signal.aborted) throw cancelledError();
-  const rev = await one(
-    `INSERT INTO content_revisions (post_id, bot_item_id, before_text, after_text, feedback, results_before, results_after, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, before_text, after_text, results_before, results_after, status, created_at`,
-    [b.post_id ?? null, b.item_id ?? null, b.text, r.text, b.feedback ?? null, JSON.stringify(r.before), JSON.stringify(r.after), req.user!.id],
-  );
+  // Writing takes a while: for a batch post, save the suggestion only if nothing changed meanwhile (the caption, a
+  // hand-off, a run of the bots, or another suggestion made at the same time). The post's row is locked, so two people
+  // asking at once get one suggestion, not two.
+  const rev = await tx(async (c) => {
+    if (b.item_id) {
+      const item = await one("SELECT batch_id, caption, post_id, handed_off_at FROM bot_items WHERE id=$1 FOR UPDATE", [b.item_id], c);
+      if (!item) throw notFound("Post in this batch");
+      if (item.post_id || item.handed_off_at) throw conflict(HANDED_OFF);
+      if (norm(item.caption) !== norm(b.text)) throw conflict(CAPTION_CHANGED);
+      if (await runningIn(item.batch_id, c)) throw conflict("The bots started working on this batch while the Editor Bot was writing, so its suggestion wasn't saved. Ask again when they finish.");
+      if (await one("SELECT id FROM content_revisions WHERE bot_item_id=$1 AND status='pending'", [b.item_id], c)) throw conflict(ONE_PENDING);
+    }
+    return one(
+      `INSERT INTO content_revisions (post_id, bot_item_id, before_text, after_text, feedback, results_before, results_after, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, before_text, after_text, results_before, results_after, status, created_at`,
+      [b.post_id ?? null, b.item_id ?? null, b.text, r.text, b.feedback ?? null, JSON.stringify(r.before), JSON.stringify(r.after), req.user!.id],
+      c,
+    );
+  });
   res.status(201).json({ revision: rev });
 });
 
@@ -156,6 +179,8 @@ editorRouter.post("/revisions/:id/decide", view, async (req, res) => {
         c,
       );
       if (!changed.length) throw conflict("The caption changed since this revision was made. Ask the Editor Bot to revise it again.");
+      // Any other suggestion still waiting for this caption was made from the old text: close it.
+      await closePendingRevisions([rev.bot_item_id], c);
       await q("UPDATE bot_batches SET checked_at=NULL, updated_at=now() WHERE id=$1", [item.batch_id], c);
       return claimed;
     });

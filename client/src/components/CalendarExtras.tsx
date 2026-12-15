@@ -249,7 +249,7 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
     }
     // Put back as it was (as a new date with the same details).
     toast.undo(`"${e.title}" removed`, () =>
-      void api("/schedule/events", { body: { title: e.title, kind: e.kind, start_day: e.start, end_day: e.end, yearly: !!e.yearly, note: e.note ?? null } })
+      void api("/schedule/events", { body: { title: e.title, kind: e.kind, start_day: e.storedStart ?? e.start, end_day: e.storedEnd ?? e.end, yearly: !!e.yearly, note: e.note ?? null } })
         .then(() => {
           toast.ok("Date put back");
           void list.reload();
@@ -261,7 +261,10 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
   const startEdit = (e: CalEvent) => {
     setHeld(null);
     setEditing(e);
-    setF({ title: e.title, kind: e.kind, start: e.start, end: e.end === e.start ? "" : e.end, yearly: !!e.yearly, note: e.note ?? "" });
+    // The saved days, not the shown year's (a yearly 29 Feb shows as 28 Feb or 1 Mar in other years).
+    const start = e.storedStart ?? e.start;
+    const end = e.storedEnd ?? e.end;
+    setF({ title: e.title, kind: e.kind, start, end: end === start ? "" : end, yearly: !!e.yearly, note: e.note ?? "" });
   };
   const mayChange = (e: CalEvent) => can("campaigns.manage") && (e.kind !== "blackout" || canBlackout);
 

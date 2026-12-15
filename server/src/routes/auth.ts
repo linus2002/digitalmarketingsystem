@@ -175,6 +175,8 @@ export const passwordRule = z
   .refine((v) => /[a-zA-Z]/.test(v) && /\d/.test(v), "Use letters and at least one number");
 
 // Guessing the current password from a signed-in (perhaps borrowed) session: per person and address, like sign-in.
+// Only a wrong current password counts as a try: a new password the rules turn down, or one that's the same as the
+// current one, doesn't use up the allowance.
 const changePasswordLimiter = rateLimit({
   windowMs: 15 * 60_000,
   limit: 10,
@@ -183,15 +185,29 @@ const changePasswordLimiter = rateLimit({
   message: { error: "Too many tries. Wait 15 minutes and try again." },
   keyGenerator: (req) => `pw:${req.user?.id ?? "-"}|${addrKey(req.ip)}`,
   skipSuccessfulRequests: true,
+  requestWasSuccessful: (_req, res) => !res.locals.wrongCurrentPassword,
 });
 
-authRouter.post("/change-password", authenticate, changePasswordLimiter, async (req, res) => {
-  const body = parse(z.object({ current: z.string(), next: passwordRule }), req.body);
+const changePasswordBody = z.object({ current: z.string(), next: passwordRule });
+type ChangePasswordBody = z.infer<typeof changePasswordBody>;
+
+authRouter.post(
+  "/change-password",
+  authenticate,
+  // Checked before the limiter, so a new password that doesn't meet the rules isn't counted as a guess.
+  (req, res, next) => {
+    res.locals.changePassword = parse(changePasswordBody, req.body);
+    next();
+  },
+  changePasswordLimiter,
+  async (req, res) => {
+  const body = res.locals.changePassword as ChangePasswordBody;
   // Wrong current passwords lock changing it from here for a while, the same way wrong sign-ins do.
   const key = `pw:${req.user!.id}|${addrKey(req.ip)}`;
   if (lockedHere(key)) throw new HttpError(429, "Too many wrong passwords from here. Try again in a few minutes.");
   const user = await one("SELECT password_hash FROM users WHERE id=$1", [req.user!.id]);
   if (!user || !(await bcrypt.compare(body.current, user.password_hash))) {
+    res.locals.wrongCurrentPassword = true;
     failedHere(key);
     await audit(req, "auth.password_change_failed", "user", req.user!.id);
     throw new HttpError(400, "Your current password isn't right.");
@@ -204,4 +220,5 @@ authRouter.post("/change-password", authenticate, changePasswordLimiter, async (
   res.cookie(SESSION_COOKIE, signSession(req.user!, tv), sessionCookieOptions());
   await audit(req, "auth.password_changed", "user", req.user!.id);
   res.json({ ok: true });
-});
+  },
+);

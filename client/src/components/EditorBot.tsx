@@ -210,6 +210,9 @@ export function RevisionModal({
     }
   }
 
+  // With the post editor's form text given, revise from that (it may hold unsaved edits): Accept checks the suggestion
+  // against it, so one made from the saved text would be refused as out of date.
+  const reviseFrom = currentText ?? text;
   const parts = useMemo(() => (rev ? diffWords(rev.before_text, rev.after_text) : []), [rev]);
   const before = rev?.results_before?.length ? rev.results_before : checked ?? [];
   const sb = passCount(before);
@@ -299,7 +302,7 @@ export function RevisionModal({
           maxLength={600}
         />
         <div>
-          <Button icon="spark" variant={rev ? "soft" : "primary"} loading={busy === "revise"} disabled={!!busy || !text.trim() || !canApply} onClick={() => void doRevise(text)}>
+          <Button icon="spark" variant={rev ? "soft" : "primary"} loading={busy === "revise"} disabled={!!busy || !reviseFrom.trim() || !canApply} onClick={() => void doRevise(reviseFrom)}>
             {rev ? "Revise again" : "Revise to my standards"}
           </Button>
         </div>

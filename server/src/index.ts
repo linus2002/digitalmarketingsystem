@@ -13,6 +13,7 @@ import { errorHandler } from "./middleware/error.js";
 import { migrate } from "./db/migrate.js";
 import { startJobs, stopJobs } from "./services/jobs.js";
 import { stopPublisher } from "./services/publisher.js";
+import { clearDeadRunsAtBoot } from "./services/bots.js";
 import { authRouter } from "./routes/auth.js";
 import { usersRouter } from "./routes/users.js";
 import { dashboardRouter } from "./routes/dashboard.js";
@@ -147,6 +148,8 @@ async function main() {
     }
   }
   await migrate();
+  // Bot runs a previous server process left behind can't still be running: free them so nobody waits 3 minutes.
+  await clearDeadRunsAtBoot().catch(() => undefined);
   // On a restart the previous process can hold the port for a moment: try again for a while instead of dying.
   const server = await new Promise<ReturnType<typeof app.listen>>((resolve) => {
     let tries = 0;

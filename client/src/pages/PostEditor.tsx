@@ -440,7 +440,7 @@ export function PostEditorPage() {
   const subsDirtyRef = useRef(subsDirty);
   subsDirtyRef.current = subsDirty;
   /** What this person had typed when their save was refused because someone else saved first: kept to copy. */
-  const [stale, setStale] = useState<{ title: string; message: string } | null>(null);
+  const [stale, setStale] = useState<Form | null>(null);
   /** The text an Editor Bot revision was made from: it's only applied while the text is still that. */
   const revBase = useRef<string | null>(null);
 
@@ -478,8 +478,14 @@ export function PostEditorPage() {
       ownChange.current = Date.now();
       void detail.reload();
     };
+    // Also after this page's own video changes (cover, subtitles, listening again): the post's version they produce is
+    // ours, not a colleague's.
     window.addEventListener("posts-reopened", onReopened);
-    return () => window.removeEventListener("posts-reopened", onReopened);
+    window.addEventListener("post-media-changed", onReopened);
+    return () => {
+      window.removeEventListener("posts-reopened", onReopened);
+      window.removeEventListener("post-media-changed", onReopened);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNew]);
 
@@ -612,7 +618,7 @@ export function PostEditorPage() {
 
   /** Someone else saved first: their version is shown above the form, and what this person typed is kept to copy. */
   function keepStale() {
-    setStale({ title: formRef.current.title, message: formRef.current.message });
+    setStale({ ...formRef.current, captions: { ...formRef.current.captions }, extra: [...formRef.current.extra] });
     void detail.reload();
   }
 
@@ -1218,7 +1224,7 @@ export function PostEditorPage() {
                 type="button"
                 className="btn btn-quiet btn-sm"
                 onClick={() => {
-                  setStale((cur) => cur ?? { title: form.title, message: form.message });
+                  setStale((cur) => cur ?? { ...form, captions: { ...form.captions }, extra: [...form.extra] });
                   discardAndReload();
                 }}
               >
@@ -1226,28 +1232,7 @@ export function PostEditorPage() {
               </button>
             </Alert>
           )}
-          {stale && !serverChanged && (
-            <div className="board stackv" style={{ gap: 8 }}>
-              <TextArea label="Your text (not saved)" value={stale.message} readOnly rows={5} hint={`Title: ${stale.title || "none"}. Copy what you need into the post above.`} />
-              <div className="row" style={{ gap: 8 }}>
-                <Button
-                  size="sm"
-                  variant="soft"
-                  onClick={() =>
-                    void navigator.clipboard.writeText(stale.message).then(
-                      () => toast.ok("Copied"),
-                      () => toast.err("Couldn't copy", "Select the text and copy it yourself."),
-                    )
-                  }
-                >
-                  Copy my text
-                </Button>
-                <Button size="sm" variant="quiet" onClick={() => setStale(null)}>
-                  Done
-                </Button>
-              </div>
-            </div>
-          )}
+          {stale && !serverChanged && <StaleCopy stale={stale} onDone={() => setStale(null)} />}
           {post && RESETS_APPROVAL.includes(status) && dirty && contentChanged && (
             <Alert tone="warn" title="Saving will send this post back for approval">
               {status === "in_review" ? "It's being reviewed as it was." : "It was approved as it was."} Any change to the title, text, hashtags, image, video or link needs approval again.
@@ -1937,5 +1922,52 @@ function ComplianceCheck({ issues, onAdd, serverBlocks }: { issues: ComplianceIs
         ))}
       </ul>
     </Alert>
+  );
+}
+
+/**
+ * What this person had typed when their save was refused (someone else saved first): every field they can copy back
+ * into the post (title, text, hashtags, link, each platform's caption), and the media they had picked, as a note.
+ */
+function StaleCopy({ stale, onDone }: { stale: Form; onDone: () => void }) {
+  const toast = useToast();
+  const copy = (text: string) =>
+    void navigator.clipboard.writeText(text).then(
+      () => toast.ok("Copied"),
+      () => toast.err("Couldn't copy", "Select the text and copy it yourself."),
+    );
+  const fields: { label: string; value: string; rows?: number }[] = [
+    { label: "title", value: stale.title },
+    { label: "text", value: stale.message, rows: 5 },
+    { label: "hashtags", value: stale.hashtags },
+    { label: "link", value: stale.link_url },
+    ...PLATFORM_KEYS.filter((p) => stale.captions[p]?.trim()).map((p) => ({ label: `${PLATFORM[p].label} caption`, value: stale.captions[p]!, rows: 3 })),
+  ].filter((f) => f.value.trim());
+  const media = [
+    stale.media ? `${stale.media.kind === "video" ? "Video" : "Image"}: ${stale.media.name}` : "",
+    stale.extra.length ? `${stale.extra.length} more image${stale.extra.length === 1 ? "" : "s"}` : "",
+    stale.image_url.trim() ? `Image link: ${stale.image_url.trim()}` : "",
+    stale.video_url.trim() ? `Video link: ${stale.video_url.trim()}` : "",
+  ].filter(Boolean);
+  return (
+    <div className="board stackv" style={{ gap: 8 }}>
+      <p className="muted mt0">Your changes (not saved). Copy what you need into the post above.</p>
+      {fields.map((f) => (
+        <div key={f.label} className="stackv" style={{ gap: 4 }}>
+          {f.rows ? <TextArea label={`Your ${f.label}`} value={f.value} readOnly rows={f.rows} /> : <TextField label={`Your ${f.label}`} value={f.value} readOnly />}
+          <div className="row">
+            <Button size="sm" variant="soft" onClick={() => copy(f.value)}>
+              Copy {f.label}
+            </Button>
+          </div>
+        </div>
+      ))}
+      {media.length > 0 && <p className="note mt0">Media you had picked: {media.join(", ")}. Pick it again above if you still want it.</p>}
+      <div className="row" style={{ gap: 8 }}>
+        <Button size="sm" variant="quiet" onClick={onDone}>
+          Done
+        </Button>
+      </div>
+    </div>
   );
 }

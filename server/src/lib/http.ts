@@ -26,15 +26,52 @@ function fieldLabel(path: PropertyKey[]): string {
   return index !== undefined ? `${label} (item ${index + 1})` : label;
 }
 
-/** zod's own wording ("Too small: expected string to have >=1 characters") rather than a message written for people. */
-const ZOD_DEFAULT = /^(Too small|Too big|Invalid( (input|option|email|string|url|uuid|UUID|ISO|date|key|element|value|discriminator|union|number)\b|$)|Unrecognized key|Expected |Required$|String must|Number must|Array must)/;
+/**
+ * zod's own wording rather than a message written for people. Covers every zod 4 built-in message (and the older zod 3
+ * ones), whatever the case: "Too small: expected string to have >=1 characters", "Invalid URL", "Invalid IPv4 address",
+ * "Invalid E.164 number", "Invalid string: must start with …", "Unrecognized key: …", and so on.
+ */
+const ZOD_DEFAULT =
+  /^(too (small|big): expected |invalid (input|option)\b|invalid (string|number): must |invalid (key|value) in |invalid discriminator value|invalid [\w .+-]+$|unrecognized keys?\b|expected |required$|(string|number|array) must )/i;
+
+/** What to ask for when a value isn't in the expected format (zod 4's `format` names). */
+const FORMAT_WORDS: Record<string, string> = {
+  email: "enter a valid email address",
+  url: "enter a full web address (starting with https://)",
+  datetime: "enter a valid date and time",
+  date: "enter a valid date",
+  time: "enter a valid time",
+  duration: "enter a valid length of time",
+  ipv4: "enter a valid IP address",
+  ipv6: "enter a valid IP address",
+  cidrv4: "enter a valid IP range",
+  cidrv6: "enter a valid IP range",
+  mac: "enter a valid MAC address",
+  e164: "enter a valid phone number with its country code (like +44 20 7946 0000)",
+  emoji: "enter an emoji",
+  currency_code: "enter a valid currency code (like GBP or USD)",
+  credit_card: "enter a valid card number",
+  iban: "enter a valid IBAN",
+};
+
+/** The value at `path` in what was sent, or undefined when it isn't there. */
+function valueAt(input: unknown, path: PropertyKey[]): unknown {
+  let cur: unknown = input;
+  for (const key of path) {
+    if (cur == null || typeof cur !== "object") return undefined;
+    cur = (cur as Record<PropertyKey, unknown>)[key];
+  }
+  return cur;
+}
 
 /**
  * The first problem in plain words. Messages written in a schema ("Use at least 12 characters") are shown as they are;
  * zod's built-in ones are reworded and name the field, e.g. "Name can't be empty." instead of
  * "name: Too small: expected string to have >=1 characters".
+ * `input` (optional): what was sent, so a missing field can be told apart from one of the wrong type (zod 4 leaves the
+ * value out of its issues).
  */
-export function friendlyIssue(issue: z.core.$ZodIssue | undefined): string {
+export function friendlyIssue(issue: z.core.$ZodIssue | undefined, input?: unknown): string {
   if (!issue) return "Something in the form isn't right. Check it and try again.";
   if (!ZOD_DEFAULT.test(issue.message)) return issue.message;
   const label = fieldLabel(issue.path) || "This";
@@ -48,13 +85,20 @@ export function friendlyIssue(issue: z.core.$ZodIssue | undefined): string {
       if (i.origin === "string") return `${label} is too long (up to ${i.maximum} characters).`;
       if (i.origin === "array" || i.origin === "set") return `${label}: up to ${i.maximum} at a time.`;
       return `${label} must be at most ${i.maximum}.`;
-    case "invalid_type":
-      return i.input === undefined || i.input === null ? `${label} is missing.` : `${label} isn't in the right form.`;
-    case "invalid_format":
-      if (i.format === "email") return `${label}: enter a valid email address.`;
-      if (i.format === "url") return `${label}: enter a full web address (starting with https://).`;
-      if (i.format === "datetime" || i.format === "date") return `${label}: enter a valid date.`;
-      return `${label} isn't in the right form.`;
+    case "invalid_type": {
+      // zod 4 doesn't keep the value in the issue: look it up in what was sent, or read zod's "received undefined".
+      const missing =
+        "input" in i
+          ? i.input == null
+          : input !== undefined
+            ? valueAt(input, issue.path) == null
+            : /\breceived (undefined|null)\b/i.test(issue.message);
+      return missing ? `${label} is missing.` : `${label} isn't in the right form.`;
+    }
+    case "invalid_format": {
+      const words = i.format ? FORMAT_WORDS[i.format] : undefined;
+      return words ? `${label}: ${words}.` : `${label} isn't in the right form.`;
+    }
     case "invalid_value":
       return `${label}: pick one of the choices.`;
     case "unrecognized_keys":
@@ -68,12 +112,18 @@ export function parse<S extends ZodTypeAny>(schema: S, data: unknown): z.infer<S
   try {
     return schema.parse(data);
   } catch (err) {
-    if (err instanceof ZodError) {
-      // The full list stays in `details` (pages map it to their fields); the message is the first problem in plain words.
-      throw badRequest(friendlyIssue(err.issues[0]), err.issues);
-    }
+    if (err instanceof ZodError) throw zodToHttp(err, data);
     throw err;
   }
+}
+
+/**
+ * A failed check as a 400: the message is the first problem in plain words, and `details` keeps every problem (with
+ * its path and code, so pages can still put each next to its field) with its message in plain words too.
+ */
+export function zodToHttp(err: ZodError, input?: unknown): HttpError {
+  const details = err.issues.map((issue) => ({ ...issue, message: friendlyIssue(issue, input) }));
+  return badRequest(details[0]?.message ?? friendlyIssue(undefined), details);
 }
 
 export function intParam(v: unknown, name = "id"): number {

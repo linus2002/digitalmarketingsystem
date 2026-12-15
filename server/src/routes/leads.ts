@@ -80,6 +80,9 @@ const maskText = (t: string) => redactContactData(t, { email: (v) => maskEmail(v
 /** Hides the person's name (full, and each part of it) inside free text. Sent replies have {{name}} already filled in. */
 const maskNameIn = (t: string, name: string | null): string => stripName(t, name, "•••");
 
+/** Text copied from a masked view: sending it would put ••• or the placeholder in front of the customer. */
+const hasMaskedText = (t: string) => /•••|\[Contact details hidden\]/.test(t);
+
 /** A message as this viewer may see it. Without reveal, contact details and the person's name are hidden in both directions. */
 function messageBody(m: Row, reveal: boolean, name: string | null): { body: string | null; masked: boolean } {
   const body = safeDecrypt(m.body_enc);
@@ -211,7 +214,17 @@ leadsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
 });
 
 leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
-  const f = parse(z.object({ view: z.enum(VIEWS).default("all"), category: z.string().max(60).optional(), q: z.string().max(100).optional() }), req.query);
+  const f = parse(
+    z.object({
+      view: z.enum(VIEWS).default("all"),
+      category: z.string().max(60).optional(),
+      q: z.string().max(100).optional(),
+      /** One person's inquiries (the list's ?owner): the counts follow it, so they match the list. */
+      owner: z.coerce.number().int().positive().optional(),
+    }),
+    req.query,
+  );
+  const ownerConds = (p: P): string[] => (f.owner && userCan(req, "leads.view_all") ? [`l.assigned_to = ${p(f.owner)}`] : []);
   const a = paramList();
   const [stats] = await q(
     `SELECT count(*) FILTER (WHERE status IN ('new','in_progress','waiting_customer'))::int AS open,
@@ -224,7 +237,7 @@ leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
             count(*) FILTER (WHERE follow_up_at IS NOT NULL AND follow_up_at < now() + interval '1 day' AND status NOT IN ('closed','opted_out'))::int AS followups,
             count(*) FILTER (WHERE follow_up_at < now() AND status NOT IN ('closed','opted_out'))::int AS overdue,
             count(*) FILTER (WHERE created_at > now() - interval '7 days' AND consent_given)::int AS this_week
-     FROM leads l WHERE ${scopeSql(req, a.p)}`,
+     FROM leads l WHERE ${[scopeSql(req, a.p), ...ownerConds(a.p)].join(" AND ")}`,
     a.list,
   );
   // The category chips count the tab being shown, with the search applied (not the category itself: the chips are
@@ -232,16 +245,16 @@ leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
   const b = paramList();
   const byCategory = await q(
     `SELECT category, count(*)::int AS n FROM leads l
-     WHERE ${[scopeSql(req, b.p), ...viewConds(f.view, req, b.p), ...searchConds(f, b.p, false)].join(" AND ")} GROUP BY category ORDER BY n DESC`,
+     WHERE ${[scopeSql(req, b.p), ...viewConds(f.view, req, b.p), ...searchConds(f, b.p, false), ...ownerConds(b.p)].join(" AND ")} GROUP BY category ORDER BY n DESC`,
     b.list,
   );
   // Tab counts with the category and search applied, from the same conditions as each tab's list.
   const t = paramList();
   const tabSql = VIEWS.map((v) => `count(*) FILTER (WHERE ${viewConds(v, req, t.p).join(" AND ")})::int AS "${v}"`).join(", ");
-  const [tabs] = await q<Record<View, number>>(`SELECT ${tabSql} FROM leads l WHERE ${[scopeSql(req, t.p), ...searchConds(f, t.p)].join(" AND ")}`, t.list);
+  const [tabs] = await q<Record<View, number>>(`SELECT ${tabSql} FROM leads l WHERE ${[scopeSql(req, t.p), ...searchConds(f, t.p), ...ownerConds(t.p)].join(" AND ")}`, t.list);
   const c = paramList();
   const [pending] = await q(
-    `SELECT count(*)::int AS n FROM lead_messages m JOIN leads l ON l.id=m.lead_id WHERE m.status='pending_review' AND ${scopeSql(req, c.p)}`,
+    `SELECT count(*)::int AS n FROM lead_messages m JOIN leads l ON l.id=m.lead_id WHERE m.status='pending_review' AND ${[scopeSql(req, c.p), ...ownerConds(c.p)].join(" AND ")}`,
     c.list,
   );
   // Agents' own numbers (the "Mine" and "Waiting on me" tabs, the latter as the menu badge counts it).
@@ -399,6 +412,8 @@ leadsRouter.post("/:id/messages", requirePerm("leads.reply"), async (req, res) =
   const b = parse(z.object({ body: z.string().trim().min(1).max(2000), templateId: z.number().int().nullable().optional() }), req.body);
   if (lead.anonymized_at) throw conflict("This inquiry has been anonymised.");
   if (isOptedOut(lead)) throw conflict("This person opted out of messages.");
+  if (hasMaskedText(b.body))
+    throw new HttpError(422, "This reply has hidden details (•••) in it. Show the contact details and type the real words, so the customer doesn't get the dots.");
 
   // Sensitive inquiries: a reply from someone outside the pharmaceutical team waits for their approval.
   // Placeholders ({{name}}, {{business}}…) are kept as typed and filled in when it's approved and sent.
@@ -429,20 +444,16 @@ leadsRouter.post("/:id/messages/:mid/approve", requirePerm("leads.review"), asyn
   const lead = await loadLead(req, id);
   if (lead.anonymized_at) throw conflict("This inquiry's personal data has been removed, so its replies can't be sent.");
   const b = parse(z.object({ body: z.string().trim().min(1).max(2000).optional() }), req.body ?? {});
-  if (b.body !== undefined) {
-    // An edit must start from the real text. Without contact details shown, the draft is masked (the name and any
-    // email or phone become •••), and approving that would send the masked words to the customer.
-    if (/•••|\[Contact details hidden\]/.test(b.body))
-      throw new HttpError(422, "This reply still has hidden details (•••) in it. Show the contact details, open Edit again and change it from there.");
-    if (!canReveal(req, lead)) {
-      const draft = await one<{ body_enc: string | null; direction: string; contains_contact: boolean }>(
-        "SELECT body_enc, direction, contains_contact FROM lead_messages WHERE id=$1 AND lead_id=$2",
-        [mid, id],
-      );
-      if (draft && messageBody(draft, false, safeDecrypt(lead.name_enc)).masked)
-        throw forbidden("This reply has contact details you can't see, so it can't be edited here. Approve it as it is, or don't send it and say why.");
-    }
-  }
+  // Approved as it is or edited, the text must not hold masked details: copied from a masked view, ••• or
+  // "[Contact details hidden]" would go to the customer word for word.
+  const draft = await one<{ body_enc: string | null }>("SELECT body_enc FROM lead_messages WHERE id=$1 AND lead_id=$2", [mid, id]);
+  if (hasMaskedText(b.body ?? safeDecrypt(draft?.body_enc ?? null) ?? ""))
+    throw new HttpError(
+      422,
+      b.body !== undefined
+        ? "This reply still has hidden details (•••) in it. Show the contact details, open Edit again and change it from there."
+        : "This reply has hidden details (•••) in it, so it can't be sent as it is. Show the contact details, choose Edit and put the real words in, or don't send it and say why.",
+    );
   // Claim the draft first, so a double click or two reviewers can't send it twice.
   const msg = await one(
     "UPDATE lead_messages SET status='sending', reviewed_by=$3, reviewed_at=now() WHERE id=$1 AND lead_id=$2 AND status='pending_review' RETURNING *",
@@ -589,7 +600,8 @@ leadsRouter.post("/", requirePerm("leads.manage"), async (req, res) => {
     const done = await q("UPDATE leads SET assigned_to=$2 WHERE id=$1 AND assigned_to IS NULL RETURNING id", [id, req.user!.id]);
     if (done.length) await addActivity(id, "assign", `Assigned to ${req.user!.name}`, req.user!.id);
   } else await assignNewInquiry(id, !!cls?.needsReview);
-  classifyInBackground(id, { moveIfFlagged: !selfAssign });
+  // If the AI then flags it for a pharmacist, it goes to the pharmaceutical team (and whoever had it is told).
+  classifyInBackground(id);
   await audit(req, "lead.created", "lead", id);
   const after = await one<{ assigned_to: number | null }>("SELECT assigned_to FROM leads WHERE id=$1", [id]);
   // Tells the screen whether the person who entered it can open it (a review case goes to the pharmaceutical team).

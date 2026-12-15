@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { hostname } from "node:os";
 import { env } from "../config/env.js";
 import { one, q, tx, type Db, type Row } from "../lib/db.js";
 import { HttpError, conflict, notFound } from "../lib/http.js";
@@ -268,6 +269,20 @@ export interface RunState {
 interface StoredRun extends RunState {
   token: string;
   userId: number | null;
+  /** The server process holding the run (so a restarted server can tell its old runs are dead). */
+  host?: string;
+  pid?: number;
+}
+
+const RUN_HOST = hostname();
+/** Whether a process with this id is still running on this machine. */
+function processAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return (err as NodeJS.ErrnoException).code === "EPERM";
+  }
 }
 
 const STALE_SECONDS = 180;
@@ -303,6 +318,23 @@ export async function clearStaleRuns(batchId?: number) {
   for (const r of cleared) await logStopped(r.id, r.run_state);
 }
 
+/**
+ * Call once when the server starts: runs this machine's old server process was holding can't still be running, so
+ * their slots are freed at once (instead of after STALE_SECONDS, which kept the person from starting AI work anywhere
+ * and made "cancel it first" do nothing). Runs from before this was recorded (no host) are cleared too. Runs held by
+ * another live process or another machine are left to the normal heartbeat check.
+ */
+export async function clearDeadRunsAtBoot(): Promise<number> {
+  const cleared = await tx(async (c) => {
+    const rows = await q<{ id: number; run_state: StoredRun }>("SELECT id, run_state FROM bot_batches WHERE run_state IS NOT NULL FOR UPDATE", [], c);
+    const dead = rows.filter(({ run_state: r }) => !r.host || (r.host === RUN_HOST && (!r.pid || r.pid === process.pid || !processAlive(r.pid))));
+    if (dead.length) await q("UPDATE bot_batches SET run_state=NULL, run_cancel=false WHERE id = ANY($1::int[])", [dead.map((r) => r.id)], c);
+    return dead;
+  });
+  for (const r of cleared) await logStopped(r.id, r.run_state);
+  return cleared.length;
+}
+
 export async function runState(batchId: number): Promise<RunState | null> {
   await clearStaleRuns(batchId);
   const row = await one<{ run_state: StoredRun | null; run_cancel: boolean }>("SELECT run_state, run_cancel FROM bot_batches WHERE id=$1", [batchId]);
@@ -317,17 +349,24 @@ export async function anyRuns(): Promise<({ batchId: number } & RunState)[]> {
 }
 
 /** Whether this person has the bots writing or revising (AI work) in another batch right now. */
-export async function aiRunOf(userId: number, exceptBatchId: number): Promise<boolean> {
+export async function aiRunOf(userId: number, exceptBatchId: number, db?: Db): Promise<boolean> {
   const row = await one(
     `SELECT id FROM bot_batches WHERE id <> $2 AND run_state IS NOT NULL AND NOT ${STALE_SQL}
        AND (run_state->>'userId')::int = $1 AND run_state->>'step' IN ('caption','edit') LIMIT 1`,
     [userId, exceptBatchId],
+    db,
   );
   return !!row;
 }
+const AI_RUN_BUSY = "You already have the bots writing in another batch. Wait for that run to finish or cancel it first.";
 
 const busyMessage = (step: RunStep) =>
   step === "handoff" ? "The Posting Bot is handing this batch off. Wait for it to finish." : "The bots are still working on this batch. Wait for them to finish, or cancel the run.";
+
+/** Whether the bots hold this batch's run slot right now (a live run), for checks inside a transaction. */
+export async function runningIn(batchId: number, db?: Db): Promise<boolean> {
+  return !!(await one(`SELECT id FROM bot_batches WHERE id=$1 AND run_state IS NOT NULL AND NOT ${STALE_SQL} FOR SHARE`, [batchId], db));
+}
 
 export async function assertNotRunning(batchId: number) {
   const r = await runState(batchId);
@@ -374,13 +413,21 @@ export class RunCtl {
   }
 }
 
-/** Takes the batch's run slot (row lock, so two people can't start at once), or fails with 409 if it's taken. */
-export async function claimRun(batchId: number, step: RunStep, userId: number | null, message: string): Promise<RunCtl> {
+/**
+ * Takes the batch's run slot (row lock, so two people can't start at once), or fails with 409 if it's taken.
+ * oneAiRun: also refuse if this person already has AI work running in another batch, checked under a per-person lock
+ * so two clicks in two batches can't both start.
+ */
+export async function claimRun(batchId: number, step: RunStep, userId: number | null, message: string, opts: { oneAiRun?: boolean } = {}): Promise<RunCtl> {
   const { state, stale } = await tx(async (c) => {
+    if (opts.oneAiRun && userId != null) {
+      await q("SELECT pg_advisory_xact_lock(7311, $1)", [userId], c);
+      if (await aiRunOf(userId, batchId, c)) throw conflict(AI_RUN_BUSY);
+    }
     const b = await one<{ run_state: StoredRun | null; stale: boolean }>(`SELECT run_state, ${STALE_SQL} AS stale FROM bot_batches WHERE id=$1 FOR UPDATE`, [batchId], c);
     if (!b) throw notFound("Batch");
     if (b.run_state && !b.stale) throw conflict(busyMessage(b.run_state.step));
-    const s: StoredRun = { token: randomUUID(), userId, step, message, done: 0, total: 0, startedAt: new Date().toISOString() };
+    const s: StoredRun = { token: randomUUID(), userId, step, message, done: 0, total: 0, startedAt: new Date().toISOString(), host: RUN_HOST, pid: process.pid };
     await q("UPDATE bot_batches SET run_state=$2, run_started_at=now(), run_heartbeat_at=now(), run_cancel=false WHERE id=$1", [batchId, JSON.stringify(s)], c);
     return { state: s, stale: b.run_state };
   });
@@ -402,6 +449,21 @@ export async function withRun<T>(batchId: number, step: RunStep, userId: number 
 export async function cancelRun(batchId: number, userId: number) {
   const r = await runState(batchId);
   if (!r) return false;
+  // A run that has stopped sending heartbeats (a live one beats every 20 seconds) would never see the cancel: free its
+  // slot now instead of making the person wait for the stale timeout.
+  const dead = await tx(async (c) => {
+    const row = await one<{ id: number; run_state: StoredRun }>(
+      "SELECT id, run_state FROM bot_batches WHERE id=$1 AND run_state IS NOT NULL AND (run_heartbeat_at IS NULL OR run_heartbeat_at < now() - interval '60 seconds') FOR UPDATE",
+      [batchId],
+      c,
+    );
+    if (row) await q("UPDATE bot_batches SET run_state=NULL, run_cancel=false WHERE id=$1", [batchId], c);
+    return row;
+  });
+  if (dead) {
+    await logStopped(batchId, dead.run_state);
+    return true;
+  }
   const row = await one("UPDATE bot_batches SET run_cancel=true WHERE id=$1 AND run_state IS NOT NULL RETURNING id", [batchId]);
   if (row) await activity(stepBot(r.step), "Asked to stop. Finishing the post in hand first.", { batchId, userId });
   return !!row;
@@ -513,7 +575,23 @@ function composed(item: Row, brand: BrandSettings, rules: CaptionRules) {
 }
 
 // Web addresses the AI might write ("getmeds.ph/promo", "www.…", "https://…").
-const LINK_IN_TEXT = /\b(?:https?:\/\/|www\.)[^\s<>()]+|\b[a-z\d][a-z\d-]*(?:\.[a-z\d-]+)*\.(?:com|ph|net|org|info|biz|shop|store|online|site|io|co|me|app|link|ly)\b(?:\/[^\s<>()]*)?/gi;
+// Government (".gov", "fda.gov.ph"), school and international (".int") addresses count too, so every link is treated alike.
+const LINK_IN_TEXT =
+  /\b(?:https?:\/\/|www\.)[^\s<>()]+|\b[a-z\d][a-z\d-]*(?:\.[a-z\d-]+)*\.(?:com|ph|net|org|info|biz|shop|store|online|site|io|co|me|app|link|ly|gov|edu|int|health)\b(?:\/[^\s<>()]*)?/gi;
+/** Text without the news-feed parts of the notes (<<<NEWS>>> … <<<END NEWS>>>): a link copied from a feed isn't "from the notes". */
+export const withoutNews = (text: string) => text.replace(/<<<NEWS>>>[\s\S]*?(?:<<<END NEWS>>>|$)/g, "\n");
+// Health authorities a post may point people to: any government site (".gov", ".gov.ph", "fda.gov.ph", "doh.gov.ph")
+// and the WHO.
+const TRUSTED_HOST = /(?:^|\.)(?:gov(?:\.[a-z]{2})?|who\.int)$/;
+/** The brand's own web addresses, from its name: "GetMeds" gives getmeds.ph, getmeds.com, getmeds.com.ph and so on. */
+function isBrandHost(host: string, brandName: string): boolean {
+  const slug = brandName.toLowerCase().replace(/[^a-z\d]/g, "");
+  if (slug.length < 3) return false;
+  return new RegExp(`(?:^|\\.)${slug}\\.(?:com|ph|net|org|shop|store|online|app|co|io)(?:\\.ph)?$`).test(host);
+}
+/** All the brand settings a person wrote (its guidelines may give its website, number or a source to cite). */
+export const brandSource = (brand: BrandSettings) =>
+  [brand.name, ...brand.doList, brand.voice, brand.audience, brand.requiredDisclaimer, ...brand.topicDisclaimers.map((t) => t.text)].filter(Boolean).join("\n");
 const normContact = (v: string) => {
   const t = v.replace(/[.,!?;:'")\]]+$/, "").toLowerCase();
   // Phone numbers compare by their digits; links without the https:// and www. part.
@@ -535,10 +613,37 @@ export const isPhoneLike = (v: string) => !/[a-z@]/i.test(v);
  * Links, phone numbers and email addresses in an AI caption that the notes (or the brand's own name) never give:
  * the AI may have made them up, and a wrong number or link on a pharmacy's page is a real problem.
  */
-export function unsourcedContacts(text: string, source: string): string[] {
-  const known = new Set(contactsIn(source).map(normContact));
+export function unsourcedContacts(text: string, source: string, brandName = ""): string[] {
+  return reviewContacts(text, source, brandName).unsourced;
+}
+/**
+ * Sorts the links, emails and phone numbers in a caption:
+ * - unsourced: not in the notes, and not the brand's own site or a health authority's;
+ * - checkPage: a page on a known site (the brand's, a health authority's, or one the notes name) that the notes don't
+ *   give exactly: the site is right, but someone should open the page to make sure it exists.
+ * News-feed text should be taken out of the source first (withoutNews).
+ */
+export function reviewContacts(text: string, source: string, brandName = ""): { unsourced: string[]; checkPage: string[] } {
+  const sourced = contactsIn(source).map(normContact);
+  const known = new Set(sourced);
+  const knownHosts = new Set(sourced.filter((v) => !v.includes("@") && /[a-z]/.test(v)).map((v) => v.split(/[/?#]/)[0]));
   const lower = source.toLowerCase();
-  return contactsIn(text).filter((v) => !known.has(normContact(v)) && !lower.includes(normContact(v)));
+  const unsourced: string[] = [];
+  const checkPage: string[] = [];
+  for (const v of contactsIn(text)) {
+    const n = normContact(v);
+    if (known.has(n) || lower.includes(n)) continue;
+    const isLink = !n.includes("@") && /[a-z]/.test(n);
+    const host = isLink ? n.split(/[/?#]/)[0] : "";
+    if (isLink && (knownHosts.has(host) || TRUSTED_HOST.test(host) || isBrandHost(host, brandName))) {
+      if (n !== host) checkPage.push(v);
+      continue;
+    }
+    // An email at the brand's own domain is the brand's, but the mailbox itself may be made up: someone checks it.
+    if (n.includes("@") && isBrandHost(n.split("@")[1] ?? "", brandName)) checkPage.push(v);
+    else unsourced.push(v);
+  }
+  return { unsourced, checkPage };
 }
 
 export async function checkBatch(batchId: number, userId: number | null) {
@@ -584,16 +689,25 @@ export async function checkBatch(batchId: number, userId: number | null) {
       if (emojis.length) issues.push({ level: "warn", text: `Uses ${emojis.join(" ")}, which doesn't suit a health brand. Take it out.` });
       const conditions = offBriefConditions(`${caption} ${tags}`, brief);
       if (conditions.length) issues.push({ level: "warn", text: `Mentions ${conditions.join(", ")}, which the brief doesn't. Make sure it belongs in this post.` });
-      // Links and email addresses block the hand-off; something that looks like a phone number is a warning (a long
-      // number can also be a date or a code), so a reviewer still has to look at it.
-      const contacts = unsourcedContacts(caption, `${brief}\n${brand.name}\n${brand.doList.join("\n")}`);
+      // Links and email addresses the AI made up block the hand-off; something that looks like a phone number is a
+      // warning (a long number can also be a date or a code), so a reviewer still has to look at it. The brand's own
+      // site, health authorities (fda.gov.ph, doh.gov.ph, who.int) and links in the notes are fine; a link copied from
+      // the news-feed part of the notes is not. A caption a person wrote or edited gets a warning instead of a block:
+      // they put the link there on purpose.
+      const { unsourced: contacts, checkPage } = reviewContacts(caption, `${withoutNews(brief)}\n${brandSource(brand)}`, brand.name);
       const sure = contacts.filter((c) => !isPhoneLike(c));
       const phones = contacts.filter(isPhoneLike);
       if (sure.length)
-        issues.push({
-          level: "bad",
-          text: `Has ${sure.map((c) => `"${c}"`).join(", ")}, which isn't in the notes. A person has to check every link and email address: take it out, or add it to the notes if it's right.`,
-        });
+        issues.push(
+          item.caption_by_person
+            ? { level: "warn", text: `Has ${sure.map((c) => `"${c}"`).join(", ")}, which isn't in the notes. Open it to make sure it's right before this goes out.` }
+            : {
+                level: "bad",
+                text: `Has ${sure.map((c) => `"${c}"`).join(", ")}, which isn't in the notes. A person has to check every link and email address: take it out, or add it to the notes if it's right.`,
+              },
+        );
+      if (checkPage.length)
+        issues.push({ level: "warn", text: `Has ${checkPage.map((c) => `"${c}"`).join(", ")}. The site is right, but open it to make sure this exact page or address exists.` });
       if (phones.length)
         issues.push({ level: "warn", text: `Has ${phones.map((c) => `"${c}"`).join(", ")}, which looks like a phone number and isn't in the notes. Check it's right, or take it out.` });
       const n = String(caption).split(/\s+/).filter((w) => /[\p{L}\d]/u.test(w)).length;
@@ -675,7 +789,7 @@ function styleBlock(style: StyleProfile): string {
 }
 
 /** Problems with a caption the Caption Bot writes again for: off the brief, or well short of the Team rules. */
-function captionProblems(c: { caption: string; keywords: string[] }, brief: string, rules: CaptionRules, known = ""): string[] {
+function captionProblems(c: { caption: string; keywords: string[] }, brief: string, rules: CaptionRules, known = "", brandName = ""): string[] {
   const out: string[] = [];
   const conditions = offBriefConditions(c.caption, brief);
   if (conditions.length) out.push(`It mentions ${conditions.join(", ")}, which the notes don't. This post isn't about that: take it out.`);
@@ -685,12 +799,13 @@ function captionProblems(c: { caption: string; keywords: string[] }, brief: stri
   if (n < rules.words * 0.7) out.push(`It's only ${n} words. Write about ${rules.words} words, using every detail in the notes.`);
   if (c.keywords.length < rules.keywordCount * 0.6)
     out.push(`It has only ${c.keywords.length} search keyword phrases. Work in and list ${rules.keywordCount}, all about this post's topic.`);
-  const contacts = unsourcedContacts(c.caption, `${brief}\n${known}`);
+  // A link from the news-feed part of the notes doesn't count as given: the AI is told never to copy those.
+  const contacts = unsourcedContacts(c.caption, `${withoutNews(brief)}\n${known}`, brandName);
   if (contacts.length) out.push(`It has ${contacts.map((x) => `"${x}"`).join(", ")}, which isn't in the notes. Never make up links, phone numbers or email addresses: take it out.`);
   return out;
 }
 
-export async function writeCaption(item: Row, opts: { rules?: CaptionRules; batchName?: string } = {}) {
+export async function writeCaption(item: Row, opts: { rules?: CaptionRules; batchName?: string; signal?: AbortSignal } = {}) {
   const [brand, style] = await Promise.all([getBrand(), getStyle()]);
   const rules = opts.rules ?? (await getRules());
   // The Caption Bot listens to the video: what's said in it counts as much as the creator's notes.
@@ -738,6 +853,7 @@ export async function writeCaption(item: Row, opts: { rules?: CaptionRules; batc
       effort: "medium",
       maxTokens: Math.round(rules.words * 1.8) + 220 + rules.keywordCount * 12,
       timeoutMs: Math.max(env.OLLAMA_TIMEOUT_MS, 120_000),
+      signal: opts.signal,
     });
     const raw = fixBrandName(String(out.caption ?? ""), brand.name);
     // Hashtags belong in the hashtag list (the publisher appends them), never inside the caption text, or they'd be
@@ -768,12 +884,12 @@ export async function writeCaption(item: Row, opts: { rules?: CaptionRules; batc
 
   let best = await attempt([], 0.75);
   // The brand's own name and guidelines may give its website or number: those aren't made up.
-  const known = `${brand.name}\n${brand.doList.join("\n")}`;
-  let problems = best.caption ? captionProblems(best, brief, rules, known) : ["It was empty."];
+  const known = brandSource(brand);
+  let problems = best.caption ? captionProblems(best, brief, rules, known, brand.name) : ["It was empty."];
   // One more try when the caption wandered off the brief or fell well short of the Team rules; keep the better one.
-  if (problems.length) {
+  if (problems.length && !opts.signal?.aborted) {
     const second = await attempt(problems, 0.6).catch(() => null);
-    const secondProblems = second?.caption ? captionProblems(second, brief, rules, known) : null;
+    const secondProblems = second?.caption ? captionProblems(second, brief, rules, known, brand.name) : null;
     if (second && secondProblems && (secondProblems.length < problems.length || !best.caption)) {
       best = second;
       problems = secondProblems;
@@ -791,7 +907,7 @@ async function captionOne(item: Row, rules: CaptionRules) {
     // A new caption makes the last check, and any Editor Bot suggestion made from the old one, out of date.
     await tx(async (db) => {
       const changed = await q(
-        `UPDATE bot_items SET title=$2, caption=$3, keywords=$4, hashtags=$5, caption_error=NULL, issues='[]'::jsonb, updated_at=now()
+        `UPDATE bot_items SET title=$2, caption=$3, keywords=$4, hashtags=$5, caption_error=NULL, caption_by_person=false, issues='[]'::jsonb, updated_at=now()
          WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
         [item.id, item.title?.trim() ? item.title : c.title, c.caption, c.keywords, c.hashtags],
         db,
@@ -838,7 +954,10 @@ export async function trainStyle(samples: string[], userId: number) {
 // ---------------------------------------------------------------- the runner ("Run all bots")
 
 export async function startRun(batchId: number, userId: number, opts: { steps: ("caption" | "edit" | "schedule" | "check")[]; recaption?: boolean }): Promise<RunState> {
-  const ctl = await claimRun(batchId, opts.steps[0], userId, "Getting started");
+  const usesAi = opts.steps.includes("caption") || opts.steps.includes("edit");
+  // An AI run is stored under its first AI step, so it counts as this person's AI run from the start.
+  const first = usesAi ? (opts.steps.includes("caption") ? "caption" : "edit") : opts.steps[0];
+  const ctl = await claimRun(batchId, first, userId, "Getting started", { oneAiRun: usesAi });
   void (async () => {
     try {
       if (opts.steps.includes("caption")) {
@@ -929,7 +1048,7 @@ async function editStep(batchId: number, userId: number, ctl: RunCtl) {
       if (!ok) stillShort++;
       if (s.autoRevise) {
         await tx(async (c) => {
-          const changed = await q("UPDATE bot_items SET caption=$2, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND caption=$3 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id", [item.id, r.text, item.caption], c);
+          const changed = await q("UPDATE bot_items SET caption=$2, caption_by_person=false, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND caption=$3 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id", [item.id, r.text, item.caption], c);
           if (!changed.length) return;
           await q(
             "INSERT INTO content_revisions (bot_item_id, before_text, after_text, results_before, results_after, status, created_by, decided_at) VALUES ($1,$2,$3,$4,$5,'auto',$6,now())",

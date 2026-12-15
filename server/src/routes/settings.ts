@@ -136,7 +136,7 @@ settingsRouter.put("/consent", requirePerm("settings.manage"), async (req, res) 
   // only notices a change by its version, so the same version must always mean the same words.
   const current = await getConsent();
   if (b.text.trim() !== current.text.trim() && b.version.trim() === current.version.trim())
-    throw badRequest("version: The wording changed, so give it a new version (for example today's date). People who agreed to the old wording keep that record.");
+    throw badRequest("The wording changed, so give it a new version (for example today's date). People who agreed to the old wording keep that record.");
   await setSetting("consent", b, req.user!.id);
   await audit(req, "settings.consent_updated", "settings", "consent", { version: b.version });
   res.json({ consent: b });

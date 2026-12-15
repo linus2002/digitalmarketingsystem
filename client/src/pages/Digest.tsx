@@ -77,10 +77,11 @@ export function DigestPage() {
   async function writeNow(week?: string) {
     setStarting(true);
     try {
-      const r = await api<{ week: string }>("/reports/digests", { body: week ? { week } : {} });
+      const r = await api<{ week: string; started?: boolean }>("/reports/digests", { body: week ? { week } : {} });
       const before = list.data?.digests.find((d) => d.week_start.slice(0, 10) === r.week);
       setWaitingFor({ week: r.week, since: before?.updated_at ?? null, sawWriting: false, asked: Date.now() });
-      toast.ok("Writing the digest", "This can take a few minutes with the local AI. You can keep working; it opens when ready.");
+      if (r.started === false) toast.ok("This digest is already being written", "It opens here when it's ready.");
+      else toast.ok("Writing the digest", "This can take a few minutes with the local AI. You can keep working; it opens when ready.");
       list.reload();
     } catch (e) {
       toast.err("Couldn't start the digest", (e as Error).message);

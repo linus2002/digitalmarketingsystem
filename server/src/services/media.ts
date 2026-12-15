@@ -220,9 +220,11 @@ export async function reopenPostsUsing(mediaId: number, userId: number | null, w
     );
     if (locked) throw new HttpError(409, `This video is already posted (or being posted), so its ${what} can't change.`);
     // Whoever changes what the video says is one of its editors (so they don't approve it too), and a sign-off of the
-    // old wording no longer counts.
+    // old wording no longer counts. updated_at stays: it's the version the post's editor saves against, and nothing
+    // the writer typed changed, so their next save mustn't be refused as "someone else changed this post". (The
+    // sign-off covers the subtitles by its signature anyway, so it could never count for the new ones.)
     await q(
-      "UPDATE posts SET last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL, updated_at=now() WHERE media_id=$1 AND status IN ('draft','changes_requested')",
+      "UPDATE posts SET last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL WHERE media_id=$1 AND status IN ('draft','changes_requested')",
       [mediaId, userId],
       c,
     );

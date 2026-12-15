@@ -12,8 +12,11 @@ interface ToastItem {
   action?: { label: string; onClick: () => void };
   /** How long it stays, in ms. */
   ms?: number;
-  /** Called when it goes without its action being pressed (timed out, dismissed or pushed out by newer toasts). */
-  onGone?: () => void;
+  /**
+   * Called when it goes without its action being pressed (timed out, dismissed, pushed out by newer toasts, or the
+   * person signing out). It may return a promise: signing out waits for it, so the change goes with this session.
+   */
+  onGone?: () => void | Promise<unknown>;
 }
 
 const Ctx = createContext<(t: Omit<ToastItem, "id">) => void>(() => undefined);
@@ -26,7 +29,7 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const paused = useRef(false);
   const hover = useRef(false);
   const focus = useRef(false);
-  const gone = useRef(new Map<number, () => void>());
+  const gone = useRef(new Map<number, () => void | Promise<unknown>>());
   const withAction = useRef(new Set<number>());
   const remove = useCallback((id: number, viaAction = false) => {
     window.clearTimeout(timers.current.get(id)?.timer);
@@ -86,17 +89,32 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       }
     });
   };
-  // Signing out: every message goes, without running its "after Undo time" step (that session is over).
+  // Signing out: every message goes. One with Undo can't be undone any more, so the change it was holding back is made
+  // now, while the session is still open ("app-signing-out" comes before the sign-out request, which waits for these).
   useEffect(() => {
-    const clear = () => {
+    const clear = (e: Event) => {
+      const waits = (e as CustomEvent<{ waits?: Promise<unknown>[] } | null>).detail?.waits;
+      const steps = [...gone.current.values()];
       timers.current.forEach((x) => window.clearTimeout(x.timer));
       timers.current.clear();
       gone.current.clear();
       withAction.current.clear();
       setItems([]);
+      for (const step of steps) {
+        try {
+          const p = step();
+          if (p && typeof (p as Promise<unknown>).then === "function") waits?.push(Promise.resolve(p).catch(() => undefined));
+        } catch {
+          // One failing step doesn't stop the others.
+        }
+      }
     };
+    window.addEventListener("app-signing-out", clear);
     window.addEventListener("app-signed-out", clear);
-    return () => window.removeEventListener("app-signed-out", clear);
+    return () => {
+      window.removeEventListener("app-signing-out", clear);
+      window.removeEventListener("app-signed-out", clear);
+    };
   }, []);
   // A toast with focus in it was closed (Undo or ×): no blur event comes for a removed button, so check here.
   const stack = useRef<HTMLDivElement>(null);
@@ -177,7 +195,7 @@ export function useToast() {
        * A message with an Undo button, shown for `ms` (default 6 seconds; longer while the pointer or focus is on it).
        * `onGone` runs when it closes without Undo, so the change is made only once Undo can no longer be pressed.
        */
-      undo: (title: string, onUndo: () => void, ms = 6000, onGone?: () => void) => push({ title, action: { label: "Undo", onClick: onUndo }, ms, onGone }),
+      undo: (title: string, onUndo: () => void, ms = 6000, onGone?: () => void | Promise<unknown>) => push({ title, action: { label: "Undo", onClick: onUndo }, ms, onGone }),
     }),
     [push],
   );

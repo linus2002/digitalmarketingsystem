@@ -223,7 +223,8 @@ export function AnalyticsPage() {
           )}
           {/* One name per number, explained once: reach is people, views are times shown. */}
           <p className="note mt0" style={{ marginTop: 8 }}>
-            Reach: how many people saw it. Views: how many times it was shown (one person can see it more than once).
+            Reach: how many people saw it. Views: how many times it was shown (one person can see it more than once). Posts older than 90 days keep the
+            figures from their last sync: they aren't updated any more.
           </p>
           <div className="board mt24">
             <div className="spread" style={{ marginBottom: 12 }}>

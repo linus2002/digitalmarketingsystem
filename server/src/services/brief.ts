@@ -149,8 +149,9 @@ export async function gatherBrief(day: string): Promise<BriefStats> {
   const open = (d: string) => !have.has(d) && !noPost.has(d);
   const emptyDays = days.slice(0, 3).filter(open);
   const gapDays = days.slice(3).filter(open);
-  const lead = (await getScheduling()).awarenessLeadDays || 21;
-  const upcoming = (await upcomingEvents(lead).catch(() => []))
+  // 0 means awareness reminders are off: no awareness ideas in the brief either.
+  const lead = (await getScheduling()).awarenessLeadDays ?? 21;
+  const upcoming = (lead > 0 ? await upcomingEvents(lead).catch(() => []) : [])
     .filter((e) => e.kind === "health" && !e.planned)
     .slice(0, 3)
     .map((e) => ({ title: e.title, start: e.start, inDays: e.inDays }));
@@ -207,6 +208,8 @@ export interface BriefAction {
   status: ActionStatus;
   decidedBy?: string | null;
   decidedAt?: string | null;
+  /** Post ideas sent to the bots: the batch they went to (ideas approved at different times can go to different batches). */
+  batchId?: number | null;
 }
 
 /** Post ideas and tasks, worked out from the numbers. Post ideas only when there are days to fill. */
@@ -507,7 +510,7 @@ export async function approveIdeas(briefId: number, ids: string[], user: { id: n
     }
     await q("UPDATE bot_batches SET checked_at=NULL, updated_at=now() WHERE id=$1", [batchId], c);
     const at = new Date().toISOString();
-    const actions = b.actions.map((a) => (picked.includes(a) ? { ...a, status: "approved" as const, decidedBy: user.name, decidedAt: at } : a));
+    const actions = b.actions.map((a) => (picked.includes(a) ? { ...a, status: "approved" as const, decidedBy: user.name, decidedAt: at, batchId } : a));
     await q("UPDATE briefs SET actions=$2, batch_id=$3, updated_at=now() WHERE id=$1", [briefId, JSON.stringify(actions), batchId], c);
     return { batchId, count: picked.length };
   });

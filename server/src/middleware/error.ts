@@ -1,10 +1,13 @@
 import type { NextFunction, Request, Response } from "express";
-import { HttpError } from "../lib/http.js";
+import { ZodError } from "zod";
+import { HttpError, zodToHttp } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 import { isProd } from "../config/env.js";
 
 // eslint-disable-next-line @typescript-eslint/no-unused-vars
 export function errorHandler(err: unknown, req: Request, res: Response, _next: NextFunction) {
+  // A check that ran outside parse(): the same plain-words 400, not a 500.
+  if (err instanceof ZodError) err = zodToHttp(err, req.body);
   if (err instanceof HttpError) {
     res.status(err.status).json({ error: err.message, details: err.details });
     return;

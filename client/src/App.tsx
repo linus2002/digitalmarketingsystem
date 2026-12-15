@@ -55,11 +55,20 @@ function NotFound() {
   );
 }
 
-/** /login while signed in: home, unless this is the way out while signing out (then nothing, for a moment). */
+/**
+ * /login while signed in: home, unless this tab is signing out right now (then "Signing out…" for a moment). Only a
+ * sign-out under way in this tab counts: after a reload the person is simply signed in, and goes home.
+ */
 function SignedInLogin() {
-  const loc = useLocation();
-  if ((loc.state as { signingOut?: boolean } | null)?.signingOut) return null;
-  return <Navigate to="/" replace />;
+  const { signingOut } = useAuth();
+  useDocTitle("Signing out");
+  if (!signingOut) return <Navigate to="/" replace />;
+  return (
+    <div className="signing-out" role="status" aria-live="polite">
+      <span className="spin" aria-hidden="true" />
+      Signing out…
+    </div>
+  );
 }
 
 /** Shows the page only to roles that have `perm` (or any of `anyOf`). Pages set their own tab title through PageHead. */
@@ -72,7 +81,7 @@ function Guard({ perm, anyOf, children }: { perm?: string; anyOf?: string[]; chi
 
 /** Shown over the current page when the session ends, so nothing typed into it is lost. */
 function SessionExpiredDialog() {
-  const { user, login, logout } = useAuth();
+  const { user, login, logout, signingOut } = useAuth();
   const [email, setEmail] = useState(user?.email ?? "");
   const [password, setPassword] = useState("");
   const [error, setError] = useState<string | null>(null);
@@ -112,7 +121,7 @@ function SessionExpiredDialog() {
             <Button variant="quiet" onClick={() => setConfirmOut(false)}>
               Back
             </Button>
-            <Button variant="danger" onClick={() => void logout({ confirmed: true })}>
+            <Button variant="danger" loading={signingOut} onClick={() => void logout({ confirmed: true })}>
               Sign out
             </Button>
           </>
@@ -242,7 +251,7 @@ function PerRecord({ children }: { children: ReactNode }) {
 
 /** Shown instead of the app until someone signed in with a password an administrator set chooses their own. */
 function FirstPasswordPage() {
-  const { user, refresh, logout } = useAuth();
+  const { user, refresh, logout, signingOut } = useAuth();
   useDocTitle("Choose your password");
   return (
     <main className="first-pw">
@@ -258,7 +267,7 @@ function FirstPasswordPage() {
         {/* Lined up with the form's button, on the left. */}
         <div className="row">
           {/* Nothing else on screen can be saved meanwhile (the page behind, if any, can't be reached), so straight out. */}
-          <Button variant="quiet" icon="logout" onClick={() => void logout({ confirmed: true })}>
+          <Button variant="quiet" icon="logout" loading={signingOut} onClick={() => void logout({ confirmed: true })}>
             Sign out
           </Button>
         </div>

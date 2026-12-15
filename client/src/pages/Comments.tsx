@@ -32,6 +32,8 @@ interface Comment {
   handled_at: string | null;
   error: string | null;
   commented_at: string;
+  /** Deleted on the platform by the person who wrote it: it can't be answered or reopened. */
+  removed_at?: string | null;
 }
 interface Data {
   comments: Comment[];
@@ -50,6 +52,8 @@ const PLATFORM_NAME = { facebook: "Facebook", instagram: "Instagram", youtube: "
 const PRIVATE_REPLY_MS = 7 * 86_400_000;
 /** Comments per page of the list. */
 const PAGE = 200;
+/** The most the server lists at once (its limit); past this, another tab or platform narrows the list. */
+const MAX_ROWS = 2000;
 
 export function CommentsPage() {
   const toast = useToast();
@@ -177,9 +181,13 @@ export function CommentsPage() {
                 Showing the {sort === "oldest" ? "oldest" : "newest"} {d.comments.length} of {d.total}.
                 {sort === "newest" && " Choose Oldest first to see the ones waiting longest."}
               </span>
-              <Button size="sm" loading={data.loading} onClick={() => setLimit((n) => n + PAGE)}>
-                Show more
-              </Button>
+              {limit < MAX_ROWS ? (
+                <Button size="sm" loading={data.loading} onClick={() => setLimit((n) => Math.min(n + PAGE, MAX_ROWS))}>
+                  Show more
+                </Button>
+              ) : (
+                <span className="muted small">That's as many as can be shown at once. Choose a platform or another tab to narrow the list.</span>
+              )}
             </div>
           )}
         </div>
@@ -198,7 +206,9 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
   // The exact text, shown in the confirmation before it's sent.
   const privateText = useLoad(() => (confirmPrivate ? api<{ text: string }>("/comments/private-reply-text") : Promise.resolve(null)), [confirmPrivate]);
   const name = PLATFORM_NAME[c.platform];
-  const open = c.status === "open";
+  const removed = !!c.removed_at;
+  // A comment deleted on the platform can't be answered, hidden or reopened.
+  const open = c.status === "open" && !removed;
   const privateOk = c.platform !== "youtube" && !c.private_reply_at && Date.now() - new Date(c.commented_at).getTime() < PRIVATE_REPLY_MS;
   const publicBlocked = c.needs_review && !canReview;
   const note = testMode ? " (test mode: not sent)" : "";
@@ -352,6 +362,8 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                 </Button>
               )}
               </>
+            ) : removed ? (
+              <p className="sub cm-why">Deleted by the person who wrote it, so there's nothing to answer.</p>
             ) : (
               <div className="cm-actions">
                 <Button size="sm" variant="quiet" icon="refresh" loading={busy === "reopen"} onClick={() => act("reopen", "status", { status: "open" }, "Moved back to open")}>

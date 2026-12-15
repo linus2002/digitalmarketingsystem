@@ -51,7 +51,7 @@ campaignsRouter.get("/:id", requirePerm("posts.view"), async (req, res) => {
 
 campaignsRouter.post("/", requirePerm("campaigns.manage"), async (req, res) => {
   const b = parse(body, req.body);
-  if (b.start_date && b.end_date && b.end_date < b.start_date) throw badRequest("end_date: The end date can't be before the start date.");
+  if (b.start_date && b.end_date && b.end_date < b.start_date) throw badRequest("The end date can't be before the start date.");
   const c = await one(
     "INSERT INTO campaigns (name, objective, description, start_date, end_date, status, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
     [b.name, b.objective ?? null, b.description ?? null, b.start_date ?? null, b.end_date ?? null, b.status ?? "planned", req.user!.id],
@@ -67,7 +67,7 @@ campaignsRouter.patch("/:id", requirePerm("campaigns.manage"), async (req, res) 
   if (!current) throw notFound("Campaign");
   const start = "start_date" in b ? (b.start_date ?? null) : current.start_date;
   const end = "end_date" in b ? (b.end_date ?? null) : current.end_date;
-  if (start && end && end < start) throw badRequest("end_date: The end date can't be before the start date.");
+  if (start && end && end < start) throw badRequest("The end date can't be before the start date.");
   // "key in body" so a field sent as null is cleared, while a field left out is kept.
   const c = await one(
     `UPDATE campaigns SET name=COALESCE($2,name),

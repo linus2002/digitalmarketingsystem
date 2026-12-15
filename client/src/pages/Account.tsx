@@ -2,6 +2,7 @@ import { useState, type FormEvent } from "react";
 import { api } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../components/Toast";
+import { LeaveGuard } from "../components/LeaveGuard";
 import { Alert, Avatar, Button, PageHead, TextField } from "../components/ui";
 
 /** The signed-in person's own account: who they are, and changing their password. */
@@ -41,7 +42,8 @@ export function AccountPage() {
           <h2 id="acct-pw" className="section" style={{ marginBottom: 14 }}>
             Change password
           </h2>
-          <PasswordForm />
+          {/* Leaving with a half-typed new password (a link, Back, or Sign out above) asks first. */}
+          <PasswordForm guardLeave />
         </section>
       </div>
     </>
@@ -49,7 +51,18 @@ export function AccountPage() {
 }
 
 /** Changing your own password (also the first sign-in step when an administrator set it). */
-export function PasswordForm({ onDone, currentLabel = "Current password", autoFocus }: { onDone?: () => void; currentLabel?: string; autoFocus?: boolean }) {
+export function PasswordForm({
+  onDone,
+  currentLabel = "Current password",
+  autoFocus,
+  guardLeave = false,
+}: {
+  onDone?: () => void;
+  currentLabel?: string;
+  autoFocus?: boolean;
+  /** Ask before leaving the page while something is typed. Off where the form is shown over another page (that page has its own). */
+  guardLeave?: boolean;
+}) {
   const toast = useToast();
   const [current, setCurrent] = useState("");
   const [next, setNext] = useState("");
@@ -87,6 +100,7 @@ export function PasswordForm({ onDone, currentLabel = "Current password", autoFo
 
   return (
           <form className="stackv" onSubmit={submit} noValidate>
+            {guardLeave && <LeaveGuard when={!!(current || next || confirm)} message="Your new password isn't saved yet. Leave without changing it?" />}
             {error && <Alert tone="bad">{error}</Alert>}
             <TextField label={currentLabel} type="password" autoComplete="current-password" autoFocus={autoFocus} value={current} onChange={(e) => setCurrent(e.target.value)} error={errs.current} />
             <TextField

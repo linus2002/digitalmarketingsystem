@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { one, q, type Row } from "../lib/db.js";
 import { getBrand } from "../lib/settings.js";
 import { notOwnWorkSql, rolesWith } from "./fourEyes.js";
-import { checkCompliance, complianceSig, type ComplianceIssue, topicDisclaimersFor } from "./guardrails.js";
+import { checkCompliance, complianceSig, type ComplianceIssue, plainText, topicDisclaimersFor } from "./guardrails.js";
 import { getCreds, PLATFORM_LABEL, type PlatformId } from "./platforms/index.js";
 import { composeMessage } from "./publisher.js";
 import { isListening } from "./transcribe.js";
@@ -45,8 +46,64 @@ const DISCLAIMER_RULES = new Set(["topic_disclaimer", "disclaimer"]);
  */
 const TITLE_SHOWN = new Set(["youtube"]);
 
-/** What a sign-off covers of one blocking issue: its rule and the words that triggered it. */
+/** One blocking issue by its rule and the words that triggered it (any case: "Cancer" and "cancer" are one issue). */
 export const issueKey = (i: Pick<ComplianceIssue, "rule" | "match">) => `${i.rule}|${(i.match ?? "").toLowerCase()}`;
+
+/** Rules about a disclaimer the post must carry: a sign-off covers them only for the disclaimer wording it saw. */
+const NEEDS_DISCLAIMER = new Set(["topic_disclaimer", "disclaimer", "story_caption", "tiktok_drafts"]);
+const SEP = "\u001f";
+const fold = (t: string) => plainText(t).toLowerCase().replace(/\s+/g, " ").trim();
+const shortHash = (t: string) => createHash("sha256").update(fold(t)).digest("hex").slice(0, 16);
+
+/**
+ * What a sign-off covers of one blocking issue: the issue (issueKey), the platforms it applies to (a sign-off doesn't
+ * cover a platform added later) and, for disclaimer rules, the disclaimer wording required (a changed disclaimer in
+ * the brand rules needs a new sign-off).
+ */
+function coverKey(i: ComplianceIssue, platforms: string[], need: string): string {
+  const parts = [issueKey(i), `p=${[...new Set(platforms)].sort().join(",")}`];
+  if (NEEDS_DISCLAIMER.has(i.rule)) parts.push(`d=${shortHash(need)}`);
+  return parts.join(SEP);
+}
+
+/** "Facebook, Instagram: Uses …" -> the platforms named (null: none named, so it was every platform) and the text. */
+function splitLabel(text: string): { ps: string[] | null; body: string } {
+  const m = /^([^:"]+): (.*)$/s.exec(text);
+  const labels = new Map(Object.entries(PLATFORM_LABEL).map(([id, l]) => [String(l).toLowerCase(), id]));
+  const ps = m ? m[1].split(", ").map((l) => labels.get(l.trim().toLowerCase())) : null;
+  if (!m || !ps || ps.some((p) => !p)) return { ps: null, body: fold(text) };
+  return { ps: ps as string[], body: fold(m[2]) };
+}
+
+/**
+ * Whether a sign-off's record covers one blocking issue now. Sign-offs from before platforms and disclaimer wording were
+ * recorded are read as tolerantly as is safe: by rule and wording in any case, or by the problem's text (any case);
+ * disclaimer problems only by their text, which quotes the disclaimer and names the platforms it was for.
+ */
+function covers(s: { blocks?: string[]; issues?: string[] }, i: ComplianceIssue, cover: string): boolean {
+  const byText = () => {
+    const now = splitLabel(i.text);
+    return (s.issues ?? []).some((t) => {
+      const was = splitLabel(t);
+      if (was.body !== now.body) return false;
+      // Signed off for every platform then (no names), or for at least the platforms it applies to now.
+      return !was.ps || (!!now.ps && now.ps.every((p) => was.ps!.includes(p)));
+    });
+  };
+  if (!s.blocks) return byText();
+  const [base, pPart, dPart] = cover.split(SEP);
+  return s.blocks.some((e) => {
+    const [eBase, ePart, eD] = e.split(SEP);
+    if (eBase.toLowerCase() !== base) return false;
+    // A sign-off made before platforms were recorded: other rules by rule and wording; disclaimer rules by their text.
+    if (ePart === undefined) return NEEDS_DISCLAIMER.has(i.rule) ? byText() : true;
+    const signedFor = ePart.slice(2).split(",").filter(Boolean);
+    const nowFor = pPart.slice(2).split(",").filter(Boolean);
+    // A platform added since needs a new sign-off.
+    if (!nowFor.every((p) => signedFor.includes(p))) return false;
+    return dPart === undefined || dPart === eD;
+  });
+}
 
 /**
  * The compliance check on the post as it would be published, and whether the pharmaceutical team signed off this exact
@@ -90,35 +147,45 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
     let list = withTitle;
     if (!u.titled && post.title) {
       const body = checkCompliance([u.text, subs.text].filter(Boolean).join("\n"), brand).filter((i) => DISCLAIMER_RULES.has(i.rule));
-      list = [...withTitle, ...body.filter((b) => !withTitle.some((w) => w.rule === b.rule && (w.match ?? "") === (b.match ?? "")))];
+      list = [...withTitle, ...body.filter((b) => !withTitle.some((w) => issueKey(w) === issueKey(b)))];
     }
     for (const i of list) {
-      const k = `${i.rule}|${i.level}|${i.match ?? ""}|${i.text}`;
+      const k = `${issueKey(i)}|${i.level}|${i.text.toLowerCase()}`;
       const f = found.get(k) ?? { issue: i, where: [] };
       f.where.push(u.ps);
       found.set(k, f);
     }
   }
-  const issues: (ComplianceIssue & { signedOff?: boolean })[] = [...found.values()].map(({ issue, where }) =>
-    where.length === units.size || where.some((w) => !w.length) ? issue : { ...issue, text: `${label(where.flat())}: ${issue.text}` },
-  );
+  // The platforms each issue applies to and, for disclaimer rules, the disclaimer wording it asks for: what a sign-off covers.
+  const scope = new Map<ComplianceIssue, { ps: string[]; need: string }>();
+  const issues: (ComplianceIssue & { signedOff?: boolean })[] = [...found.values()].map(({ issue, where }) => {
+    const all = where.length === units.size || where.some((w) => !w.length);
+    const out = all ? issue : { ...issue, text: `${label(where.flat())}: ${issue.text}` };
+    scope.set(out, { ps: where.flat(), need: issue.add ?? issue.text });
+    return out;
+  });
   // Formats that publish no caption at all: a disclaimer the topic needs would never be seen (Instagram Story), or the
   // caption is typed in the TikTok app where nothing here checks it (TikTok drafts).
   const needs = topicDisclaimersFor([post.title, ...[...units.values()].map((u) => u.text), subs.text].filter(Boolean).join("\n"), brand);
   if (needs.length) {
     const what = needs.map((n) => `"${n.text}"`).join(" and ");
+    const need = needs.map((n) => n.text).join("\n");
+    const add = (i: ComplianceIssue, p: string) => {
+      issues.push(i);
+      scope.set(i, { ps: [p], need });
+    };
     if (platforms.includes("instagram") && post.ig_format === "story")
-      issues.push({ rule: "story_caption", level: "block", match: needs[0].topic, text: `Instagram Stories go out without a caption, so the required ${what} won't be on it.`, fix: "Post it to the Instagram feed instead, or ask the pharmaceutical team to sign it off." });
+      add({ rule: "story_caption", level: "block", match: needs[0].topic, text: `Instagram Stories go out without a caption, so the required ${what} won't be on it.`, fix: "Post it to the Instagram feed instead, or ask the pharmaceutical team to sign it off." }, "instagram");
     if (platforms.includes("tiktok") && (pre.tiktokInbox ?? (await getCreds("tiktok")).mode === "inbox"))
-      issues.push({ rule: "tiktok_drafts", level: "block", match: needs[0].topic, text: `TikTok is set to "Send to TikTok drafts": the caption is typed in the TikTok app and isn't checked here, so the required ${what} could be left out.`, fix: "Ask the pharmaceutical team to sign it off, and make sure whoever finishes it in TikTok adds the disclaimer." });
+      add({ rule: "tiktok_drafts", level: "block", match: needs[0].topic, text: `TikTok is set to "Send to TikTok drafts": the caption is typed in the TikTok app and isn't checked here, so the required ${what} could be left out.`, fix: "Ask the pharmaceutical team to sign it off, and make sure whoever finishes it in TikTok adds the disclaimer." }, "tiktok");
   }
   issues.sort((a, b) => (a.level === b.level ? 0 : a.level === "block" ? -1 : 1));
   const s = post.compliance_signoff as { sig?: string; blocks?: string[]; issues?: string[] } | null;
   const signoff = s ? { ...s, valid: s.sig === complianceSig(post, subs.text) } : null;
-  // A sign-off covers the problems it was given for (by rule and wording; older sign-offs by the problem's text).
-  for (const i of issues)
-    if (i.level === "block") i.signedOff = !!signoff?.valid && (s!.blocks ? s!.blocks.includes(issueKey(i)) : (s!.issues ?? []).includes(i.text));
   const blocking = issues.filter((i) => i.level === "block");
+  const keys = blocking.map((i) => coverKey(i, scope.get(i)?.ps ?? platforms, scope.get(i)?.need ?? i.text));
+  // A sign-off covers the problems it was given for, on the platforms and with the disclaimer wording it saw.
+  blocking.forEach((i, n) => (i.signedOff = !!signoff?.valid && covers(s!, i, keys[n])));
   const open = blocking.filter((i) => !i.signedOff);
   // Subtitles still being written: not a wording problem (nothing for the pharmaceutical team to sign off yet), but the
   // post waits until they're there and checked.
@@ -127,6 +194,8 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
     blocking: blocking.length,
     /** Blocking problems no valid sign-off covers: these stop approval, scheduling and publishing. */
     open: open.length,
+    /** What a sign-off given now would cover (one entry per blocking problem): stored with the sign-off. */
+    covers: keys,
     signoff,
     pending: subs.pending,
     pendingText: subs.pending ? PENDING_TEXT : null,

@@ -56,9 +56,30 @@ export interface RuleInput {
 }
 
 /**
+ * What today's compliance check says about a rule's wording: both what it posts in public and, if it sends one, the
+ * approved private message. Null when both pass.
+ */
+async function wordingIssue(r: { public_reply: string | null; private_reply: boolean }, privateText?: string): Promise<string | null> {
+  const brand = await getBrand();
+  const issues: string[] = [];
+  if (r.public_reply?.trim()) {
+    const text = r.public_reply.replace(/\{name\}/gi, "").replace(/\s+([,.!?])/g, "$1").trim();
+    const blocked = checkCompliance(text, brand, { brandDisclaimer: false }).filter((i) => i.level === "block");
+    if (blocked.length) issues.push(`the public reply: ${blocked[0].text}`);
+  }
+  if (r.private_reply) {
+    const text = privateText ?? (await systemText("comment.private_reply", null)).text;
+    const blocked = checkCompliance(text, brand, { brandDisclaimer: false }).filter((i) => i.level === "block");
+    if (blocked.length) issues.push(`the private message: ${blocked[0].text}`);
+  }
+  return issues.length ? `The compliance check blocks ${issues.join("; ")}`.slice(0, 600) : null;
+}
+
+/**
  * Public answers go out with nobody checking them, so they must pass the same compliance check as posts. A rule
  * being switched off sends nothing, so it is never held back by the check (wording blocked by a newer brand rule
- * must still be possible to turn off); it is checked again when it's switched on.
+ * must still be possible to turn off); it is checked again when it's switched on. The private message isn't edited
+ * here (it's a reply template), so a problem with it is noted on the rule rather than refusing the save.
  */
 async function checkWording(r: RuleInput) {
   const keywords = r.keywords.map((k) => k.trim()).filter(Boolean);
@@ -68,15 +89,16 @@ async function checkWording(r: RuleInput) {
     const blocking = checkCompliance(r.public_reply, await getBrand(), { brandDisclaimer: false }).filter((i) => i.level === "block");
     if (blocking.length) throw new HttpError(422, `The public reply can't be used as it is: ${blocking.map((i) => i.text).join(" ")}`);
   }
-  return { ...r, keywords, public_reply: r.public_reply?.trim() || null };
+  const clean = { ...r, keywords, public_reply: r.public_reply?.trim() || null };
+  return { ...clean, issue: await wordingIssue(clean) };
 }
 
 export async function createRule(input: RuleInput, userId: number) {
   const r = await checkWording(input);
   return one<CommentRule>(
-    `INSERT INTO comment_rules (name, keywords, platforms, public_reply, private_reply, enabled, created_by)
-     VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [r.name, r.keywords, r.platforms, r.public_reply, r.private_reply, r.enabled, userId],
+    `INSERT INTO comment_rules (name, keywords, platforms, public_reply, private_reply, enabled, created_by, compliance_issue)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING *`,
+    [r.name, r.keywords, r.platforms, r.public_reply, r.private_reply, r.enabled, userId, r.issue],
   );
 }
 
@@ -84,12 +106,31 @@ export async function updateRule(id: number, input: RuleInput) {
   const r = await checkWording(input);
   const row = await one<CommentRule>(
     `UPDATE comment_rules SET name=$2, keywords=$3, platforms=$4, public_reply=$5, private_reply=$6, enabled=$7, updated_at=now(),
-       compliance_issue = CASE WHEN $7 THEN NULL ELSE compliance_issue END
+       compliance_issue=$8
      WHERE id=$1 RETURNING *`,
-    [id, r.name, r.keywords, r.platforms, r.public_reply, r.private_reply, r.enabled],
+    [id, r.name, r.keywords, r.platforms, r.public_reply, r.private_reply, r.enabled, r.issue],
   );
   if (!row) throw new HttpError(404, "That rule no longer exists.");
   return row;
+}
+
+/**
+ * The rules as the settings screen shows them: each switched-on (or already flagged) rule is checked against
+ * today's compliance rules and reply template, so a warning appears when brand rules change and clears once the
+ * wording passes again, without waiting for a comment to come in.
+ */
+export async function listRulesChecked(): Promise<CommentRule[]> {
+  const rules = await listRules();
+  let privateText: string | undefined;
+  for (const rule of rules) {
+    if (!rule.enabled && !rule.compliance_issue) continue;
+    if (rule.private_reply) privateText ??= (await systemText("comment.private_reply", null)).text;
+    const issue = await wordingIssue(rule, privateText);
+    if (issue === rule.compliance_issue) continue;
+    await q("UPDATE comment_rules SET compliance_issue=$2 WHERE id=$1", [rule.id, issue]);
+    rule.compliance_issue = issue;
+  }
+  return rules;
 }
 
 export const deleteRule = (id: number) => q("DELETE FROM comment_rules WHERE id=$1", [id]);

@@ -6,7 +6,7 @@ import { audit } from "../lib/audit.js";
 import { errMsg, log } from "../lib/logger.js";
 import { requirePerm } from "../middleware/auth.js";
 import { aiRateLimit } from "../middleware/aiLimit.js";
-import { createDigest, lastWeekStart, mondayOf, writingWeeks } from "../services/digest.js";
+import { createDigest, lastWeekStart, mondayOf, writingWeeksAll } from "../services/digest.js";
 import { trackingProblem } from "../services/links.js";
 
 export const reportsRouter = Router();
@@ -17,13 +17,14 @@ reportsRouter.get("/digests", requirePerm("reports.view"), async (_req, res) => 
   const rows = await q(
     "SELECT id, week_start, week_end, summary->>'headline' AS headline, written_by, created_at, updated_at FROM digests ORDER BY week_start DESC LIMIT 52",
   );
-  res.json({ digests: rows, writing: writingWeeks(), lastWeek: lastWeekStart() });
+  // writing: weeks being written by any server copy, so the page waits for a write another copy took on.
+  res.json({ digests: rows, writing: await writingWeeksAll(), lastWeek: lastWeekStart() });
 });
 
 reportsRouter.get("/digests/:id", requirePerm("reports.view"), async (req, res) => {
   const row = await one("SELECT * FROM digests WHERE id=$1", [intParam(req.params.id)]);
   if (!row) throw notFound("Digest");
-  res.json({ digest: row, writing: writingWeeks() });
+  res.json({ digest: row, writing: await writingWeeksAll() });
 });
 
 /** Writes (or rewrites) a week's digest in the background: a local AI model can take a few minutes. */
@@ -35,7 +36,8 @@ reportsRouter.post("/digests", requirePerm("analytics.sync"), aiRateLimit(6, 60)
   if (start > lastWeekStart()) throw badRequest("That week isn't over yet. Digests cover full weeks, Monday to Sunday.");
   const yearAgo = new Date(Date.now() - 366 * 86_400_000).toISOString().slice(0, 10);
   if (start < yearAgo) throw badRequest("Digests can be written for the last 12 months.");
-  if (writingWeeks().includes(start)) return void res.status(202).json({ week: start, started: false });
+  // Already being written (here or by another server copy): the page waits for that one instead.
+  if ((await writingWeeksAll()).includes(start)) return void res.status(202).json({ week: start, started: false });
   void createDigest(start, req.user!.id, { notifyTeam: false }).catch((err) => log.error("Weekly digest failed", { week: start, error: errMsg(err) }));
   await audit(req, "report.digest_written", "digest", start);
   res.status(202).json({ week: start, started: true });
@@ -50,8 +52,8 @@ const rangeSchema = z.object({ from: optDate, to: optDate });
 function parseRange(query: unknown): { from: string; to: string } {
   const r = parse(rangeSchema, query);
   const to = r.to ?? phDay();
-  const from = r.from ?? phDay(-30);
-  if (from > to) throw badRequest("from: The start date can't be after the end date.");
+  const from = r.from ?? phDay(-27);
+  if (from > to) throw badRequest("The start date can't be after the end date.");
   return { from, to };
 }
 

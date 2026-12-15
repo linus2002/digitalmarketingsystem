@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router-dom";
 import { Icon, type IconName } from "./Icons";
 import { TopBar } from "./TopBar";
@@ -323,10 +323,11 @@ export function Layout() {
   }, [loadBadges]);
 
   // New page: close the drawer, start at the top, and move focus to the content for keyboard users. Back and Forward
-  // (POP) don't jump to the top, so the browser can bring back where the person was on that page.
+  // (POP) don't jump to the top: they go back to where the person was on that page (useScrollMemory).
   const navType = useNavigationType();
   const navTypeRef = useRef(navType);
   navTypeRef.current = navType;
+  useScrollMemory(loc.key, navType);
   useEffect(() => {
     setOpen(false);
     if (navTypeRef.current !== "POP") window.scrollTo(0, 0);
@@ -592,3 +593,105 @@ export function Layout() {
     </div>
   );
 }
+
+// ---------------------------------------------------------------- scroll memory
+
+const SCROLL_STORE = "scroll-positions";
+const SCROLL_KEEP = 50;
+
+function readScrolls(): Record<string, number> {
+  try {
+    const v = JSON.parse(sessionStorage.getItem(SCROLL_STORE) ?? "{}");
+    return v && typeof v === "object" ? (v as Record<string, number>) : {};
+  } catch {
+    return {};
+  }
+}
+
+/**
+ * Back and Forward return to where the person was on a page. Most lists load after the page appears, so the browser's
+ * own restoring (done at once, on a page that's still short) lands near the top. Instead, the position is kept for each
+ * history entry (this tab's sessionStorage, so it survives a reload too), and on Back/Forward it's restored once the
+ * page is tall enough: tried again on each frame for up to 1.5 seconds, and given up as soon as the person scrolls,
+ * clicks or types themselves. A new page (a link) still starts at the top (the effect in Layout).
+ */
+function useScrollMemory(key: string, navType: string) {
+  const positions = useRef<Record<string, number>>(readScrolls());
+  const keyRef = useRef(key);
+  // Updated before the browser can fire a scroll event for the new page (e.g. a shorter page clamping the position),
+  // so that can't overwrite where the person was on the page they left.
+  useLayoutEffect(() => {
+    keyRef.current = key;
+  }, [key]);
+
+  // Remember the position as the person scrolls (once a frame), and save it a moment later.
+  useEffect(() => {
+    if ("scrollRestoration" in history) history.scrollRestoration = "manual";
+    let frame = 0;
+    let saveTimer = 0;
+    const save = () => {
+      const all = positions.current;
+      const keys = Object.keys(all);
+      // Only the most recent entries: older ones are dropped.
+      for (const k of keys.slice(0, Math.max(0, keys.length - SCROLL_KEEP))) delete all[k];
+      try {
+        sessionStorage.setItem(SCROLL_STORE, JSON.stringify(all));
+      } catch {
+        // Storage full or blocked: positions are still kept for this visit.
+      }
+    };
+    const onScroll = () => {
+      if (frame) return;
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        const k = keyRef.current;
+        delete positions.current[k];
+        positions.current[k] = Math.round(window.scrollY);
+        window.clearTimeout(saveTimer);
+        saveTimer = window.setTimeout(save, 250);
+      });
+    };
+    window.addEventListener("scroll", onScroll, { passive: true });
+    window.addEventListener("pagehide", save);
+    return () => {
+      window.removeEventListener("scroll", onScroll);
+      window.removeEventListener("pagehide", save);
+      cancelAnimationFrame(frame);
+      window.clearTimeout(saveTimer);
+      save();
+      if ("scrollRestoration" in history) history.scrollRestoration = "auto";
+    };
+  }, []);
+
+  // Back or Forward (or a reload): go back to the remembered position once the page has grown tall enough.
+  useEffect(() => {
+    if (navType !== "POP") return;
+    const target = positions.current[key];
+    if (!target) return;
+    let stopped = false;
+    let frame = 0;
+    const started = performance.now();
+    const stop = () => {
+      stopped = true;
+      cancelAnimationFrame(frame);
+      for (const ev of USER_SCROLL_EVENTS) window.removeEventListener(ev, stop);
+    };
+    for (const ev of USER_SCROLL_EVENTS) window.addEventListener(ev, stop, { passive: true });
+    const attempt = () => {
+      if (stopped) return;
+      const room = document.documentElement.scrollHeight - window.innerHeight;
+      const timeUp = performance.now() - started > 1500;
+      if (room >= target || timeUp) {
+        window.scrollTo(0, Math.min(target, Math.max(0, room)));
+        stop();
+        return;
+      }
+      frame = requestAnimationFrame(attempt);
+    };
+    attempt();
+    return stop;
+  }, [key, navType]);
+}
+
+/** The person moving the page themselves: restoring the old position stops. */
+const USER_SCROLL_EVENTS = ["wheel", "touchstart", "keydown", "mousedown"] as const;

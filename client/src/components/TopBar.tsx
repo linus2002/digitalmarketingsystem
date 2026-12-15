@@ -170,7 +170,8 @@ function useNotifications() {
       () => {
         // Not undone, and not already sent on sign-out or close.
         const mine = ids.filter((id) => notificationClears.take(id));
-        if (mine.length) void api("/notifications/read", { method: "DELETE", body: { ids: mine } }).catch(() => undefined);
+        // Returned, so signing out waits for it.
+        if (mine.length) return api("/notifications/read", { method: "DELETE", body: { ids: mine } }).catch(() => undefined);
       },
     );
   }, [toast]);

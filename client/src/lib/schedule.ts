@@ -13,6 +13,9 @@ export interface CalEvent {
   note?: string | null;
   builtIn: boolean;
   yearly?: boolean;
+  /** The team's own dates: the saved first and last day (a yearly date's start/end are the shown year's). */
+  storedStart?: string;
+  storedEnd?: string;
 }
 export interface Upcoming extends CalEvent {
   inDays: number;

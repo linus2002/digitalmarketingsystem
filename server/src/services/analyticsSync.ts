@@ -28,6 +28,8 @@ export async function exclusiveSync<T>(fn: () => Promise<T>): Promise<T | null> 
 export const ANALYTICS_DAYS = 90;
 /** Most posts read per sync (each needs its own insight requests, from the same Graph allowance publishing uses). */
 export const MAX_SYNCED_POSTS = 100;
+/** Posts whose insights are read at the same time. */
+const POST_CONCURRENCY = 4;
 
 export async function syncAnalytics(days = ANALYTICS_DAYS) {
   const started = new Date();
@@ -40,7 +42,9 @@ export async function syncAnalytics(days = ANALYTICS_DAYS) {
     // When the cap was reached, older posts in the period weren't read: the page says from when post figures count.
     const capped = posts.length >= MAX_SYNCED_POSTS;
     const postsFrom = posts.length ? posts.map((p) => p.created_time).sort()[0] : null;
-    for (const p of posts) {
+    // A few posts at a time (each is one insights request now), so a sync doesn't take hundreds of round trips in a
+    // row, without using up the Graph allowance publishing shares.
+    const syncPost = async (p: (typeof posts)[number]) => {
       const ins = await objectInsights(p.id, env.META_POST_METRICS, { period: "lifetime" });
       ins.errors.forEach((e) => metricErrors.set(`post:${e.metric}`, e.error));
       const values: Record<string, number> = {};
@@ -72,7 +76,8 @@ export async function syncAnalytics(days = ANALYTICS_DAYS) {
         ],
       );
       postsSynced++;
-    }
+    };
+    for (let i = 0; i < posts.length; i += POST_CONCURRENCY) await Promise.all(posts.slice(i, i + POST_CONCURRENCY).map(syncPost));
 
     const page = await getMetaPage();
     const until = Math.floor(Date.now() / 1000);

@@ -31,6 +31,8 @@ interface Action {
   status: "pending" | "approved" | "done" | "skipped";
   decidedBy?: string | null;
   decidedAt?: string | null;
+  /** The bot batch this idea was sent to (older briefs don't have it: the brief's latest batch is used). */
+  batchId?: number | null;
 }
 interface BriefData {
   id: number;
@@ -86,7 +88,7 @@ export function BriefPage() {
    * Waiting for today's brief: done once it has been seen being written and then isn't any more. before: when today's
    * brief was last saved before we asked (null = there wasn't one), so a failed rewrite isn't taken for the old one.
    */
-  const [waiting, setWaiting] = useState<{ sawWriting: boolean; since: number; before: string | null } | null>(null);
+  const [waiting, setWaiting] = useState<{ sawWriting: boolean; since: number; serverSince: string | null; before: string | null } | null>(null);
 
   const writing = list.data?.writing ?? [];
   const todayDone = list.data?.briefs.some((b) => b.day === list.data?.today);
@@ -105,7 +107,9 @@ export function BriefPage() {
     }
     const row = list.data.briefs.find((b) => b.day === list.data!.today);
     const fresh = row && (row.updated_at ?? null) !== waiting.before;
-    const failed = list.data.failed && Date.parse(list.data.failed.at) >= waiting.since - 1000 ? list.data.failed : null;
+    // Both times are the server's (this computer's clock may be off).
+    const failed =
+      list.data.failed && waiting.serverSince && Date.parse(list.data.failed.at) >= Date.parse(waiting.serverSince) - 1000 ? list.data.failed : null;
     // Not seen being written yet: the list may still be from before the request (give it 20 seconds).
     if (!fresh && !failed && !waiting.sawWriting && Date.now() - waiting.since < 20_000) return;
     setWaiting(null);
@@ -124,8 +128,8 @@ export function BriefPage() {
     try {
       const before = list.data?.briefs.find((x) => x.day === list.data?.today)?.updated_at ?? null;
       const since = Date.now();
-      await api("/briefs", { body: {} });
-      setWaiting({ sawWriting: false, since, before });
+      const r = await api<{ since?: string }>("/briefs", { body: {} });
+      setWaiting({ sawWriting: false, since, serverSince: r?.since ?? null, before });
       toast.ok("Writing the brief", "This can take a minute or two with the local AI. It opens when ready.");
       list.reload();
     } catch (e) {
@@ -320,7 +324,7 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
                 <div className="br-acts">
                   {decided(a)}
                   {a.status === "approved" && (
-                    <Link className="btn btn-quiet btn-sm" to={b.batch_id ? `/bots?batch=${b.batch_id}` : "/bots"}>
+                    <Link className="btn btn-quiet btn-sm" to={(a.batchId ?? b.batch_id) ? `/bots?batch=${a.batchId ?? b.batch_id}` : "/bots"}>
                       Open AI bots
                     </Link>
                   )}

@@ -50,10 +50,9 @@ export function templateVars(lead: Row): Record<string, string> {
   };
 }
 
-/** Pharmacist team for review cases, inquiry agents otherwise; picks whoever has the fewest open inquiries. */
-export async function autoAssign(leadId: number, needsReview: boolean, db: Db = pool, opts: { quiet?: boolean } = {}): Promise<number | null> {
-  const roles = needsReview ? ["pharma_team"] : ["lead_agent", "pharma_team"];
-  const pick = await one<{ id: number; name: string }>(
+/** Whoever on these roles has the fewest open inquiries (the first role listed comes first). */
+async function pickAssignee(roles: string[], db: Db = pool): Promise<{ id: number; name: string } | null> {
+  return one<{ id: number; name: string }>(
     `SELECT u.id, u.name FROM users u
      LEFT JOIN leads l ON l.assigned_to = u.id AND l.status IN ('new','in_progress','waiting_customer')
      WHERE u.is_active AND u.role = ANY($1)
@@ -61,6 +60,11 @@ export async function autoAssign(leadId: number, needsReview: boolean, db: Db = 
     [roles],
     db,
   );
+}
+
+/** Pharmacist team for review cases, inquiry agents otherwise; picks whoever has the fewest open inquiries. */
+export async function autoAssign(leadId: number, needsReview: boolean, db: Db = pool, opts: { quiet?: boolean } = {}): Promise<number | null> {
+  const pick = await pickAssignee(needsReview ? ["pharma_team"] : ["lead_agent", "pharma_team"], db);
   if (!pick) return null;
   const changed = await q("UPDATE leads SET assigned_to=$2, updated_at=now() WHERE id=$1 AND assigned_to IS NULL RETURNING id", [leadId, pick.id], db);
   if (!changed.length) return null; // someone already owns it: nothing changed, nothing to log
@@ -71,9 +75,13 @@ export async function autoAssign(leadId: number, needsReview: boolean, db: Db = 
   return pick.id;
 }
 
+/** During a flood, "nobody can take it" is said once an hour in total, not once per inquiry. */
+let lastQuietUnassignedAlert = 0;
+
 /**
  * Assigns a new inquiry straight away. When nobody can take it (no active inquiry agent or pharmaceutical team
- * member), administrators are told once, so it doesn't sit unseen.
+ * member), administrators are told once, so it doesn't sit unseen. `quiet` (a flood of website inquiries): no
+ * notice per inquiry; at most one summary an hour.
  */
 export async function assignNewInquiry(leadId: number, needsReview: boolean, opts: { quiet?: boolean } = {}): Promise<number | null> {
   const who = await autoAssign(leadId, needsReview, pool, opts);
@@ -81,6 +89,18 @@ export async function assignNewInquiry(leadId: number, needsReview: boolean, opt
   const still = await one("SELECT 1 FROM leads WHERE id=$1 AND assigned_to IS NULL AND unassigned_alert_at IS NULL", [leadId]);
   if (!still) return null;
   await q("UPDATE leads SET unassigned_alert_at=now() WHERE id=$1", [leadId]);
+  if (opts.quiet) {
+    if (Date.now() - lastQuietUnassignedAlert < 60 * 60_000) return null;
+    lastQuietUnassignedAlert = Date.now();
+    await notify(await usersWithPerm("users.manage"), {
+      kind: "lead.unassigned",
+      level: "warn",
+      title: "New inquiries have nobody to take them",
+      body: `Nobody active is on the ${needsReview ? "pharmaceutical team" : "inquiry team"}, so new inquiries are waiting without an owner. Add someone on the Users page, or take them from the Unassigned tab.`,
+      link: "/leads?filter=unassigned",
+    });
+    return null;
+  }
   await notify(await usersWithPerm("users.manage"), {
     kind: "lead.unassigned",
     level: "warn",
@@ -93,16 +113,20 @@ export async function assignNewInquiry(leadId: number, needsReview: boolean, opt
 
 /**
  * Catch-up for inquiries that were never assigned (the server restarted before it happened, or nobody could take
- * them then). Only website and staff-entered inquiries that have never had an owner: one a manager unassigned on
- * purpose is left alone. Run it every few minutes from the job runner.
+ * them then). Only recent (2 days), open website and staff-entered inquiries that have never had an owner: one a
+ * manager unassigned on purpose, and the old backlog from before automatic assignment, are left alone. Ones
+ * administrators were already told about are tried again only after an hour, and the newest come first, so a
+ * stuck batch can't hold the rest back.
  */
 export async function assignWaitingInquiries(): Promise<void> {
   const rows = await q<{ id: number; needs_review: boolean }>(
     `SELECT l.id, l.needs_review FROM leads l
      WHERE l.assigned_to IS NULL AND l.source IN ('website','manual') AND l.status IN ('new','in_progress','waiting_customer')
-       AND l.consent_given AND l.anonymized_at IS NULL AND l.created_at < now() - interval '5 minutes'
+       AND l.consent_given AND l.anonymized_at IS NULL
+       AND l.created_at < now() - interval '5 minutes' AND l.created_at > now() - interval '2 days'
+       AND (l.unassigned_alert_at IS NULL OR l.unassigned_alert_at < now() - interval '1 hour')
        AND NOT EXISTS (SELECT 1 FROM lead_activities a WHERE a.lead_id=l.id AND a.type='assign')
-     ORDER BY l.created_at LIMIT 50`,
+     ORDER BY (l.unassigned_alert_at IS NOT NULL), l.created_at DESC LIMIT 50`,
   );
   for (const r of rows) {
     await assignNewInquiry(r.id, r.needs_review).catch((err) => log.warn("Catch-up inquiry assignment failed", { leadId: r.id, error: errMsg(err) }));
@@ -112,24 +136,73 @@ export async function assignWaitingInquiries(): Promise<void> {
 }
 
 /**
- * The slower AI classification, after the inquiry was saved, assigned and answered. If it newly needs the
- * pharmaceutical team and is with someone outside it who hasn't replied yet, it moves to the team.
+ * An inquiry the AI newly flagged for a pharmacist, while it's with someone outside the pharmaceutical team.
+ * Assigned automatically (or taken by an agent): it moves to the team member with the fewest open inquiries, and both
+ * people are told. A manager assigned it by hand: it stays, and the pharmaceutical team is asked to review it.
  */
-export function classifyInBackground(leadId: number, opts: { moveIfFlagged: boolean }): void {
+async function routeFlaggedToPharma(leadId: number): Promise<void> {
+  const lead = await one<{ assigned_to: number | null; role: string | null; owner_name: string | null }>(
+    "SELECT l.assigned_to, u.role, u.name AS owner_name FROM leads l LEFT JOIN users u ON u.id=l.assigned_to WHERE l.id=$1",
+    [leadId],
+  );
+  if (!lead || lead.role === "pharma_team") return;
+  const ref = leadRef(leadId);
+  if (lead.assigned_to == null) {
+    await assignNewInquiry(leadId, true);
+    return;
+  }
+  const team = await q<{ id: number }>("SELECT id FROM users WHERE is_active AND role='pharma_team'");
+  // Who gave it to the current owner: nobody (automatic) or the owner themselves (they took it) can be moved on;
+  // a manager's choice is left as it is.
+  const last = await one<{ user_id: number | null }>("SELECT user_id FROM lead_activities WHERE lead_id=$1 AND type='assign' ORDER BY id DESC LIMIT 1", [leadId]);
+  const byHand = last?.user_id != null && last.user_id !== lead.assigned_to;
+  const pick = byHand ? null : await pickAssignee(["pharma_team"]);
+  if (!pick) {
+    await addActivity(leadId, "review", `Needs a pharmacist: it stays with ${lead.owner_name ?? "its owner"}, and replies wait for pharmaceutical team approval`);
+    const notice = {
+      kind: "lead.review",
+      level: "warn" as const,
+      title: "An inquiry needs a pharmacist",
+      body: byHand
+        ? `${ref} was assigned by hand to ${lead.owner_name ?? "someone"}, so it stays with them. Please review it: their replies wait for your approval.`
+        : `${ref} needs a pharmacist, but nobody active is on the pharmaceutical team. Add someone on the Users page.`,
+      link: `/leads/${leadId}`,
+    };
+    await notify(byHand ? team.map((t) => t.id) : await usersWithPerm("users.manage"), notice);
+    await notify([lead.assigned_to], {
+      kind: "lead.review",
+      level: "warn",
+      title: "Your inquiry needs a pharmacist",
+      body: `${ref} mentions something the pharmaceutical team must check. Your replies now wait for their approval.`,
+      link: `/leads/${leadId}`,
+    });
+    return;
+  }
+  const moved = await q("UPDATE leads SET assigned_to=$2, updated_at=now() WHERE id=$1 AND assigned_to=$3 RETURNING id", [leadId, pick.id, lead.assigned_to]);
+  if (!moved.length) return; // someone changed the owner meanwhile: their choice stands
+  await addActivity(leadId, "assign", `Moved to ${pick.name} on the pharmaceutical team: it needs a pharmacist`);
+  // No personal details in the notifications: just where to look.
+  await notify([lead.assigned_to], {
+    kind: "lead.assigned",
+    level: "warn",
+    title: "An inquiry was moved to the pharmaceutical team",
+    body: `${ref} was moved to ${pick.name} on the pharmaceutical team: it needs a pharmacist. Nothing more to do on it.`,
+    link: "/leads",
+  });
+  await notify([pick.id], { kind: "lead.assigned", title: "An inquiry was assigned to you", body: `${ref} needs a pharmacist and is waiting for a reply.`, link: `/leads/${leadId}` });
+}
+
+/**
+ * The slower AI classification, after the inquiry was saved, assigned and answered. If it newly needs a pharmacist
+ * and is with someone outside the pharmaceutical team, it goes to the team (see routeFlaggedToPharma).
+ */
+export function classifyInBackground(leadId: number): void {
   void (async () => {
     try {
       const before = await one<{ needs_review: boolean }>("SELECT needs_review FROM leads WHERE id=$1", [leadId]);
       const cls = await reclassifyLead(leadId, true);
-      if (!opts.moveIfFlagged || !cls?.needsReview || before?.needs_review) return;
-      const moved = await q(
-        `UPDATE leads l SET assigned_to=NULL, updated_at=now() FROM users u
-         WHERE l.id=$1 AND u.id=l.assigned_to AND u.role <> 'pharma_team' AND l.last_outbound_at IS NULL RETURNING l.id`,
-        [leadId],
-      );
-      if (moved.length) {
-        await addActivity(leadId, "assign", "Moved to the pharmaceutical team: it needs their review");
-        await assignNewInquiry(leadId, true);
-      }
+      if (!cls?.needsReview || before?.needs_review) return;
+      await routeFlaggedToPharma(leadId);
     } catch (err) {
       log.error("Inquiry AI classification failed", { leadId, error: errMsg(err) });
     }
@@ -140,16 +213,40 @@ export function classifyInBackground(leadId: number, opts: { moveIfFlagged: bool
 export const stripContact = (text: string) => redactContactData(text);
 
 /**
- * Replaces the person's name (in full, and each part of it) with `replacement`, case-insensitively and as whole
- * words. Sent replies have {{name}} filled in, so their text holds the first name.
+ * Name parts that are also everyday words ("Do you have an alternative?", "Will it ship?", "May I order?") or
+ * particles of longer names ("de la Cruz"): never replaced on their own, only as part of the full name.
+ */
+const NAME_STOPWORDS = new Set(
+  [
+    "do", "an", "will", "may", "can", "de", "la", "del", "dela", "delos", "los", "las", "san", "sta", "sto", "ma", "jr", "sr", "ii", "iii",
+    "van", "von", "der", "den", "di", "da", "le", "du", "bin", "al", "el", "mac", "mc", "st",
+    "grant", "mark", "joy", "faith", "hope", "rose", "sun", "bill", "art", "jean", "dawn", "sky", "star", "love", "angel", "rich",
+    "the", "and", "for", "you", "not", "but", "are", "has", "her", "him", "his", "our", "new", "one", "all", "any", "how", "who", "why",
+    "ako", "ang", "mga", "ng", "po", "sa", "si", "na", "ito", "yung", "lang", "din", "rin", "pag", "kung",
+  ],
+);
+
+/**
+ * Replaces the person's name with `replacement`. The full name is matched anywhere, case-insensitively. A single
+ * part is replaced only when it's at least 3 letters, not an everyday word (see NAME_STOPWORDS) and written with
+ * the same capitals (so "Will" the name goes, "will" the verb stays). Sent replies have {{name}} filled in, so their
+ * text holds the first name.
  */
 export function stripName(text: string, name: string | null | undefined, replacement = "{{name}}"): string {
-  if (!name) return text;
-  const parts = [name.trim(), ...name.split(/\s+/)].filter((x) => x.length >= 2).sort((a, b) => b.length - a.length);
-  if (!parts.length) return text;
-  const alts = parts.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const re = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:` + alts + String.raw`)(?![\p{L}\p{N}])`, "giu");
-  return text.replace(re, replacement);
+  const full = (name ?? "").trim().replace(/\s+/g, " ");
+  if (full.length < 2) return text;
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const edge = (alts: string, flags: string) =>
+    new RegExp(String.raw`(?<![\p{L}\p{N}])(?:` + alts + String.raw`)(?![\p{L}\p{N}])`, flags);
+  const words = full.split(" ");
+  // A one-word name is treated like a single part below (so the name "Will" doesn't take the verb "will" with it).
+  let out = words.length > 1 ? text.replace(edge(esc(full).replace(/ /g, "\\s+"), "giu"), replacement) : text;
+  // Each part as stored and with a capital first letter ("santos" in the record still finds "Santos" in the text).
+  const parts = [...new Set(words.filter((x) => x.length >= 3 && !NAME_STOPWORDS.has(x.toLowerCase())).flatMap((x) => [x, x[0].toUpperCase() + x.slice(1)]))].sort(
+    (a, b) => b.length - a.length,
+  );
+  if (parts.length) out = out.replace(edge(parts.map(esc).join("|"), "gu"), replacement);
+  return out;
 }
 
 /** Keyword rules first; the local AI may refine a "general" category and may add (never remove) review. */

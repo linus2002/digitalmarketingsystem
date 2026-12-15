@@ -75,8 +75,8 @@ trendsRouter.get("/sources", requirePerm("trends.view"), async (_req, res) => {
 
 trendsRouter.post("/sources", requirePerm("settings.brand"), async (req, res) => {
   const b = parse(sourceSchema, { ...req.body, query: req.body?.kind === "google_trends" ? String(req.body.query ?? "").trim().toUpperCase() : req.body?.query });
-  if (b.kind === "rss" && !b.url) throw badRequest("url: Enter the feed's web address");
-  if (b.kind !== "rss" && !b.query?.trim()) throw badRequest("query: Enter what to search for");
+  if (b.kind === "rss" && !b.url) throw badRequest("Enter the feed's web address");
+  if (b.kind !== "rss" && !b.query?.trim()) throw badRequest("Enter what to search for");
   await checkUrl(b.kind === "rss" ? b.url : null);
   // Only the field the type uses is kept.
   const url = b.kind === "rss" ? b.url ?? null : null;
@@ -102,7 +102,7 @@ trendsRouter.patch("/sources/:id", requirePerm("settings.brand"), async (req, re
   // Only renaming or switching off: nothing to check (an old, incomplete source can always be switched off).
   const checking = b.kind !== undefined || b.url !== undefined || b.query !== undefined || b.enabled === true;
   if (checking && next.kind === "rss") {
-    if (!next.url) throw badRequest("url: Enter the feed's web address");
+    if (!next.url) throw badRequest("Enter the feed's web address");
     next.query = null;
   } else if (checking) {
     if (!next.query) throw badRequest(`query: ${next.kind === "google_trends" ? geoMsg.message : "Enter what to search for"}`);

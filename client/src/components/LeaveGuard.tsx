@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 import { useBlocker, type BlockerFunction } from "react-router-dom";
 import { Button, Modal } from "./ui";
+import { isSigningOut } from "../lib/auth";
 
 /**
  * Asks before leaving the page while there are unsaved changes: sidebar and other links, notifications,
@@ -21,6 +22,9 @@ export function LeaveGuard({
   const whenRef = useRef(when);
   whenRef.current = when;
   const active = useCallback(() => {
+    // Signing out after the person already agreed to lose unsaved work (or reloading for someone else who signed in):
+    // no second question, and nothing holds the way out back.
+    if (isSigningOut()) return false;
     const w = whenRef.current;
     return typeof w === "function" ? w() : w;
   }, []);

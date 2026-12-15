@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
-import { api, useLoad } from "../lib/api";
+import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago, BUSINESS_TZ_LABEL, CONTACT_LABEL, fmtBiz, fmtDate, fromBizInput, LEAD_STATUS, SOURCE_LABEL, toBizInput } from "../lib/format";
 import { useToast } from "../components/Toast";
@@ -190,7 +190,7 @@ export function LeadDetailPage() {
         notAllowed="It was reassigned to someone else, or it's no longer one you handle. Ask a manager if it should be yours."
       >
         {/* A reply typed before it went: kept here to copy, not thrown away. */}
-        {reply.trim() && <TextArea label="Your reply that wasn't sent (copy it if you need it)" value={reply} readOnly rows={4} />}
+        {reply.trim() && <UnsentReply text={reply} />}
       </Gone>
     );
   if (error && !data) return <LoadError error={error} retry={reload} />;
@@ -266,7 +266,9 @@ export function LeadDetailPage() {
       setTemplateId(null);
       setSuggestNote(null);
     } catch (e) {
-      toast.err("The reply wasn't sent", (e as Error).message);
+      // Moved to someone else meanwhile (e.g. to the pharmaceutical team): the typed words stay on the page to copy.
+      const moved = e instanceof ApiError && (e.status === 403 || e.status === 404);
+      toast.err("The reply wasn't sent", moved ? "This inquiry was moved to someone else. Your reply is kept on the page so you can copy it." : (e as Error).message);
     } finally {
       setBusy(null);
       await reload();
@@ -360,6 +362,12 @@ export function LeadDetailPage() {
       {/* Agents act only on inquiries they've taken: say so up front, with the button, instead of failing later. */}
       {mustClaim && (
         <div style={{ marginBottom: 16 }}>
+          {/* It was moved to someone else while a reply was being typed: the words are kept to copy. */}
+          {reply.trim() && (
+            <div style={{ marginBottom: 12 }}>
+              <UnsentReply text={reply} />
+            </div>
+          )}
           {lead.assigned_to ? (
             <Alert tone="info" title={`${lead.assigned_name ?? "Someone else"} is handling this inquiry`}>
               Only its owner can reply or add notes. Ask a manager if it should be yours.
@@ -812,6 +820,27 @@ function FollowUpEditor({ value, busy, disabled, onSave }: { value: string | nul
           </button>
         </span>
       )}
+    </div>
+  );
+}
+
+/** A reply that couldn't be sent (the inquiry moved to someone else meanwhile): shown to copy, not thrown away. */
+function UnsentReply({ text }: { text: string }) {
+  const toast = useToast();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      toast.ok("Reply copied");
+    } catch {
+      toast.err("Couldn't copy", "Select the text and copy it yourself.");
+    }
+  };
+  return (
+    <div>
+      <TextArea label="Your reply that wasn't sent (copy it if you need it)" value={text} readOnly rows={4} />
+      <Button size="sm" icon="doc" onClick={() => void copy()}>
+        Copy
+      </Button>
     </div>
   );
 }

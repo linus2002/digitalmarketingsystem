@@ -82,7 +82,13 @@ export async function runRetention() {
     await q("DELETE FROM login_known WHERE last_seen < now() - interval '90 days'");
     // Reserved slots nobody wrote a post for, a week after their time (the calendar already hides them once past), and
     // the record of removed series slots once their time has passed.
-    await q("DELETE FROM plan_slots WHERE post_id IS NULL AND at < now() - interval '7 days'");
+    // A moved series slot can be cleared before the time the series made it for: that time is recorded as removed, so
+    // a later change to the series doesn't make it again.
+    await q(
+      `WITH gone AS (DELETE FROM plan_slots WHERE post_id IS NULL AND at < now() - interval '7 days' RETURNING series_id, series_at)
+       INSERT INTO plan_slot_skips (series_id, at) SELECT series_id, series_at FROM gone
+       WHERE series_id IS NOT NULL AND series_at > now() ON CONFLICT DO NOTHING`,
+    );
     await q("DELETE FROM plan_slot_skips WHERE at < now()");
     summary.aiLogsDeleted = (await q("DELETE FROM ai_generations WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.aiLogDays)])).length;
     summary.botActivityDeleted = (await q("DELETE FROM bot_activity WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.aiLogDays)])).length;

@@ -108,6 +108,9 @@ export interface CalEvent {
   note?: string | null;
   builtIn: boolean;
   yearly?: boolean;
+  /** The team's own dates: the saved first and last day (a yearly date's start/end are this year's occurrence). */
+  storedStart?: string;
+  storedEnd?: string;
 }
 
 /** Easter Sunday (Gregorian), for Holy Week. */
@@ -245,14 +248,14 @@ export async function eventsBetween(from: string, to: string, opts: { builtIn?: 
   );
   for (const r of rows) {
     if (!r.yearly) {
-      out.push({ key: `e:${r.id}`, id: r.id, title: r.title, kind: r.kind, start: r.start_day, end: r.end_day, note: r.note, builtIn: false, yearly: false });
+      out.push({ key: `e:${r.id}`, id: r.id, title: r.title, kind: r.kind, start: r.start_day, end: r.end_day, note: r.note, builtIn: false, yearly: false, storedStart: r.start_day, storedEnd: r.end_day });
       continue;
     }
     // The same month and day every year (a range that crosses New Year carries into the next year).
     for (let y = y0 - 1; y <= y1; y++) {
       const occ = yearlyOccurrence(r.start_day, r.end_day, y);
       if (!occ) continue;
-      const ev = { key: `e:${r.id}:${y}`, id: r.id, title: r.title, kind: r.kind, start: occ.start, end: occ.end, note: r.note, builtIn: false, yearly: true };
+      const ev = { key: `e:${r.id}:${y}`, id: r.id, title: r.title, kind: r.kind, start: occ.start, end: occ.end, note: r.note, builtIn: false, yearly: true, storedStart: r.start_day, storedEnd: r.end_day };
       if (overlaps(ev)) out.push(ev);
     }
   }
@@ -428,9 +431,12 @@ export async function generateSeriesSlots(seriesId?: number, db?: Db) {
   }
 }
 
-/** Whether the compliance check still blocks a post (the same check as approval: captions and subtitles included). */
+/**
+ * Whether the pharmaceutical team still has blocking problems to sign off (the same check as approval: captions and
+ * subtitles included). Not when only subtitles are still being made: that's nothing for them to do yet.
+ */
 async function complianceBlocked(post: Row): Promise<boolean> {
-  return !(await complianceOf(post)).cleared;
+  return (await complianceOf(post)).open > 0;
 }
 
 /**

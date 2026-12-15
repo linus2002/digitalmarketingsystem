@@ -67,6 +67,7 @@ interface Issue {
 }
 interface Item {
   id: number;
+  caption_by_person?: boolean;
   position: number;
   title: string;
   brief: string;
@@ -111,6 +112,8 @@ interface BatchData {
 /** Limits that match the server (requests stay well under its 1 MB limit). */
 const BRIEF_MAX = 3000;
 const ITEMS_MAX = 100;
+/** How often the page looks for changes while no bots are working (a run in progress refreshes every 2 seconds). */
+const IDLE_POLL_MS = 45_000;
 const STYLE_MAX_SAMPLES = 30;
 const STYLE_MAX_CHARS = 1500;
 
@@ -169,7 +172,7 @@ function aiReason(o: Overview, admin: boolean) {
 
 // ---------------------------------------------------------------- what each bot is doing
 
-function botViews(ov: Overview, data: BatchData | null, team: TeamData | null): Record<BotName, BotView> {
+function botViews(ov: Overview, data: BatchData | null, team: TeamData | null, currentId: number | null): Record<BotName, BotView> {
   const pending = (data?.items ?? []).filter((i) => !handed(i));
   const blocked = pending.filter((i) => i.issues.some((x) => x.level === "bad")).length;
   const failed = ov.outcomes.failed ?? 0;
@@ -214,7 +217,9 @@ function botViews(ov: Overview, data: BatchData | null, team: TeamData | null): 
     };
   } else {
     // Busy with another batch: say which one, so it isn't read as progress on the batch on screen.
-    const other = ov.running.find((r) => r.batchId !== data?.batch.id);
+    // The batch picked counts as this one even while it's still loading, so its own run isn't shown as "another".
+    const here = data?.batch.id ?? currentId;
+    const other = ov.running.find((r) => r.batchId !== here);
     if (other) {
       const name = ov.batches.find((b) => b.id === other.batchId)?.name ?? "another batch";
       v[RUN_BOT[other.step]] = { mood: "focus", state: "working", task: other.cancelling ? `Stopping in "${name}"` : `Busy in "${name}"` };
@@ -318,9 +323,13 @@ export function BotsPage() {
     dirtyRef.current = false;
   };
   const [leave, setLeave] = useState<null | (() => void)>(null);
-  const guard = (fn: () => void) => {
-    if (dirtyRef.current) setLeave(() => fn);
-    else fn();
+  // What to do if the person chooses to stay (e.g. put the address back after a link to another batch).
+  const stayRef = useRef<(() => void) | null>(null);
+  const guard = (fn: () => void, onStay?: () => void) => {
+    if (dirtyRef.current) {
+      stayRef.current = onStay ?? null;
+      setLeave(() => fn);
+    } else fn();
   };
 
   const choose = (id: number | null) => {
@@ -336,11 +345,29 @@ export function BotsPage() {
       { replace: true },
     );
   };
-  // A link to another batch followed while this page is open (a notification, say).
+  // A link to another batch followed while this page is open (a notification, say). Like picking a batch, it asks
+  // first if something typed here isn't saved; staying puts the address back to the batch on screen.
   useEffect(() => {
     if (urlBatch && urlBatch !== batchId) {
-      setBatchId(urlBatch);
-      rememberBatch(urlBatch);
+      const target = urlBatch;
+      const current = batchId;
+      guard(
+        () => {
+          clearDirty();
+          setBatchId(target);
+          rememberBatch(target);
+        },
+        () =>
+          setParams(
+            (p) => {
+              const n = new URLSearchParams(p);
+              if (current) n.set("batch", String(current));
+              else n.delete("batch");
+              return n;
+            },
+            { replace: true },
+          ),
+      );
     }
   }, [urlBatch]); // eslint-disable-line react-hooks/exhaustive-deps
   // Keep the address in step with the batch shown (the first visit, or one picked automatically).
@@ -391,7 +418,7 @@ export function BotsPage() {
 
   const data = batch.data && batch.data.id === batchId ? batch.data.d : null;
 
-  // While the bots work, refresh every 2 seconds so the office shows them at it. Otherwise look every 20 seconds, so a
+  // While the bots work, refresh every 2 seconds so the office shows them at it. Otherwise look every 45 seconds, so a
   // run a colleague starts (or a change they make) shows up here. Each refresh waits for the last one to finish (a
   // slow answer isn't thrown away by the next), and nothing is fetched while the tab is hidden.
   const working = !!data?.run || !!ov.data?.running.length;
@@ -407,9 +434,9 @@ export function BotsPage() {
         await Promise.all([batch.reload(), ov.reload()]).catch(() => undefined);
         busy = false;
       }
-      if (!stop) timer = window.setTimeout(() => void tick(), working ? 2000 : 20_000);
+      if (!stop) timer = window.setTimeout(() => void tick(), working ? 2000 : IDLE_POLL_MS);
     };
-    timer = window.setTimeout(() => void tick(), working ? 2000 : 20_000);
+    timer = window.setTimeout(() => void tick(), working ? 2000 : IDLE_POLL_MS);
     // Coming back to the tab: catch up straight away.
     const onVisible = () => {
       if (document.visibilityState === "visible") void tick();
@@ -434,16 +461,18 @@ export function BotsPage() {
     );
 
   const o = ov.data;
-  const views = botViews(o, data, team);
+  const views = botViews(o, data, team, batchId);
   const stage = flowStage(o, data);
 
   return (
     <div className="bots-page">
       <LeaveGuard when={() => dirtyRef.current} message="You have unsaved bot settings. Leave without saving?" />
-      {ov.error && (
-        <div role="status" style={{ marginBottom: 12 }}>
-          <Alert tone="warn">Couldn't refresh just now ({ov.error}). Trying again; nothing you typed is lost.</Alert>
-        </div>
+      {/* A background refresh that failed: the last good data stays on screen, with a small note (the full error only
+          shows when there's nothing to show). */}
+      {(ov.error || (batch.error && data)) && (
+        <p className="note mt0" role="status" style={{ marginBottom: 12 }}>
+          Couldn't refresh just now. Retrying; nothing you typed is lost.
+        </p>
       )}
       <PageHead
         title="AI bots"
@@ -500,7 +529,7 @@ export function BotsPage() {
       <div className="grid g-side mt24">
         <div className="stackv" style={{ gap: 20 }}>
           <BatchPicker o={o} batchId={batchId} current={data} onChoose={pickBatch} onNew={() => setNewOpen(true)} editable={editable} />
-          {batch.error && <LoadError error={batch.error} retry={batch.reload} />}
+          {batch.error && !data && <LoadError error={batch.error} retry={batch.reload} />}
           {batchId && !data && !batch.error && (
             <div className="board">
               <Skeleton rows={4} />
@@ -585,9 +614,15 @@ export function BotsPage() {
           title="Leave without saving?"
           warning="What you typed here (bot settings, or posts you were adding) hasn't been saved."
           confirmLabel="Leave without saving"
-          onClose={() => setLeave(null)}
+          onClose={() => {
+            const stay = stayRef.current;
+            stayRef.current = null;
+            setLeave(null);
+            stay?.();
+          }}
           onConfirm={() => {
             const go = leave;
+            stayRef.current = null;
             setLeave(null);
             clearDirty();
             go();
@@ -1278,7 +1313,8 @@ function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: I
   // The post as saved on the server (a Rewrite saves straight away), to send only what changed and to spot typing.
   const [saved, setSaved] = useState(() => formOf(item));
   // After a Rewrite: the caption it replaced, so it can be put back.
-  const [undo, setUndo] = useState<{ caption: string | null; keywords: string[]; hashtags: string[] } | null>(null);
+  // title: only when the Rewrite filled in an empty title (it's emptied again).
+  const [undo, setUndo] = useState<{ caption: string | null; keywords: string[]; hashtags: string[]; title?: string; by_person?: boolean } | null>(null);
   const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -1313,12 +1349,13 @@ function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: I
       // A video just uploaded here is saved too, so the bot can listen to it.
       const notes = changesOf({ ...saved, title: f.title, brief: f.brief, ...(f.media ? { media: f.media, media_type: f.media.kind, media_url: "" } : {}) }, saved);
       if (Object.keys(notes).length) await api(`/bots/items/${item.id}`, { method: "PATCH", body: notes });
-      const before = { caption: saved.caption || null, keywords: keywordsOf(saved.keywords), hashtags: hashtagsOf(saved.hashtags) };
+      const before = { caption: saved.caption || null, keywords: keywordsOf(saved.keywords), hashtags: hashtagsOf(saved.hashtags), by_person: !!item.caption_by_person };
+      const titleBefore = f.title.trim();
       const r = await api<{ item: Item }>(`/bots/items/${item.id}/caption`, { body: {} });
       const now = formOf(r.item);
       setSaved(now);
       setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags, title: x.title || now.title }));
-      setUndo(before);
+      setUndo(!titleBefore && now.title ? { ...before, title: "" } : before);
       toast.ok("New caption written and saved", "Press Undo in the window to put the earlier one back.");
     } catch (e) {
       toast.err("The Caption Bot couldn't write it", (e as Error).message);
@@ -1329,12 +1366,24 @@ function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: I
   }
   async function undoRewrite() {
     if (!undo) return;
+    // Typed over the new caption since: putting the old one back would throw that away.
+    if (typedWording) {
+      toast.err("Undo would replace your changes", "You've changed the caption since the Rewrite. Save your changes, or put the earlier caption back by hand.");
+      return;
+    }
     setBusy("undo");
     try {
-      const r = await api<{ item: Item }>(`/bots/items/${item.id}`, { method: "PATCH", body: undo });
+      // Only if the caption is still the rewritten one: the server refuses if someone changed it meanwhile.
+      // The title the Rewrite filled in is emptied again, unless you've typed a different one since.
+      const { title, ...words } = undo;
+      const restoreTitle = title !== undefined && f.title === saved.title;
+      const r = await api<{ item: Item }>(`/bots/items/${item.id}`, {
+        method: "PATCH",
+        body: { ...words, ...(restoreTitle ? { title } : {}), expect_caption: saved.caption || null },
+      });
       const now = formOf(r.item);
       setSaved(now);
-      setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags }));
+      setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags, ...(restoreTitle ? { title: now.title } : {}) }));
       setUndo(null);
       toast.ok("Earlier caption put back");
     } catch (e) {
