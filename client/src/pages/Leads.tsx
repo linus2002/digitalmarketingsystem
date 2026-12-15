@@ -30,11 +30,16 @@ interface LeadRow {
 }
 interface Stats {
   stats: { open: number; new: number; needs_review: number; unassigned: number; followups: number; overdue: number; this_week: number; pending_replies: number; mine?: number; waiting?: number };
+  /** Each tab's count with the category and search applied (the same rows its list shows). */
+  tabs?: Partial<Record<View, number>>;
+  /** The tab being shown, with the search applied, by category. */
   byCategory: { category: string; label: string; n: number }[];
   categories: { value: string; label: string }[];
 }
 
 type View = "all" | "review" | "mine" | "waiting" | "unassigned" | "followups" | "closed";
+/** Rows per page of the list. */
+const PAGE = 300;
 const VIEWS: View[] = ["all", "review", "mine", "waiting", "unassigned", "followups", "closed"];
 
 /** Maps zod issues from the server ({ path, message }[]) to field errors. */
@@ -66,6 +71,9 @@ export function LeadsPage() {
   const q = params.get("q") ?? "";
   const [qInput, setQInput] = useState(q);
   const [adding, setAdding] = useState(false);
+  // "Show more" raises how many rows are asked for; a new tab, search or category starts again from the first page.
+  const [limit, setLimit] = useState(PAGE);
+  useEffect(() => setLimit(PAGE), [view, q, category, owner]);
 
   const setParam = (k: string, v: string | null) =>
     setParams(
@@ -90,9 +98,15 @@ export function LeadsPage() {
   useEffect(() => setQInput((cur) => (cur.trim() === q ? cur : q)), [q]);
 
   // Counted again whenever the list changes, so the tab counts don't go stale after handling inquiries.
-  const stats = useLoad(() => api<Stats>("/leads/stats"), [view, q, category]);
-  const { data, error, loading, reload } = useLoad(() => api<{ leads: LeadRow[] }>("/leads", { query: { view, q, category, owner: owner || undefined } }), [view, q, category, owner]);
+  // The cards count everything; the tab counts and category chips follow the search and category being used.
+  const stats = useLoad(() => api<Stats>("/leads/stats", { query: { view, q: q || undefined, category: category || undefined } }), [view, q, category]);
+  const { data, error, loading, reload } = useLoad(
+    () => api<{ leads: LeadRow[]; total?: number; more?: boolean }>("/leads", { query: { view, q, category, owner: owner || undefined, limit: limit === PAGE ? undefined : limit } }),
+    [view, q, category, owner, limit],
+  );
   const s = stats.data?.stats;
+  const tabs = stats.data?.tabs;
+  const filtered = !!(q || category);
   const refreshing = loading && !!data;
   const viewLink = (v: View) => `/leads?filter=${v}`;
 
@@ -135,7 +149,9 @@ export function LeadsPage() {
       )}
       {stats.data && stats.data.byCategory.length > 0 && (
         <div className="board" style={{ marginBottom: 24, padding: "16px 20px" }}>
-          <p className="label mb0">Open inquiries by category</p>
+          <p className="label mb0">
+            {view === "closed" ? "Closed inquiries" : "Inquiries in this tab"} by category{q ? ", matching the search" : ""}
+          </p>
           <div className="inq-cats" role="group" aria-label="Filter by category">
             {stats.data.byCategory.map((c) => (
               <button key={c.category} type="button" className="inq-cat" aria-pressed={category === c.category} onClick={() => setParam("category", category === c.category ? null : c.category)}>
@@ -152,29 +168,30 @@ export function LeadsPage() {
         onChange={(v) => setParam("filter", v)}
         tabs={
           // The pharmaceutical team's queue first for them; for agents, what's waiting on them (as their badge counts).
+          // With a search or category, the counts are for the matching inquiries (as the list below shows them).
           can("leads.review")
             ? [
-                { value: "review" as View, label: "Needs review", n: s?.needs_review },
-                { value: "mine" as View, label: "Mine", n: s?.mine },
-                { value: "unassigned" as View, label: "Unassigned", n: s?.unassigned },
-                { value: "followups" as View, label: "Follow-ups", n: s?.followups },
-                { value: "all" as View, label: "All open", n: s?.open },
-                { value: "closed" as View, label: "Closed" },
+                { value: "review" as View, label: "Needs review", n: tabs?.review ?? s?.needs_review },
+                { value: "mine" as View, label: "Mine", n: tabs?.mine ?? s?.mine },
+                { value: "unassigned" as View, label: "Unassigned", n: tabs?.unassigned ?? s?.unassigned },
+                { value: "followups" as View, label: "Follow-ups", n: tabs?.followups ?? s?.followups },
+                { value: "all" as View, label: "All open", n: tabs?.all ?? s?.open },
+                { value: "closed" as View, label: "Closed", n: filtered ? tabs?.closed : undefined },
               ]
             : [
-                { value: "waiting" as View, label: "Waiting on me", n: s?.waiting },
-                { value: "mine" as View, label: "Mine", n: s?.mine },
-                { value: "unassigned" as View, label: "Unassigned", n: s?.unassigned },
-                { value: "followups" as View, label: "Follow-ups", n: s?.followups },
-                { value: "all" as View, label: "All open", n: s?.open },
-                { value: "closed" as View, label: "Closed" },
+                { value: "waiting" as View, label: "Waiting on me", n: tabs?.waiting ?? s?.waiting },
+                { value: "mine" as View, label: "Mine", n: tabs?.mine ?? s?.mine },
+                { value: "unassigned" as View, label: "Unassigned", n: tabs?.unassigned ?? s?.unassigned },
+                { value: "followups" as View, label: "Follow-ups", n: tabs?.followups ?? s?.followups },
+                { value: "all" as View, label: "All open", n: tabs?.all ?? s?.open },
+                { value: "closed" as View, label: "Closed", n: filtered ? tabs?.closed : undefined },
               ]
         }
       />
       <div className={`table-wrap mt16 ${refreshing ? "inq-loading" : ""}`} aria-busy={loading || undefined}>
         <div className="toolbar">
           <div className="row">
-            <SearchInput value={qInput} onChange={setQInput} placeholder="Search inquiries" />
+            <SearchInput value={qInput} onChange={setQInput} placeholder="Search by medicine, country or reference" />
             <select className="select" style={{ width: 220 }} value={category} onChange={(e) => setParam("category", e.target.value || null)} aria-label="Category">
               <option value="">All categories</option>
               {stats.data?.categories.map((c) => (
@@ -284,6 +301,16 @@ export function LeadsPage() {
                 ))}
               </tbody>
             </table>
+            {data.more && (
+              <div className="row" style={{ padding: "12px 16px", gap: 12 }}>
+                <span className="muted small">
+                  Showing {data.leads.length} of {data.total}.
+                </span>
+                <Button size="sm" loading={loading} onClick={() => setLimit((n) => n + PAGE)}>
+                  Show more
+                </Button>
+              </div>
+            )}
           </div>
         ) : !error ? (
           <Empty title="No inquiries here">

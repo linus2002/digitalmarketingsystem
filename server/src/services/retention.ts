@@ -9,7 +9,7 @@ import { getRetention, setSetting } from "../lib/settings.js";
 export async function anonymizeLead(leadId: number, reason: string, userId: number | null, db?: Db) {
   const run = async (c: Db) => {
     await q(
-      `UPDATE leads SET name_enc=NULL, email_enc=NULL, phone_enc=NULL, inquiry_enc=NULL, psid=NULL, medicine_name=NULL,
+      `UPDATE leads SET name_enc=NULL, email_enc=NULL, phone_enc=NULL, inquiry_enc=NULL, psid=NULL, medicine_name=NULL, submit_hash=NULL,
          bot_state=NULL, follow_up_at=NULL, status=CASE WHEN status='opted_out' THEN 'opted_out' ELSE 'closed' END,
          closed_at=COALESCE(closed_at, now()), anonymized_at=now(), updated_at=now() WHERE id=$1`,
       [leadId],
@@ -80,6 +80,10 @@ export async function runRetention() {
     summary.auditDeleted =(await q("DELETE FROM audit_logs WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.auditDays)])).length;
     // Known sign-in addresses (hashes) are only kept for 90 days after their last use.
     await q("DELETE FROM login_known WHERE last_seen < now() - interval '90 days'");
+    // Reserved slots nobody wrote a post for, a week after their time (the calendar already hides them once past), and
+    // the record of removed series slots once their time has passed.
+    await q("DELETE FROM plan_slots WHERE post_id IS NULL AND at < now() - interval '7 days'");
+    await q("DELETE FROM plan_slot_skips WHERE at < now()");
     summary.aiLogsDeleted = (await q("DELETE FROM ai_generations WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.aiLogDays)])).length;
     summary.botActivityDeleted = (await q("DELETE FROM bot_activity WHERE created_at < now() - ($1 || ' days')::interval RETURNING id", [String(r.aiLogDays)])).length;
   } catch (err) {

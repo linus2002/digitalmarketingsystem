@@ -8,7 +8,7 @@ import { encrypt, safeDecrypt } from "../lib/crypto.js";
 import { getMetaPage } from "../lib/settings.js";
 import { verifyWebhookSignature } from "../services/meta.js";
 import { handleInbound, type ChatChannel, type InboundEvent } from "../services/bot.js";
-import { ingestComment, instagramPermalink } from "../services/comments.js";
+import { ingestComment, instagramPermalink, markCommentHidden, markCommentRemoved } from "../services/comments.js";
 import { getCreds } from "../services/platforms/core.js";
 
 // Meta webhook: Messenger and Instagram direct messages, and comments on the Page's and Instagram account's posts.
@@ -218,11 +218,21 @@ interface Change {
   };
 }
 
-/** A new or edited comment on one of our posts: into the comments inbox. Likes, shares and removals are ignored. */
+/**
+ * A new or edited comment on one of our posts: into the comments inbox. A deleted one has its text and author removed
+ * here too; one hidden on Facebook leaves the open inbox. Likes and shares are ignored.
+ */
 async function handleCommentChange(channel: ChatChannel, ch: Change) {
   const v = ch.value;
   if (!v) return;
-  if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && (v.verb === "add" || v.verb === "edited") && v.comment_id) {
+  if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "remove" || v.verb === "delete")) {
+    await markCommentRemoved("facebook", v.comment_id);
+  } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && v.verb === "hide") {
+    await markCommentHidden("facebook", v.comment_id);
+  } else if (channel === "instagram" && ch.field === "comments" && v.id && (v.verb === "remove" || v.verb === "delete")) {
+    // Instagram doesn't usually send deletions, but if it does they're handled the same way.
+    await markCommentRemoved("instagram", v.id);
+  } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && (v.verb === "add" || v.verb === "edited") && v.comment_id) {
     const t = typeof v.created_time === "number" ? new Date(v.created_time * 1000) : v.created_time ? new Date(v.created_time) : undefined;
     // The parent is the post itself for a top-level comment.
     const parent = v.parent_id && v.parent_id !== v.post_id ? v.parent_id : null;

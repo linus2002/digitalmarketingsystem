@@ -6,15 +6,18 @@ import { badRequest, conflict, forbidden, HttpError, intParam, notFound, parse, 
 import { audit } from "../lib/audit.js";
 import { setSetting } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
+import { aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { mayDecide } from "../services/fourEyes.js";
 import { aiStatus } from "../services/ai.js";
 import {
   activity,
+  aiRunOf,
   anyRuns,
   assertNotRunning,
   cancelRun,
   checkBatch,
   clearStaleRuns,
+  closePendingRevisions,
   DEFAULT_SCHEDULE,
   getRules,
   getStyle,
@@ -81,6 +84,9 @@ botsRouter.get("/overview", view, async (req, res) => {
     anyRuns(),
   ]);
   const admin = req.user!.role === "admin";
+  // "Approve and schedule now" is only offered when the hand-off would allow it: an administrator, and nobody else
+  // who could approve their posts (the two-person rule applies to administrators too).
+  const canScheduleDirectly = admin && (await mayDecide({ created_by: req.user!.id }, req.user!.id, "posts.approve")).ok;
   res.json({
     // Fix instructions (.env, commands) are for administrators only.
     ai: admin ? ai : { ...ai, problem: ai.ready ? undefined : "The AI isn't running.", fix: ai.ready ? undefined : "Ask your administrator to start the AI." },
@@ -93,7 +99,7 @@ botsRouter.get("/overview", view, async (req, res) => {
     activity: recent,
     outcomes,
     dryRun: env.PUBLISH_DRY_RUN,
-    canScheduleDirectly: admin,
+    canScheduleDirectly,
   });
 });
 
@@ -326,11 +332,17 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   }
   // A person setting the time keeps it; clearing the time lets the Scheduler Bot pick again.
   if ("scheduled_at" in b && !("time_locked" in b)) set.push(b.scheduled_at ? "time_locked=true" : "time_locked=false");
-  // A change to the wording makes this person one of its authors (the two-person rule, once it's a post).
-  if (["title", "caption", "hashtags", "keywords"].some((k) => (b as Record<string, unknown>)[k] !== undefined)) {
+  // A change to the wording makes this person one of its authors (the two-person rule, once it's a post). Only a real
+  // change counts: sending the same title or caption back (with a new time, say) doesn't.
+  const same = (k: string, v: unknown) => JSON.stringify(v ?? null) === JSON.stringify(item[k] ?? (k === "keywords" || k === "hashtags" ? [] : k === "title" ? "" : null));
+  if (["title", "caption", "hashtags", "keywords"].some((k) => (b as Record<string, unknown>)[k] !== undefined && !same(k, (b as Record<string, unknown>)[k]))) {
     params.push(req.user!.id);
     set.push(`last_edited_by=$${params.length}`);
   }
+  // A new caption: an old "couldn't write it" message no longer applies, and Editor Bot suggestions made from the old
+  // caption are closed (below), so the Editor step checks this one afresh.
+  const captionChanged = b.caption !== undefined && (b.caption ?? "").trim() !== String(item.caption ?? "").trim();
+  if (captionChanged && b.caption?.trim()) set.push("caption_error=NULL");
   if (set.length) {
     await tx(async (c) => {
       // The last check no longer applies to the edited post: clear its findings and the batch's "checked" mark.
@@ -340,6 +352,7 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
         c,
       );
       if (!row) throw conflict(handedOffMsg);
+      if (captionChanged) await closePendingRevisions([id], c);
       await q("UPDATE bot_batches SET checked_at=NULL, updated_at=now() WHERE id=$1", [item.batch_id], c);
     });
   }
@@ -365,23 +378,38 @@ botsRouter.post("/batches/:id/reorder", edit, async (req, res) => {
 });
 
 /** Rewrites one caption straight away (used from the post's edit window). */
-botsRouter.post("/items/:id/caption", edit, async (req, res) => {
+botsRouter.post("/items/:id/caption", edit, aiRateLimit(20, 15), oneAtATime("bots-caption"), async (req, res) => {
   const id = intParam(req.params.id);
   const item = await loadItem(id);
   await assertNotRunning(item.batch_id);
   if (item.post_id || item.handed_off_at) throw conflict("This post was already handed off.");
   await assertAiReady(req.user!.role);
   const c = await writeCaption(item);
-  await tx(async (db) => {
-    await q(
+  // Writing takes a while: only replace the caption if it's still the one the Caption Bot started from, the post
+  // hasn't been handed off and no run has started meanwhile.
+  await assertNotRunning(item.batch_id);
+  const saved = await tx(async (db) => {
+    const row = await one(
       `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, issues='[]'::jsonb,
               last_edited_by=$6, updated_at=now()
-       WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL`,
-      [id, c.caption, c.keywords, c.hashtags, c.title, req.user!.id],
+       WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL AND caption IS NOT DISTINCT FROM $7 RETURNING id`,
+      [id, c.caption, c.keywords, c.hashtags, c.title, req.user!.id, item.caption ?? null],
       db,
     );
+    if (!row) return false;
+    await closePendingRevisions([id], db);
     await q("UPDATE bot_batches SET checked_at=NULL, updated_at=now() WHERE id=$1", [item.batch_id], db);
+    return true;
   });
+  if (!saved) {
+    const now = await one("SELECT post_id, handed_off_at FROM bot_items WHERE id=$1", [id]);
+    if (!now) throw notFound("Post in this batch");
+    throw conflict(
+      now.post_id || now.handed_off_at
+        ? "This post was handed off while the Caption Bot was writing, so nothing was changed."
+        : "Someone changed this caption while the Caption Bot was writing, so nothing was changed. Rewrite again if you still want a new one.",
+    );
+  }
   await activity("caption", `Rewrote the caption for "${(item.title || c.title).slice(0, 60)}".`, { batchId: item.batch_id, level: "good", userId: req.user!.id });
   res.json({ item: await loadItem(id) });
 });
@@ -396,7 +424,14 @@ async function assertAiReady(role: string) {
   throw new HttpError(503, "The AI isn't running, so the Caption Bot can't write. Ask your administrator to start the AI.");
 }
 
-botsRouter.post("/batches/:id/run", edit, async (req, res) => {
+// Runs that use the AI (writing or revising captions) count toward the same per-person limit as other AI work.
+const runLimit = aiRateLimit(20, 15);
+const usesAi = (body: unknown) => {
+  const steps = (body as { steps?: unknown } | null)?.steps;
+  return !Array.isArray(steps) || steps.includes("caption") || steps.includes("edit");
+};
+
+botsRouter.post("/batches/:id/run", edit, (req, res, next) => (usesAi(req.body) ? runLimit(req, res, next) : next()), async (req, res) => {
   const id = intParam(req.params.id);
   const b = parse(
     z.object({ steps: z.array(z.enum(["caption", "edit", "schedule", "check"])).min(1).default(["caption", "edit", "schedule", "check"]), recaption: z.boolean().default(false) }),
@@ -404,7 +439,11 @@ botsRouter.post("/batches/:id/run", edit, async (req, res) => {
   );
   const { items } = await loadBatch(id);
   if (!items.some((i) => !i.post_id && !i.handed_off_at)) throw badRequest("Add some posts to the batch first.");
-  if (b.steps.includes("caption") || b.steps.includes("edit")) await assertAiReady(req.user!.role);
+  if (b.steps.includes("caption") || b.steps.includes("edit")) {
+    await assertAiReady(req.user!.role);
+    // One AI run at a time per person, as elsewhere: a second one would only queue behind the first.
+    if (await aiRunOf(req.user!.id, id)) throw conflict("You already have the bots writing in another batch. Wait for that run to finish or cancel it first.");
+  }
   const order = (["caption", "edit", "schedule", "check"] as const).filter((s) => b.steps.includes(s));
   const run = await startRun(id, req.user!.id, { steps: [...order], recaption: b.recaption });
   res.status(202).json({ run });

@@ -73,7 +73,8 @@ export async function ingestComment(c: IncomingComment, opts: { notifyIfInquiry:
        needs_review = social_comments.needs_review OR EXCLUDED.needs_review,
        review_reasons = ARRAY(SELECT DISTINCT unnest(social_comments.review_reasons || EXCLUDED.review_reasons)),
        post_url = COALESCE(social_comments.post_url, EXCLUDED.post_url)
-     WHERE social_comments.body_enc IS DISTINCT FROM EXCLUDED.body_enc OR social_comments.post_url IS NULL
+     WHERE (social_comments.body_enc IS DISTINCT FROM EXCLUDED.body_enc OR social_comments.post_url IS NULL)
+       AND social_comments.removed_at IS NULL -- deleted on the platform: a late copy doesn't bring the text back
      RETURNING id, (xmax = 0) AS inserted`,
     [
       c.platform,
@@ -376,6 +377,25 @@ export async function hideComment(id: number, userId: number): Promise<{ dryRun:
   }
   await q("UPDATE social_comments SET status='hidden', handled_by=$2, handled_at=now(), error=NULL WHERE id=$1", [id, userId]);
   return { dryRun: env.MESSENGER_DRY_RUN };
+}
+
+/**
+ * The comment was deleted on Facebook or Instagram: its words and the author's name aren't kept (they may be about
+ * someone's health), and it leaves the open inbox. Returns true when a stored comment was changed.
+ */
+export async function markCommentRemoved(platform: CommentPlatform, externalId: string): Promise<boolean> {
+  const r = await q(
+    `UPDATE social_comments SET body_enc=NULL, author_name_enc=NULL, author_id=NULL, removed_at=now(),
+       status=CASE WHEN status='open' THEN 'dismissed' ELSE status END, auto_note='Deleted on ' || $3 || '; its text was removed from here too.'
+     WHERE platform=$1 AND external_id=$2 AND removed_at IS NULL RETURNING id`,
+    [platform, externalId, platform === "instagram" ? "Instagram" : "Facebook"],
+  );
+  return r.length > 0;
+}
+
+/** Hidden on Facebook itself (by someone in Meta Business Suite): it leaves the open inbox as hidden. */
+export async function markCommentHidden(platform: CommentPlatform, externalId: string): Promise<void> {
+  await q("UPDATE social_comments SET status='hidden', handled_at=COALESCE(handled_at, now()) WHERE platform=$1 AND external_id=$2 AND status='open'", [platform, externalId]);
 }
 
 export async function setCommentStatus(id: number, status: "open" | "dismissed", userId: number) {

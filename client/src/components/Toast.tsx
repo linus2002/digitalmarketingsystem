@@ -45,14 +45,22 @@ export function ToastProvider({ children }: { children: ReactNode }) {
       timers.current.set(id, { due: Date.now() + ms, left: ms, timer: paused.current ? undefined : window.setTimeout(() => remove(id), ms) });
       if (t.onGone) gone.current.set(id, t.onGone);
       if (t.action) withAction.current.add(id);
-      // At most four at a time. Only plain messages make room: a toast with Undo always stays until its own time is up,
-      // so a burst of messages can never make a delete final early (they last a few seconds, so they don't pile up).
+      // At most four at a time. Plain messages make room first, so a burst of messages doesn't end an Undo early. Only
+      // when the toasts with Undo alone are more than four does the oldest of them go: its Undo lapses, as it would
+      // when its time is up (the change it was holding back goes ahead).
       const live = [...timers.current.keys()];
       let extra = live.length - 4;
       for (const old of live) {
         if (extra <= 0) break;
         // Never the one just added (it would vanish before anyone saw it).
         if (old !== id && !withAction.current.has(old)) {
+          remove(old);
+          extra--;
+        }
+      }
+      for (const old of live) {
+        if (extra <= 0) break;
+        if (old !== id && timers.current.has(old)) {
           remove(old);
           extra--;
         }

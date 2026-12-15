@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { Link, useLocation, useNavigate } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { bizToday, BUSINESS_TZ_LABEL, fmtBiz, fromBizInput, soonTodayPh, toBizInput } from "../lib/format";
@@ -10,7 +10,11 @@ import { PLATFORM, PLATFORM_KEYS, PlatformIcon, type PlatformKey } from "./Platf
 import { Alert, Button, Check, ConfirmModal, IconButton, Modal, SelectField, Switch, Tag, TextArea, TextField } from "./ui";
 import "../styles/posts.css";
 
-const FROM = { from: { to: "/calendar", label: "Calendar" } };
+/** "Back to the calendar" as it was: the same view, period and filter (they're kept in the calendar's address). */
+const useFromHere = () => {
+  const loc = useLocation();
+  return { from: { to: `/calendar${loc.search}`, label: "Post calendar" } };
+};
 const addDays = (day: string, n: number) => {
   const d = new Date(`${day}T00:00:00Z`);
   d.setUTCDate(d.getUTCDate() + n);
@@ -130,8 +134,20 @@ export function PauseControl() {
 export function UpcomingPanel({ onOpenDay, version = 0 }: { onOpenDay: (day: string) => void; version?: number }) {
   const { can } = useAuth();
   const nav = useNavigate();
-  const { data } = useLoad(() => api<{ events: Upcoming[] }>("/schedule/upcoming", { query: { days: 60 } }), [version]);
+  const from = useFromHere();
+  const { data, error, reload } = useLoad(() => api<{ events: Upcoming[] }>("/schedule/upcoming", { query: { days: 60 } }), [version]);
   const list = (data?.events ?? []).filter((e) => e.kind !== "season").slice(0, 8);
+  if (error && !data)
+    return (
+      <section className="board cal-upcoming" aria-label="Coming up">
+        <p className="muted mt0">
+          "Coming up" couldn't be loaded.{" "}
+          <button type="button" className="btn btn-quiet btn-sm" onClick={() => void reload()}>
+            Try again
+          </button>
+        </p>
+      </section>
+    );
   if (!list.length) return null;
   return (
     <section className="board cal-upcoming" aria-label="Coming up">
@@ -153,7 +169,7 @@ export function UpcomingPanel({ onOpenDay, version = 0 }: { onOpenDay: (day: str
               {e.planned ? <Tag tone="good">{plural(e.planned, "post")} planned</Tag> : <Tag tone="warn">Nothing planned</Tag>}
             </span>
             {can("posts.edit") && !e.planned && (
-              <Button size="sm" variant="soft" icon="plus" onClick={() => nav(`/posts/new?date=${e.start}`, { state: FROM })}>
+              <Button size="sm" variant="soft" icon="plus" onClick={() => nav(`/posts/new?date=${e.start}`, { state: from })}>
                 Plan a post
               </Button>
             )}
@@ -166,33 +182,88 @@ export function UpcomingPanel({ onOpenDay, version = 0 }: { onOpenDay: (day: str
 
 // ---------------------------------------------------------------- our dates and no-post dates
 
-/** The team's own dates and no-post dates: list, add, remove. */
+/** A post a new no-post date holds (from the server, after adding one). */
+interface HeldPost {
+  id: number;
+  title: string;
+  status: string;
+  at: string;
+}
+type DateForm = { title: string; kind: string; start: string; end: string; yearly: boolean; note: string };
+const blankDate = (): DateForm => ({ title: "", kind: "custom", start: "", end: "", yearly: false, note: "" });
+
+/** The team's own dates and no-post dates: list, add, change, remove. */
 export function DatesModal({ year, onClose, onChanged }: { year: number; onClose: () => void; onChanged: () => void }) {
   const { can } = useAuth();
   const toast = useToast();
+  const from = useFromHere();
   const list = useLoad(() => api<{ events: CalEvent[] }>("/schedule/events", { query: { from: `${year}-01-01`, to: `${year}-12-31` } }), [year]);
-  const own = (list.data?.events ?? []).filter((e) => !e.builtIn);
+  // One row per date: a yearly date that crosses New Year touches this year twice (its end in January, its start in
+  // December); the one that starts this year is shown.
+  const own = useMemo(() => {
+    const byId = new Map<number, CalEvent>();
+    for (const e of list.data?.events ?? []) {
+      if (e.builtIn || e.id == null) continue;
+      const had = byId.get(e.id);
+      if (!had || (!had.start.startsWith(String(year)) && e.start.startsWith(String(year)))) byId.set(e.id, e);
+    }
+    return [...byId.values()].sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));
+  }, [list.data, year]);
   const canBlackout = can("posts.approve");
-  const [f, setF] = useState({ title: "", kind: canBlackout ? "blackout" : "custom", start: "", end: "", yearly: false, note: "" });
+  // A plain date unless a no-post date is picked on purpose (it holds posts back).
+  const [f, setF] = useState<DateForm>(blankDate);
+  /** The date being changed (the form above is used for it), or null when adding. */
+  const [editing, setEditing] = useState<CalEvent | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
+  const [removing, setRemoving] = useState<CalEvent | null>(null);
+  /** Posts a no-post date just added (or changed) holds, so whoever added it sees them. */
+  const [held, setHeld] = useState<{ title: string; posts: HeldPost[] } | null>(null);
 
-  async function run(label: string, fn: () => Promise<unknown>, ok: string) {
+  async function run<T>(label: string, fn: () => Promise<T>, ok: string): Promise<T | null> {
     setBusy(label);
     try {
-      await fn();
+      const r = await fn();
       toast.ok(ok);
       await list.reload();
       onChanged();
-      return true;
+      return r;
     } catch (e) {
       toast.err("That didn't work", (e as Error).message);
-      return false;
+      return null;
     } finally {
       setBusy(null);
     }
   }
+  const showHeld = (title: string, r: { affected?: HeldPost[] } | null) => setHeld(r?.affected?.length ? { title, posts: r.affected } : null);
   const end = f.end || f.start;
   const valid = f.title.trim() && /^\d{4}-\d{2}-\d{2}$/.test(f.start) && end >= f.start;
+  const body = () => ({ title: f.title.trim(), kind: f.kind, start_day: f.start, end_day: end, yearly: f.yearly, note: f.note.trim() || null });
+
+  async function remove(e: CalEvent) {
+    const ok = await run(`del-${e.id}`, () => api(`/schedule/events/${e.id}`, { method: "DELETE" }), e.kind === "blackout" ? "No-post date removed" : "Date removed");
+    setRemoving(null);
+    if (ok === null) return;
+    if (editing?.id === e.id) {
+      setEditing(null);
+      setF(blankDate());
+    }
+    // Put back as it was (as a new date with the same details).
+    toast.undo(`"${e.title}" removed`, () =>
+      void api("/schedule/events", { body: { title: e.title, kind: e.kind, start_day: e.start, end_day: e.end, yearly: !!e.yearly, note: e.note ?? null } })
+        .then(() => {
+          toast.ok("Date put back");
+          void list.reload();
+          onChanged();
+        })
+        .catch((err) => toast.err("Couldn't put it back", (err as Error).message)),
+    );
+  }
+  const startEdit = (e: CalEvent) => {
+    setHeld(null);
+    setEditing(e);
+    setF({ title: e.title, kind: e.kind, start: e.start, end: e.end === e.start ? "" : e.end, yearly: !!e.yearly, note: e.note ?? "" });
+  };
+  const mayChange = (e: CalEvent) => can("campaigns.manage") && (e.kind !== "blackout" || canBlackout);
 
   return (
     <Modal title={`Dates, ${year}`} onClose={onClose} wide guardInput={false}>
@@ -201,31 +272,65 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
           Awareness days, Philippine holidays and paydays are built in. Add your own dates here (a launch, a sale), and <b>no-post dates</b>: nothing is published on
           them unless someone who approves posts allows it for one post.
         </p>
+        {held && (
+          <Alert tone="warn" title={`${plural(held.posts.length, "post")} planned on ${held.title}`}>
+            They won't go out on that day unless someone who approves posts allows it. Move them, or open each to decide.
+            <ul className="cal-held">
+              {held.posts.map((p) => (
+                <li key={p.id}>
+                  <Link to={`/posts/${p.id}`} state={from}>
+                    {p.title}
+                  </Link>{" "}
+                  <span className="small muted">· {fmtBiz(p.at)}</span>
+                </li>
+              ))}
+            </ul>
+          </Alert>
+        )}
         {own.length ? (
           <ul className="cal-dates">
             {own.map((e) => (
-              <li key={e.key}>
+              <li key={e.id}>
                 <EventTag ev={e} />
                 <span className="grow muted small">
                   {fmtRange(e.start, e.end)}
                   {e.yearly ? " · every year" : ""}
                   {e.note ? ` · ${e.note}` : ""}
                 </span>
-                {can("campaigns.manage") && (e.kind !== "blackout" || canBlackout) && (
-                  <IconButton icon="trash" label={`Remove ${e.title}`} disabled={!!busy} onClick={() => void run(`del-${e.id}`, () => api(`/schedule/events/${e.id}`, { method: "DELETE" }), "Date removed")} />
+                {mayChange(e) && (
+                  <>
+                    <Button size="sm" variant="soft" disabled={!!busy} onClick={() => startEdit(e)}>
+                      Change
+                    </Button>
+                    <IconButton
+                      icon="trash"
+                      label={`Remove ${e.title}`}
+                      disabled={!!busy}
+                      // A no-post date is asked about first (removing it lets held posts go out); others can be undone.
+                      onClick={() => (e.kind === "blackout" ? setRemoving(e) : void remove(e))}
+                    />
+                  </>
                 )}
               </li>
             ))}
           </ul>
         ) : (
-          <p className="muted mt0">{list.loading ? "Loading…" : "None yet."}</p>
+          <p className="muted mt0">{list.loading ? "Loading…" : list.error ? `The dates couldn't be loaded (${list.error}).` : "None yet."}</p>
         )}
         {can("campaigns.manage") && (
           <div className="board soft stackv" style={{ gap: 12 }}>
             <div className="spread">
-              <b>Add a date</b>
-              {canBlackout && (
-                <Button size="sm" variant="soft" loading={busy === "holy"} onClick={() => void run("holy", () => api("/schedule/events/holy-week", { body: { year } }), `Holy Week ${year} is now a no-post date`)}>
+              <b>{editing ? `Change "${editing.title}"` : "Add a date"}</b>
+              {canBlackout && !editing && (
+                <Button
+                  size="sm"
+                  variant="soft"
+                  loading={busy === "holy"}
+                  onClick={async () => {
+                    const r = await run("holy", () => api<{ affected?: HeldPost[] }>("/schedule/events/holy-week", { body: { year } }), `Holy Week ${year} is now a no-post date`);
+                    showHeld(`Holy Week ${year}`, r);
+                  }}
+                >
                   Holy Week {year} as no-post dates
                 </Button>
               )}
@@ -236,12 +341,13 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
                 label="Kind"
                 value={f.kind}
                 onChange={(e) => setF({ ...f, kind: e.target.value })}
+                hint={f.kind === "blackout" ? "Nothing is published on these days unless someone who approves posts allows it." : undefined}
                 options={[
-                  ...(canBlackout ? [{ value: "blackout", label: "No-post date" }] : []),
                   { value: "custom", label: "Our date" },
                   { value: "health", label: "Health awareness" },
                   { value: "holiday", label: "Holiday" },
                   { value: "season", label: "Season" },
+                  ...(canBlackout ? [{ value: "blackout", label: "No-post date (holds posts)" }] : []),
                 ]}
               />
               <TextField label="From" type="date" value={f.start} onChange={(e) => setF({ ...f, start: e.target.value, end: f.end && f.end < e.target.value ? e.target.value : f.end })} />
@@ -250,26 +356,56 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
             <TextField label="Note" optional value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={1000} />
             <div className="spread">
               <Switch label="Every year on these dates" checked={f.yearly} onChange={(v) => setF({ ...f, yearly: v })} />
-              <Button
-                variant="primary"
-                icon="plus"
-                disabled={!valid}
-                loading={busy === "add"}
-                onClick={async () => {
-                  const ok = await run(
-                    "add",
-                    () => api("/schedule/events", { body: { title: f.title.trim(), kind: f.kind, start_day: f.start, end_day: end, yearly: f.yearly, note: f.note.trim() || null } }),
-                    f.kind === "blackout" ? "No-post date added" : "Date added",
-                  );
-                  if (ok) setF({ ...f, title: "", start: "", end: "", note: "" });
-                }}
-              >
-                Add
-              </Button>
+              <span className="row" style={{ gap: 8 }}>
+                {editing && (
+                  <Button
+                    variant="quiet"
+                    onClick={() => {
+                      setEditing(null);
+                      setF(blankDate());
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                )}
+                <Button
+                  variant="primary"
+                  icon={editing ? "check" : "plus"}
+                  disabled={!valid}
+                  loading={busy === "add"}
+                  onClick={async () => {
+                    const title = f.title.trim();
+                    const r = await run(
+                      "add",
+                      () =>
+                        editing
+                          ? api<{ affected?: HeldPost[] }>(`/schedule/events/${editing.id}`, { method: "PATCH", body: body() })
+                          : api<{ affected?: HeldPost[] }>("/schedule/events", { body: body() }),
+                      editing ? "Date changed" : f.kind === "blackout" ? "No-post date added" : "Date added",
+                    );
+                    if (r === null) return;
+                    showHeld(title, r);
+                    setEditing(null);
+                    setF(blankDate());
+                  }}
+                >
+                  {editing ? "Save" : "Add"}
+                </Button>
+              </span>
             </div>
           </div>
         )}
       </div>
+      {removing && (
+        <ConfirmModal
+          title={`Remove the no-post date "${removing.title}"?`}
+          warning={`Posts held for ${fmtRange(removing.start, removing.end)}${removing.yearly ? " (every year)" : ""} can go out again on that day.`}
+          confirmLabel="Remove no-post date"
+          busy={busy === `del-${removing.id}`}
+          onClose={() => setRemoving(null)}
+          onConfirm={() => void remove(removing)}
+        />
+      )}
     </Modal>
   );
 }
@@ -357,7 +493,7 @@ export function SeriesModal({ onClose, onChanged }: { onClose: () => void; onCha
                 const ok = await run(
                   "save",
                   () => (edit.id ? api(`/schedule/series/${edit.id}`, { method: "PATCH", body }) : api("/schedule/series", { body })),
-                  edit.id ? "Series changed: its open slots were redone" : "Series added: its slots are on the calendar",
+                  edit.id ? "Series changed: its open slots were updated" : "Series added: its slots are on the calendar",
                 );
                 if (ok) setEdit(null);
               }}
@@ -556,7 +692,10 @@ export function SlotModal({ slot, onClose, onChanged }: { slot: Slot; onClose: (
   const { can } = useAuth();
   const nav = useNavigate();
   const toast = useToast();
+  const from = useFromHere();
   const [when, setWhen] = useState(toBizInput(slot.at));
+  // Its time has passed: a post can't be written for it any more (move it to a later time first).
+  const past = new Date(slot.at).getTime() < Date.now();
   const [busy, setBusy] = useState<string | null>(null);
   const iso = fromBizInput(when);
   const edit = can("posts.edit");
@@ -584,8 +723,8 @@ export function SlotModal({ slot, onClose, onChanged }: { slot: Slot; onClose: (
               Remove slot
             </Button>
           )}
-          {edit && (
-            <Button variant="primary" icon="edit" onClick={() => nav(`/posts/new?slot=${slot.id}`, { state: FROM })}>
+          {edit && !past && (
+            <Button variant="primary" icon="edit" onClick={() => nav(`/posts/new?slot=${slot.id}`, { state: from })}>
               Write the post
             </Button>
           )}
@@ -598,6 +737,7 @@ export function SlotModal({ slot, onClose, onChanged }: { slot: Slot; onClose: (
           {slot.series_name ? ` · part of the series "${slot.series_name}"` : ""}
           {slot.campaign_name ? ` · campaign ${slot.campaign_name}` : ""}.
         </p>
+        {past && <Alert tone="warn">This slot's time has passed. Move it to a later time to write its post, or remove it.</Alert>}
         {slot.note && <p className="muted mt0">{slot.note}</p>}
         {!!slot.platforms.length && (
           <div className="row" style={{ gap: 6 }}>
@@ -635,7 +775,7 @@ interface YearData {
 
 /** Twelve small months: how full each week is, campaigns as bars, awareness dates and no-post dates. */
 export function YearView({ year, onOpenDay }: { year: number; onOpenDay: (day: string) => void }) {
-  const { data, error, loading } = useLoad(() => api<YearData>("/schedule/year", { query: { year } }), [year]);
+  const { data, error, loading, reload } = useLoad(() => api<YearData>("/schedule/year", { query: { year } }), [year]);
   const today = bizToday();
   const byDay = useMemo(() => {
     const m = new Map<string, CalEvent[]>();
@@ -649,7 +789,15 @@ export function YearView({ year, onOpenDay }: { year: number; onOpenDay: (day: s
     }
     return m;
   }, [data]);
-  if (error) return <p className="note">{error}</p>;
+  if (error && !data)
+    return (
+      <Alert tone="bad" title="The year couldn't be loaded">
+        {error}{" "}
+        <button type="button" className="btn btn-quiet btn-sm" onClick={() => void reload()}>
+          Try again
+        </button>
+      </Alert>
+    );
 
   return (
     <div className={`cal-year ${loading ? "is-loading" : ""}`} aria-busy={loading || undefined}>
@@ -666,9 +814,10 @@ export function YearView({ year, onOpenDay }: { year: number; onOpenDay: (day: s
           const c = data?.days[day];
           const n = (c?.published ?? 0) + (c?.planned ?? 0) + (c?.slots ?? 0);
           total += (c?.published ?? 0) + (c?.planned ?? 0);
-          if (!n && day >= today && day.slice(0, 7) <= addDays(today, 90).slice(0, 7)) empty++;
           const evs = byDay.get(day) ?? [];
           const blackout = evs.some((e) => e.kind === "blackout");
+          // A no-post date isn't an empty day to fill.
+          if (!n && !blackout && day >= today && day.slice(0, 7) <= addDays(today, 90).slice(0, 7)) empty++;
           const level = n === 0 ? 0 : n === 1 ? 1 : n <= 3 ? 2 : 3;
           return (
             <button

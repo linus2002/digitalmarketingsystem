@@ -141,7 +141,10 @@ function nthWeekday(year: number, month: number, dow: number, n: number): string
 const md = (year: number, mmdd: string) => `${year}-${mmdd}`;
 
 // Lunar New Year moves every year; the Philippines observes it as a special day.
-const LUNAR_NEW_YEAR: Record<number, string> = { 2026: "02-17", 2027: "02-06", 2028: "01-26", 2029: "02-13", 2030: "02-03", 2031: "01-23", 2032: "02-11" };
+const LUNAR_NEW_YEAR: Record<number, string> = {
+  2026: "02-17", 2027: "02-06", 2028: "01-26", 2029: "02-13", 2030: "02-03", 2031: "01-23", 2032: "02-11", 2033: "01-31", 2034: "02-19", 2035: "02-08",
+  2036: "01-28", 2037: "02-15", 2038: "02-04", 2039: "01-24", 2040: "02-12", 2041: "02-01", 2042: "01-22", 2043: "02-10", 2044: "01-30", 2045: "02-17",
+};
 
 const HOLIDAY_NOTE = "Philippine holiday. The official list (and any moved dates) is proclaimed each year: check it before planning around this day.";
 
@@ -210,6 +213,22 @@ export function builtInEvents(year: number, opts: { paydays?: boolean } = {}): C
   return out;
 }
 
+const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+/**
+ * A yearly date's days in the year it starts in: from its start month-day to its end month-day (so "28 Feb – 1 Mar"
+ * covers 1 March every year, whether or not February has a 29th that year). A range that crosses New Year ends in the
+ * next year. 29 February in a year without one: a start moves to 1 March and an end to 28 February (a date that is only
+ * 29 February is skipped that year).
+ */
+export function yearlyOccurrence(startDay: string, endDay: string, year: number): { start: string; end: string } | null {
+  const yearsAcross = Number(endDay.slice(0, 4)) - Number(startDay.slice(0, 4));
+  const at = (y: number, mmdd: string, side: "start" | "end") =>
+    mmdd === "02-29" && !isLeap(y) ? (side === "start" ? `${y}-03-01` : `${y}-02-28`) : `${y}-${mmdd}`;
+  const start = at(year, startDay.slice(5), "start");
+  const end = at(year + yearsAcross, endDay.slice(5), "end");
+  return end < start ? null : { start, end };
+}
+
 /** Every calendar date that touches the days from..to (inclusive): built-in ones and the team's own. */
 export async function eventsBetween(from: string, to: string, opts: { builtIn?: boolean; paydays?: boolean } = {}): Promise<CalEvent[]> {
   const out: CalEvent[] = [];
@@ -230,12 +249,10 @@ export async function eventsBetween(from: string, to: string, opts: { builtIn?: 
       continue;
     }
     // The same month and day every year (a range that crosses New Year carries into the next year).
-    const span = daysBetween(r.start_day, r.end_day);
     for (let y = y0 - 1; y <= y1; y++) {
-      const start = `${y}${r.start_day.slice(4)}`;
-      // 29 February in a non-leap year: skipped (the date would otherwise roll over to 1 March).
-      if (Number.isNaN(Date.parse(start)) || new Date(`${start}T00:00:00Z`).toISOString().slice(0, 10) !== start) continue;
-      const ev = { key: `e:${r.id}:${y}`, id: r.id, title: r.title, kind: r.kind, start, end: addDays(start, span), note: r.note, builtIn: false, yearly: true };
+      const occ = yearlyOccurrence(r.start_day, r.end_day, y);
+      if (!occ) continue;
+      const ev = { key: `e:${r.id}:${y}`, id: r.id, title: r.title, kind: r.kind, start: occ.start, end: occ.end, note: r.note, builtIn: false, yearly: true };
       if (overlaps(ev)) out.push(ev);
     }
   }
@@ -369,33 +386,45 @@ export async function shiftTargetTimes(postId: number, ms: number, db?: Db) {
 
 // ---------------------------------------------------------------- background work
 
-/** Recurring series: reserve their slots up to 8 weeks ahead. */
-export async function generateSeriesSlots(seriesId?: number) {
+/**
+ * Recurring series: reserve their slots up to 8 weeks ahead. Each series is done under a lock on its row, so a change
+ * to the series (PATCH /schedule/series/:id) and this background run never work on it at the same time. Slots someone
+ * moved (series_at) or removed (plan_slot_skips) aren't made again. db: the caller's transaction, which already holds
+ * the series' lock (only with a seriesId).
+ */
+export async function generateSeriesSlots(seriesId?: number, db?: Db) {
   const today = phToday();
   const horizon = addDays(today, 56);
-  const list = await q(
-    `SELECT * FROM post_series WHERE active AND ($1::int IS NULL OR id = $1) AND (end_day IS NULL OR end_day >= $2::date)
-       AND (generated_until IS NULL OR generated_until < $3::date)`,
-    [seriesId ?? null, today, horizon],
-  );
-  for (const s of list) {
-    const startDay: string = s.start_day;
-    const from = [startDay, today, s.generated_until ? addDays(s.generated_until, 1) : startDay].sort().at(-1)!;
-    const until = s.end_day && s.end_day < horizon ? s.end_day : horizon;
-    // Weeks count from the Monday of the start day, so "every 2 weeks" keeps the same rhythm however often it's made.
-    const anchor = addDays(startDay, -((dowOf(startDay) + 6) % 7));
-    for (let day = from; day <= until; day = addDays(day, 1)) {
-      if (!(s.weekdays as number[]).includes(dowOf(day))) continue;
-      if (Math.floor(daysBetween(anchor, day) / 7) % s.every_weeks !== 0) continue;
-      const at = phAt(day, s.time_of_day);
-      if (at.getTime() < Date.now()) continue;
-      await q(
-        `INSERT INTO plan_slots (at, topic, note, platforms, campaign_id, series_id, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (series_id, at) WHERE series_id IS NOT NULL DO NOTHING`,
-        [at, s.name, s.topic, s.platforms, s.campaign_id, s.id, s.created_by],
-      );
-    }
-    await q("UPDATE post_series SET generated_until=$2 WHERE id=$1", [s.id, until]);
+  const DUE = `active AND ($1::int IS NULL OR id = $1) AND (end_day IS NULL OR end_day >= $2::date) AND (generated_until IS NULL OR generated_until < $3::date)`;
+  const ids = await q<{ id: number }>(`SELECT id FROM post_series WHERE ${DUE}`, [seriesId ?? null, today, horizon], db);
+  for (const { id } of ids) {
+    const run = async (c: Db) => {
+      const s = await one(`SELECT * FROM post_series WHERE ${DUE} FOR UPDATE`, [id, today, horizon], c);
+      if (!s) return; // changed or stopped in the meantime
+      const startDay: string = s.start_day;
+      const from = [startDay, today, s.generated_until ? addDays(s.generated_until, 1) : startDay].sort().at(-1)!;
+      const until = s.end_day && s.end_day < horizon ? s.end_day : horizon;
+      // Weeks count from the Monday of the start day, so "every 2 weeks" keeps the same rhythm however often it's made.
+      const anchor = addDays(startDay, -((dowOf(startDay) + 6) % 7));
+      for (let day = from; day <= until; day = addDays(day, 1)) {
+        if (!(s.weekdays as number[]).includes(dowOf(day))) continue;
+        if (Math.floor(daysBetween(anchor, day) / 7) % s.every_weeks !== 0) continue;
+        const at = phAt(day, s.time_of_day);
+        if (at.getTime() < Date.now()) continue;
+        await q(
+          `INSERT INTO plan_slots (at, topic, note, platforms, campaign_id, series_id, created_by)
+           SELECT $1::timestamptz, $2::text, $3::text, $4::text[], $5::int, $6::int, $7::int
+           WHERE NOT EXISTS (SELECT 1 FROM plan_slots WHERE series_id = $6::int AND series_at = $1::timestamptz)
+             AND NOT EXISTS (SELECT 1 FROM plan_slot_skips WHERE series_id = $6::int AND at = $1::timestamptz)
+           ON CONFLICT (series_id, at) WHERE series_id IS NOT NULL DO NOTHING`,
+          [at, s.name, s.topic, s.platforms, s.campaign_id, s.id, s.created_by],
+          c,
+        );
+      }
+      await q("UPDATE post_series SET generated_until=$2 WHERE id=$1", [s.id, until], c);
+    };
+    if (db) await run(db);
+    else await tx(run);
   }
 }
 
@@ -414,7 +443,10 @@ async function complianceBlocked(post: Row): Promise<boolean> {
 export async function approvalDeadlines() {
   const s = await getScheduling();
   const due = await q(
+    // Not posts held back by the publisher (a no-post day, or due while publishing was paused): their people were
+    // already told it was held, so a "won't go out on time" notice on top would only repeat it.
     `SELECT * FROM posts WHERE status IN ('draft','changes_requested','in_review','approved')
+       AND NOT (status = 'approved' AND next_attempt_at IS NULL AND COALESCE(last_error, '') LIKE 'Held%')
        AND scheduled_at > now() - interval '1 day' AND scheduled_at <= now() + ($1 || ' hours')::interval
        AND (deadline_reminded_at IS NULL OR (deadline_missed_at IS NULL AND scheduled_at <= now() + ($2 || ' hours')::interval))
      ORDER BY scheduled_at LIMIT 50`,
@@ -465,10 +497,14 @@ export async function approvalDeadlines() {
  * first, so the publisher can't start sending it in the meantime (it also skips posts past their end date).
  */
 export async function expirePosts() {
-  const due = await q<{ id: number }>("SELECT id FROM posts WHERE expires_at <= now() AND expired_at IS NULL AND status <> 'publishing' LIMIT 20");
+  // Not posts already finished without anything live (cancelled, or failed everywhere): there's nothing to stop or take
+  // down, and a note on them would only say "Nothing was live." One that is live somewhere is still taken down.
+  const DUE = `expires_at <= now() AND expired_at IS NULL AND status <> 'publishing'
+    AND (status NOT IN ('cancelled','failed') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id = posts.id AND t.status = 'published'))`;
+  const due = await q<{ id: number }>(`SELECT id FROM posts WHERE ${DUE} LIMIT 20`);
   for (const { id } of due) {
     const claimed = await tx(async (c) => {
-      const p = await one("SELECT * FROM posts WHERE id=$1 AND expired_at IS NULL AND status <> 'publishing' FOR UPDATE SKIP LOCKED", [id], c);
+      const p = await one(`SELECT * FROM posts WHERE id=$1 AND ${DUE} FOR UPDATE SKIP LOCKED`, [id], c);
       if (!p) return null;
       const targets = await q<{ platform: PlatformId; status: string; external_id: string | null; url: string | null }>(
         "SELECT platform, status, external_id, external_url AS url FROM post_targets WHERE post_id=$1",
@@ -535,7 +571,7 @@ export async function plannedFor(ev: CalEvent): Promise<number> {
   const r = await one<{ n: number }>(
     `SELECT ((SELECT count(*) FROM posts WHERE status <> 'cancelled' AND COALESCE(published_at, scheduled_at) >= (($1::date)::timestamp AT TIME ZONE 'Asia/Manila')
                 AND COALESCE(published_at, scheduled_at) < ((($2::date) + 1)::timestamp AT TIME ZONE 'Asia/Manila'))
-           + (SELECT count(*) FROM plan_slots WHERE post_id IS NULL AND at >= (($1::date)::timestamp AT TIME ZONE 'Asia/Manila')
+           + (SELECT count(*) FROM plan_slots WHERE post_id IS NULL AND at > now() AND at >= (($1::date)::timestamp AT TIME ZONE 'Asia/Manila')
                 AND at < ((($2::date) + 1)::timestamp AT TIME ZONE 'Asia/Manila')))::int AS n`,
     [from, to],
   );

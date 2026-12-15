@@ -5,7 +5,7 @@ import { errMsg, log } from "../lib/logger.js";
 import { getBrand } from "../lib/settings.js";
 import { aiStatus, chatJson } from "./ai.js";
 import { activity, DEFAULT_SCHEDULE, runState, startRun } from "./bots.js";
-import { totals, type Totals } from "./digest.js";
+import { dayNumber, isBusy, noPostDays, plannedDays, totals, withDbLock, type Totals } from "./digest.js";
 import { notify, usersWithPerm } from "./notifications.js";
 import { getScheduling, upcomingEvents } from "./schedule.js";
 
@@ -66,7 +66,7 @@ export interface BriefStats {
   measured: boolean;
   topPost: BriefPost | null;
   waiting: { review: number; failed: number; comments: number; inquiries: number; botItems: number };
-  /** Posts with a time today: scheduled, approved or waiting for approval. */
+  /** Posts with a time today: out already, scheduled, approved or waiting for approval. */
   today: { scheduled: number };
   emptyDays: string[];
   /** Days 4 to 10 from today with nothing planned (older briefs don't have it). */
@@ -127,23 +127,28 @@ export async function gatherBrief(day: string): Promise<BriefStats> {
               WHERE (l.needs_review OR EXISTS (SELECT 1 FROM lead_messages m WHERE m.lead_id = l.id AND m.status = 'pending_review'))
                 AND l.status <> 'closed' AND l.anonymized_at IS NULL AND l.status NOT IN ('awaiting_consent','collecting'))::int AS inquiries,
             (SELECT count(*) FROM bot_items WHERE post_id IS NULL AND handed_off_at IS NULL AND caption IS NOT NULL AND caption <> '')::int AS bot_items,
-            (SELECT count(*) FROM posts WHERE status IN ('scheduled','approved','in_review') AND scheduled_at >= ${START("$1")} AND scheduled_at < ${END("$1")})::int AS today`,
+            (SELECT count(*) FROM posts WHERE status IN ('scheduled','approved','in_review','publishing','published')
+               AND COALESCE(published_at, scheduled_at) >= ${START("$1")} AND COALESCE(published_at, scheduled_at) < ${END("$1")})::int AS today`,
     [day],
   );
 
   // Days in the next ten (today included) with nothing planned: the next three get post ideas, the rest a warning.
+  // Posts already out today count, and so does each platform's own time. No-post dates are left out: nothing should
+  // go out on them, so they aren't gaps to fill.
   const days = Array.from({ length: 10 }, (_, i) => addDays(day, i));
-  const planned = await q<{ d: string }>(
-    `SELECT DISTINCT to_char(scheduled_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS d FROM posts
-     WHERE status IN ('scheduled','approved','in_review') AND scheduled_at >= ${START("$1")} AND scheduled_at < ${END("$2")}
-     UNION
-     SELECT DISTINCT to_char(scheduled_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') FROM bot_items
-     WHERE post_id IS NULL AND handed_off_at IS NULL AND scheduled_at >= ${START("$1")} AND scheduled_at < ${END("$2")}`,
-    [days[0], days[9]],
-  );
-  const have = new Set(planned.map((p) => p.d));
-  const emptyDays = days.slice(0, 3).filter((d) => !have.has(d));
-  const gapDays = days.slice(3).filter((d) => !have.has(d));
+  const [posts, bots, noPost] = await Promise.all([
+    plannedDays(days[0], days[9]),
+    q<{ d: string }>(
+      `SELECT DISTINCT to_char(scheduled_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS d FROM bot_items
+       WHERE post_id IS NULL AND handed_off_at IS NULL AND scheduled_at >= ${START("$1")} AND scheduled_at < ${END("$2")}`,
+      [days[0], days[9]],
+    ),
+    noPostDays(days[0], days[9]),
+  ]);
+  const have = new Set([...posts.map((p) => p.day), ...bots.map((b) => b.d)]);
+  const open = (d: string) => !have.has(d) && !noPost.has(d);
+  const emptyDays = days.slice(0, 3).filter(open);
+  const gapDays = days.slice(3).filter(open);
   const lead = (await getScheduling()).awarenessLeadDays || 21;
   const upcoming = (await upcomingEvents(lead).catch(() => []))
     .filter((e) => e.kind === "health" && !e.planned)
@@ -357,78 +362,98 @@ async function aiBrief(s: BriefStats, actions: BriefAction[]): Promise<BriefSumm
 const modelName = () => (env.AI_PROVIDER === "anthropic" ? `Claude (${env.CLAUDE_MODEL})` : `Ollama (${env.OLLAMA_MODEL})`);
 const running = new Set<string>();
 export const writingDays = () => [...running];
+/** The last time writing a day's brief failed, and why (cleared when it's written), so the page can say so. */
+const failures = new Map<string, { at: string; error: string }>();
+export const briefFailure = (day: string) => failures.get(day) ?? null;
+/** Any fixed number: the lock for writing a day's brief (the day as 20261215 is the second key). */
+const BRIEF_LOCK_KEY = 727_406;
 
 /**
  * Works out and writes the brief for a day and tells the team. Writing it again keeps the decisions already made
  * on actions that are still proposed.
  */
-export async function createBrief(day: string, userId: number | null, opts: { notifyTeam?: boolean } = {}): Promise<number> {
-  if (running.has(day)) throw conflict("This morning's brief is already being written. Give it a minute.");
+export async function createBrief(day: string, userId: number | null, opts: { notifyTeam?: boolean; onlyIfMissing?: boolean } = {}): Promise<number> {
+  const BUSY = "This morning's brief is already being written. Give it a minute.";
+  if (running.has(day)) throw conflict(BUSY);
   running.add(day);
   try {
-    const stats = await gatherBrief(day);
-    // The fresh plan, kept apart: the decisions are merged in again under the lock below, from what's saved then.
-    const planned = planActions(stats);
-    let actions = planned;
-    const old = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1", [day]);
-    if (old) {
-      const decided = new Map(old.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
-      actions = [...actions.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !actions.some((x) => x.id === a.id))];
-    }
-    let summary: BriefSummary;
-    let writtenBy = modelName();
-    let aiError: string | null = null;
-    try {
-      // With no results to explain, a small model tends to fill the gaps with guesses: use the plain version.
-      const somethingToExplain = stats.yesterday.published > 0 || stats.topPost != null || stats.trends.length > 0;
-      if (somethingToExplain) summary = await aiBrief(stats, actions);
-      else {
-        summary = rulesBrief(stats);
-        writtenBy = "rules";
-      }
-    } catch (err) {
-      aiError = errMsg(err);
-      log.warn("Morning brief: AI write-up failed, using the plain version", { day, error: aiError });
-      summary = rulesBrief(stats);
-      writtenBy = "rules";
-    }
-    // Saved under a lock, with the decisions read again at that moment: ideas approved or skipped while the AI was
-    // writing keep their decision (and aren't offered again as pending).
-    const row = await tx(async (c) => {
-      const cur = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1 FOR UPDATE", [day], c);
-      // From the fresh plan, not from the copy merged before the AI wrote: an idea someone set back to pending
-      // meanwhile stays pending.
-      actions = planned;
-      if (cur) {
-        const decided = new Map(cur.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
-        actions = [...planned.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !planned.some((x) => x.id === a.id))];
-      }
-      return one<{ id: number }>(
-        `INSERT INTO briefs (day, stats, summary, actions, written_by, ai_error, created_by)
-         VALUES ($1,$2,$3,$4,$5,$6,$7)
-         ON CONFLICT (day) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, actions=EXCLUDED.actions,
-           written_by=EXCLUDED.written_by, ai_error=EXCLUDED.ai_error, updated_at=now()
-         RETURNING id`,
-        [day, JSON.stringify(stats), JSON.stringify(summary), JSON.stringify(actions), writtenBy, aiError, userId],
-        c,
-      );
-    });
-    if (opts.notifyTeam !== false) {
-      const team = await usersWithPerm("reports.view");
-      const ideas = actions.filter((a) => a.kind === "post" && a.status === "pending").length;
-      await notify(team, {
-        kind: "report.brief",
-        level: "info",
-        title: "Your morning brief is ready",
-        body: `${summary.headline}${ideas ? ` ${plural(ideas, "post idea")} ready to send to the AI bots.` : ""}`,
-        link: `/brief/${row!.id}`,
-      });
-    }
-    log.info("Morning brief written", { day, by: writtenBy });
-    return row!.id;
+    const id = await withDbLock(BRIEF_LOCK_KEY, dayNumber(day), BUSY, () => writeBrief(day, userId, opts));
+    failures.delete(day);
+    return id;
+  } catch (err) {
+    if (!isBusy(err)) failures.set(day, { at: new Date().toISOString(), error: errMsg(err) });
+    throw err;
   } finally {
     running.delete(day);
   }
+}
+
+async function writeBrief(day: string, userId: number | null, opts: { notifyTeam?: boolean; onlyIfMissing?: boolean }): Promise<number> {
+  // Another server copy may have just written it (the background job only writes a missing brief).
+  if (opts.onlyIfMissing) {
+    const done = await one<{ id: number }>("SELECT id FROM briefs WHERE day=$1", [day]);
+    if (done) return done.id;
+  }
+  const stats = await gatherBrief(day);
+  // The fresh plan, kept apart: the decisions are merged in again under the lock below, from what's saved then.
+  const planned = planActions(stats);
+  let actions = planned;
+  const old = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1", [day]);
+  if (old) {
+    const decided = new Map(old.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
+    actions = [...actions.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !actions.some((x) => x.id === a.id))];
+  }
+  let summary: BriefSummary;
+  let writtenBy = modelName();
+  let aiError: string | null = null;
+  try {
+    // With no results to explain, a small model tends to fill the gaps with guesses: use the plain version.
+    const somethingToExplain = stats.yesterday.published > 0 || stats.topPost != null || stats.trends.length > 0;
+    if (somethingToExplain) summary = await aiBrief(stats, actions);
+    else {
+      summary = rulesBrief(stats);
+      writtenBy = "rules";
+    }
+  } catch (err) {
+    aiError = errMsg(err);
+    log.warn("Morning brief: AI write-up failed, using the plain version", { day, error: aiError });
+    summary = rulesBrief(stats);
+    writtenBy = "rules";
+  }
+  // Saved under a lock, with the decisions read again at that moment: ideas approved or skipped while the AI was
+  // writing keep their decision (and aren't offered again as pending).
+  const row = await tx(async (c) => {
+    const cur = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1 FOR UPDATE", [day], c);
+    // From the fresh plan, not from the copy merged before the AI wrote: an idea someone set back to pending
+    // meanwhile stays pending.
+    actions = planned;
+    if (cur) {
+      const decided = new Map(cur.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
+      actions = [...planned.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !planned.some((x) => x.id === a.id))];
+    }
+    return one<{ id: number }>(
+      `INSERT INTO briefs (day, stats, summary, actions, written_by, ai_error, created_by)
+       VALUES ($1,$2,$3,$4,$5,$6,$7)
+       ON CONFLICT (day) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, actions=EXCLUDED.actions,
+         written_by=EXCLUDED.written_by, ai_error=EXCLUDED.ai_error, updated_at=now()
+       RETURNING id`,
+      [day, JSON.stringify(stats), JSON.stringify(summary), JSON.stringify(actions), writtenBy, aiError, userId],
+      c,
+    );
+  });
+  if (opts.notifyTeam !== false) {
+    const team = await usersWithPerm("reports.view");
+    const ideas = actions.filter((a) => a.kind === "post" && a.status === "pending").length;
+    await notify(team, {
+      kind: "report.brief",
+      level: "info",
+      title: "Your morning brief is ready",
+      body: `${summary.headline}${ideas ? ` ${plural(ideas, "post idea")} ready to send to the AI bots.` : ""}`,
+      link: `/brief/${row!.id}`,
+    });
+  }
+  log.info("Morning brief written", { day, by: writtenBy });
+  return row!.id;
 }
 
 /** Background job: from 7:00 AM Philippine time, writes today's brief once. */
@@ -438,7 +463,9 @@ export async function maybeMorningBrief() {
   if (now.getUTCHours() < BRIEF_HOUR) return;
   const day = phToday();
   if (running.has(day) || (await one("SELECT 1 FROM briefs WHERE day=$1", [day]))) return;
-  await createBrief(day, null);
+  await createBrief(day, null, { onlyIfMissing: true }).catch((err) => {
+    if (!isBusy(err)) throw err;
+  });
 }
 
 // ---------------------------------------------------------------- decisions

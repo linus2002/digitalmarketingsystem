@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { fmtDate } from "../lib/format";
 import { PLATFORM, PlatformIcon, type PlatformKey } from "../components/Platforms";
@@ -13,14 +12,34 @@ const LOG_TONE: Record<string, { label: string; tone: "good" | "warn" | "bad" | 
   error: { label: "Failed", tone: "bad" },
 };
 
+const PUBLISH_FILTERS = ["", "error", "retry_scheduled", "success,dry_run"] as const;
+type PublishFilter = (typeof PUBLISH_FILTERS)[number];
+
+/** A page offset from the address (?page=2 is the second page): Back, reloading and shared links keep it. */
+function readPage(params: URLSearchParams): number {
+  const n = Number(params.get("page"));
+  return Number.isInteger(n) && n > 1 ? (n - 1) * PAGE : 0;
+}
+
+/** Sets or removes query values, keeping the rest. */
+function withParams(params: URLSearchParams, changes: Record<string, string | null>): URLSearchParams {
+  const next = new URLSearchParams(params);
+  for (const [k, v] of Object.entries(changes)) {
+    if (v) next.set(k, v);
+    else next.delete(k);
+  }
+  return next;
+}
+
 export function PublishLogPage() {
-  const [status, setStatusRaw] = useState<"" | "error" | "retry_scheduled" | "success,dry_run">("");
-  const [offset, setOffset] = useState(0);
+  // The filter and page live in the address, so Back, reloading and sharing the link keep them.
+  const [params, setParams] = useSearchParams();
+  const raw = params.get("status") ?? "";
+  const status: PublishFilter = (PUBLISH_FILTERS as readonly string[]).includes(raw) ? (raw as PublishFilter) : "";
+  const offset = readPage(params);
+  const setOffset = (o: number) => setParams(withParams(params, { page: o > 0 ? String(o / PAGE + 1) : null }));
   // A new filter starts again from the newest attempts.
-  const setStatus = (s: typeof status) => {
-    setStatusRaw(s);
-    setOffset(0);
-  };
+  const setStatus = (s: PublishFilter) => setParams(withParams(params, { status: s || null, page: null }), { replace: true });
   const { data, error, loading, reload } = useLoad(
     () =>
       api<{ logs: { id: number; post_id: number | null; post_title: string | null; attempt: number; status: string; message: string; created_at: string; platform?: string | null }[]; hasMore?: boolean }>(
@@ -132,6 +151,27 @@ const ACTION_LABELS: Record<string, string> = {
   "auth.login": "Signed in",
   "auth.login_failed": "Sign-in failed",
   "auth.password_changed": "Changed their password",
+  "auth.password_change_failed": "Wrong current password when changing it",
+  "publishing.paused": "Paused publishing",
+  "publishing.resumed": "Resumed publishing",
+  "calendar.event_added": "Added a calendar date",
+  "calendar.event_changed": "Changed a calendar date",
+  "calendar.event_removed": "Removed a calendar date",
+  "calendar.series_added": "Added a repeating calendar date",
+  "calendar.series_changed": "Changed a repeating calendar date",
+  "calendar.series_removed": "Removed a repeating calendar date",
+  "calendar.slot_added": "Added a posting time",
+  "calendar.slot_removed": "Removed a posting time",
+  "comment.ask_pharma": "Asked the pharmaceutical team about a comment",
+  "comment.dismissed": "Dismissed a comment",
+  "comment.hidden": "Hid a comment",
+  "comment.inquiry": "Turned a comment into an inquiry",
+  "comment.private_reply": "Replied privately to a comment",
+  "comment.public_reply": "Replied to a comment",
+  "comment.reopened": "Reopened a comment",
+  "comment_rule.created": "Added a comment rule",
+  "comment_rule.updated": "Changed a comment rule",
+  "comment_rule.deleted": "Removed a comment rule",
   "user.created": "Added a user",
   "user.updated": "Changed a user",
   "settings.brand_updated": "Changed brand guidelines",
@@ -213,13 +253,18 @@ const AREAS = [
   { value: "auth", label: "Sign-ins" },
   { value: "user", label: "Users" },
   { value: "settings", label: "Settings" },
-  { value: "post", label: "Posts" },
+  // "post." (not "post"), so it doesn't take in other areas that start with the same letters.
+  { value: "post.", label: "Posts" },
+  { value: "publishing.", label: "Publishing paused or resumed" },
+  { value: "calendar.", label: "Calendar" },
   { value: "campaign", label: "Campaigns" },
   { value: "bots", label: "AI bots" },
   { value: "trends", label: "Trends" },
   { value: "analytics", label: "Analytics" },
   { value: "report", label: "Reports" },
   { value: "lead", label: "Inquiries" },
+  { value: "comment.", label: "Comments" },
+  { value: "comment_rule.", label: "Comment rules" },
   { value: "template", label: "Reply templates" },
   { value: "retention", label: "Data clean-up" },
 ];
@@ -237,23 +282,26 @@ interface AuditRow {
   created_at: string;
 }
 
+const DAY = /^\d{4}-\d{2}-\d{2}$/;
+
 export function AuditLogPage() {
-  const [action, setAction] = useState("");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [offset, setOffset] = useState(0);
+  // Filters and page live in the address, so Back (from a record), reloading and sharing the link keep them.
+  const [params, setParams] = useSearchParams();
+  const areaRaw = params.get("area") ?? "";
+  const action = AREAS.some((a) => a.value === areaRaw) ? areaRaw : "";
+  const from = DAY.test(params.get("from") ?? "") ? params.get("from")! : "";
+  const to = DAY.test(params.get("to") ?? "") ? params.get("to")! : "";
+  const offset = readPage(params);
+  // A filter change starts again from the newest entries.
+  const setFilter = (k: "area" | "from" | "to", v: string) => setParams(withParams(params, { [k]: v || null, page: null }), { replace: true });
+  const setOffset = (o: number) => setParams(withParams(params, { page: o > 0 ? String(o / PAGE + 1) : null }));
   const filtered = !!(action || from || to);
   const rangeBad = !!(from && to && from > to);
   const { data, error, loading, reload } = useLoad(
     () => api<{ logs: AuditRow[]; hasMore?: boolean }>("/logs/audit", { query: { action, from, to: rangeBad ? "" : to, limit: PAGE, offset } }),
     [action, from, to, offset, rangeBad],
   );
-  const clear = () => {
-    setAction("");
-    setFrom("");
-    setTo("");
-    setOffset(0);
-  };
+  const clear = () => setParams(withParams(params, { area: null, from: null, to: null, page: null }), { replace: true });
   return (
     <>
       <PageHead title="Audit log" sub="Who did what, including every time someone revealed, exported or anonymised an inquiry's contact details. Dates are Philippine time." />
@@ -262,10 +310,7 @@ export function AuditLogPage() {
           <SelectField
             label="Area"
             value={action}
-            onChange={(e) => {
-              setAction(e.target.value);
-              setOffset(0);
-            }}
+            onChange={(e) => setFilter("area", e.target.value)}
             options={AREAS}
           />
         </div>
@@ -274,20 +319,14 @@ export function AuditLogPage() {
           type="date"
           value={from}
           max={to || undefined}
-          onChange={(e) => {
-            setFrom(e.target.value);
-            setOffset(0);
-          }}
+          onChange={(e) => setFilter("from", e.target.value)}
         />
         <TextField
           label="To"
           type="date"
           value={to}
           min={from || undefined}
-          onChange={(e) => {
-            setTo(e.target.value);
-            setOffset(0);
-          }}
+          onChange={(e) => setFilter("to", e.target.value)}
           error={rangeBad ? "This is before the From date." : undefined}
         />
         {filtered && (

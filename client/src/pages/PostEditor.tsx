@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api, useLoad } from "../lib/api";
+import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fmtNum, fromBizInput, POST_STATUS, soonTodayPh, toBizInput } from "../lib/format";
 import { useToast } from "../components/Toast";
@@ -60,19 +60,94 @@ export type FromState = { from?: { to: string; label: string } } | null;
 const PAGE_HOSTS = /(^|\.)(facebook\.com|fb\.watch|fb\.com|instagram\.com|youtube\.com|youtu\.be|vimeo\.com|tiktok\.com|drive\.google\.com|docs\.google\.com|dropbox\.com)$/i;
 const VIDEO_EXT = /\.(mp4|mov|m4v|webm)$/i;
 
+/** Names and addresses that aren't on the public internet. Keep in step with server/src/lib/safeFetch.ts isPrivateHost. */
 function isPrivateHost(host: string): boolean {
   const h = host.toLowerCase().replace(/^\[|\]$/g, "");
   if (h === "localhost" || h.endsWith(".localhost") || h.endsWith(".local") || h.endsWith(".internal") || h.endsWith(".lan")) return true;
-  if (!h.includes(".") && !h.includes(":")) return true;
+  if (!h.includes(".") && !h.includes(":")) return true; // single-label intranet name
   const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
   if (v4) {
     const a = Number(v4[1]);
     const b = Number(v4[2]);
-    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127);
+    const c = Number(v4[3]);
+    return (
+      a === 0 || a === 10 || a === 127 || a >= 224 ||
+      (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) ||
+      // Special-use ranges: IETF protocol assignments, documentation and benchmarking networks.
+      (a === 192 && b === 0 && (c === 0 || c === 2)) || (a === 198 && (b === 18 || b === 19)) || (a === 198 && b === 51 && c === 100) || (a === 203 && b === 0 && c === 113)
+    );
   }
-  if (h.includes(":")) return h === "::" || h === "::1" || /^f[cd]/.test(h) || /^fe[89ab]/.test(h) || h.startsWith("::ffff:");
+  if (h.includes(":")) {
+    const w = ipv6Words(h);
+    if (!w) return true; // not a valid address: refused rather than guessed at
+    const v4of = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+    const zeros = (n: number) => w.slice(0, n).every((x) => x === 0);
+    // IPv4 inside IPv6 is judged as the IPv4 address: mapped, compatible, NAT64, 6to4 and Teredo.
+    if (zeros(5) && w[5] === 0xffff) return isPrivateHost(v4of(w[6], w[7]));
+    if (zeros(6)) return w[6] === 0 && w[7] <= 1 ? true : isPrivateHost(v4of(w[6], w[7]));
+    if (w[0] === 0x64 && w[1] === 0xff9b) return w[2] === 1 || isPrivateHost(v4of(w[6], w[7]));
+    if (w[0] === 0x2002) return isPrivateHost(v4of(w[1], w[2]));
+    if (w[0] === 0x2001 && w[1] === 0) return isPrivateHost(v4of(w[6] ^ 0xffff, w[7] ^ 0xffff));
+    return (
+      (w[0] & 0xfe00) === 0xfc00 || // unique local
+      (w[0] & 0xffc0) === 0xfe80 || // link-local
+      (w[0] & 0xffc0) === 0xfec0 || // site-local (old)
+      (w[0] & 0xff00) === 0xff00 || // multicast
+      (w[0] === 0x100 && w[1] === 0 && w[2] === 0 && w[3] === 0) || // discard
+      (w[0] === 0x2001 && w[1] === 0xdb8) // documentation
+    );
+  }
   return false;
 }
+
+/** An IPv6 address as its 8 numbers, or null if it isn't one. Handles "::" and a trailing dotted IPv4 part. */
+function ipv6Words(h: string): number[] | null {
+  let s = h.split("%")[0];
+  const dotted = s.match(/^(.*:)(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (dotted) {
+    const [a, b, c, d] = dotted.slice(2).map(Number);
+    if ([a, b, c, d].some((x) => x > 255)) return null;
+    s = `${dotted[1]}${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = s.split("::");
+  if (halves.length > 2) return null;
+  const part = (x: string) => (x ? x.split(":") : []);
+  const head = part(halves[0]);
+  const tail = halves.length === 2 ? part(halves[1]) : [];
+  const fill = halves.length === 2 ? 8 - head.length - tail.length : 0;
+  if (fill < 0 || (halves.length === 1 && head.length !== 8)) return null;
+  const all = [...head, ...Array(fill).fill("0"), ...tail];
+  if (all.length !== 8 || all.some((x) => !/^[0-9a-f]{1,4}$/.test(x))) return null;
+  return all.map((x) => parseInt(x, 16));
+}
+
+/** "getmeds.ph/promo" → "https://getmeds.ph/promo": a web address typed without its start gets https:// added. */
+export function fullLink(raw: string): string {
+  const v = raw.trim();
+  if (!v || /^[a-z][a-z0-9+.-]*:/i.test(v)) return v;
+  return /^[\w-]+(\.[\w-]+)+([/:?#]|$)/.test(v) ? `https://${v.replace(/^\/\//, "")}` : v;
+}
+
+/** Same rules as the server (posts.ts link_url). Returns a message, or null when fine/empty. */
+export function linkProblem(raw: string): string | null {
+  const v = fullLink(raw);
+  if (!v) return null;
+  let u: URL;
+  try {
+    u = new URL(v);
+  } catch {
+    return "That isn't a web address. Type it like getmeds.ph/promo or https://getmeds.ph/promo";
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") return "The link must be a web address starting with https://";
+  if (!u.hostname.includes(".") && !u.hostname.includes(":")) return "That isn't a full web address. Type it like getmeds.ph/promo";
+  if (u.username || u.password) return "The link can't contain a username or password.";
+  if (isPrivateHost(u.hostname)) return "The link must be a public website (not localhost or a private network).";
+  if (v.length > 1000) return "The link is too long (up to 1,000 characters).";
+  return null;
+}
+
+/** The longest post text the server takes. */
+const MESSAGE_MAX = 5000;
 
 /** Same rules as the server (server/src/routes/posts.ts mediaUrl). Returns a message, or null when fine/empty. */
 export function mediaProblem(kind: "image" | "video", raw: string): string | null {
@@ -92,8 +167,11 @@ export function mediaProblem(kind: "image" | "video", raw: string): string | nul
   return null;
 }
 
-/** Message + hashtags as they'll be published (same whole-tag rule as the server's composeMessage). */
-export function composePreview(message: string, hashtags: string[]) {
+/**
+ * Message + hashtags as they'll be published (same whole-tag rule as the server's composeMessage). bold: false keeps
+ * **bold** as typed, for the compliance check (it checks the plain words).
+ */
+export function composePreview(message: string, hashtags: string[], bold = true) {
   const text = message.trim();
   const present = new Set((text.match(/#[\p{L}\p{N}_]+/gu) ?? []).map((t) => t.toLowerCase()));
   const tags: string[] = [];
@@ -105,8 +183,9 @@ export function composePreview(message: string, hashtags: string[]) {
     present.add(tag.toLowerCase());
     tags.push(tag);
   }
+  const all = tags.length ? `${text}\n\n${tags.join(" ")}` : text;
   // **bold** shows as bold letters, as it will on Facebook.
-  return toFacebookText(tags.length ? `${text}\n\n${tags.join(" ")}` : text);
+  return bold ? toFacebookText(all) : all;
 }
 
 /** A sensible default time on a Philippine day: 09:00, or the next full hour when that's already past today. */
@@ -171,6 +250,8 @@ interface Post {
   expires_at?: string | null;
   expired_at?: string | null;
   deadline_missed_at?: string | null;
+  /** A different caption for some platforms (they publish it instead of the text and hashtags). */
+  captions?: Partial<Record<PlatformKey, string>> | null;
 }
 interface Decide {
   ok: boolean;
@@ -182,17 +263,37 @@ interface Detail {
   reviews: { id: number; decision: string; comment: string | null; user_name: string | null; created_at: string }[];
   logs: { id: number; attempt: number; status: string; message: string; created_at: string }[];
   stats: { reach: number | null; impressions: number | null; reactions: number; comments: number; shares: number; clicks: number | null; permalink_url: string | null; updated_at: string } | null;
+  /** Each platform's own numbers (read with the analytics sync). */
+  platformStats?: PlatformStat[];
   /** The compliance check on the saved post, and the pharmaceutical team's sign-off (valid while the wording is unchanged). */
   compliance: {
-    issues: ComplianceIssue[];
+    /** Blocking issues carry signedOff: whether a valid sign-off covers them. */
+    issues: (ComplianceIssue & { signedOff?: boolean })[];
     blocking: number;
+    /** Blocking issues no valid sign-off covers. */
+    open?: number;
     cleared: boolean;
+    /** The video's subtitles are still being written: approving and scheduling wait (pendingText says why). */
+    pending?: boolean;
+    pendingText?: string | null;
     signoff: { byName: string; at: string; note: string; valid: boolean } | null;
   };
   /** May this person approve / sign off this post under the two-person rule? onlyOne: allowed because nobody else could. */
   decide?: { approve: Decide; signoff: Decide };
   links: { code: string; platform: PlatformKey; original_url: string; short_url: string; clicks: number; visitors: number; inquiries: number; last_click: string | null }[];
   preview: string;
+}
+
+interface PlatformStat {
+  platform: PlatformKey;
+  views: number | null;
+  reach: number | null;
+  likes: number | null;
+  comments: number | null;
+  shares: number | null;
+  saves: number | null;
+  clicks: number | null;
+  fetched_at: string;
 }
 
 export interface ComplianceIssue {
@@ -220,9 +321,16 @@ type Form = {
   campaign_id: string;
   planned: string;
   platforms: PlatformKey[];
+  /** Per-platform captions (shown, and can be cleared here; written in the AI studio). */
+  captions: Partial<Record<PlatformKey, string>>;
 };
 
-const EMPTY: Form = { title: "", message: "", hashtags: "", image_url: "", video_url: "", media: null, extra: [], ig_format: "feed", image_prompt: "", link_url: "", campaign_id: "", planned: "", platforms: ["facebook"] };
+const EMPTY: Form = { title: "", message: "", hashtags: "", image_url: "", video_url: "", media: null, extra: [], ig_format: "feed", image_prompt: "", link_url: "", campaign_id: "", planned: "", platforms: ["facebook"], captions: {} };
+/** Captions with text, in a fixed order (to compare two sets). */
+const captionList = (c: Partial<Record<PlatformKey, string>> | null | undefined) =>
+  Object.entries(c ?? {})
+    .filter(([, t]) => (t ?? "").trim())
+    .sort(([a], [b]) => a.localeCompare(b));
 const EDITABLE = ["draft", "changes_requested", "in_review", "approved", "scheduled", "failed"];
 /** Statuses where a content change sends the post back for approval (matches the server). */
 const RESETS_APPROVAL = ["approved", "scheduled", "in_review", "failed"];
@@ -264,10 +372,14 @@ function formFrom(post: Post): Form {
     campaign_id: post.campaign_id ? String(post.campaign_id) : "",
     planned: toBizInput(post.scheduled_at),
     platforms: platformsOf(post),
+    captions: { ...(post.captions ?? {}) },
   };
 }
 
 const LEAVE_MSG = "You have unsaved changes to this post. Leave without saving?";
+
+/** The save was refused because someone else saved the post first (PATCH with an older updated_at). */
+const isStale = (e: unknown) => e instanceof ApiError && e.status === 409 && (e.details as { code?: string } | undefined)?.code === "stale";
 
 export function PostEditorPage() {
   const { id } = useParams();
@@ -321,6 +433,16 @@ export function PostEditorPage() {
   const ownChange = useRef(0);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
+  /** The version the form was loaded from: sent with each save, so a colleague's newer save is never overwritten. */
+  const baseAt = useRef<string | null>(null);
+  /** Subtitle lines being corrected and not saved yet (they have their own Save button). */
+  const [subsDirty, setSubsDirty] = useState(false);
+  const subsDirtyRef = useRef(subsDirty);
+  subsDirtyRef.current = subsDirty;
+  /** What this person had typed when their save was refused because someone else saved first: kept to copy. */
+  const [stale, setStale] = useState<{ title: string; message: string } | null>(null);
+  /** The text an Editor Bot revision was made from: it's only applied while the text is still that. */
+  const revBase = useRef<string | null>(null);
 
   // Fill the form from the server only when a different version of the post arrives and there are
   // no unsaved edits, so reloading after an action (comment, schedule, …) never wipes what's typed.
@@ -330,11 +452,13 @@ export function PostEditorPage() {
     if (!dirty) {
       ownChange.current = 0;
       setLoadedKey(postKey);
+      baseAt.current = post.updated_at;
       setForm(formFrom(post));
       setSchedAt(futureBizInput(post.scheduled_at));
     } else if (Date.now() - ownChange.current < 15_000) {
       ownChange.current = 0;
       setLoadedKey(postKey);
+      baseAt.current = post.updated_at;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [postKey, dirty, loadedKey]);
@@ -412,8 +536,9 @@ export function PostEditorPage() {
     const t = setTimeout(() => {
       const seq = ++checkSeq.current;
       if (!form.message.trim()) return setCheck(null);
-      // Everything that gets published is checked: the title, the text and the hashtags.
-      api<Check>("/studio/check", { body: { text: `${form.title}\n${composePreview(form.message, splitTags(form.hashtags))}` } })
+      // Everything that gets published is checked: the title, the text and the hashtags. The plain words (**bold** as
+      // typed, not as bold letters), so bold text is checked like the rest.
+      api<Check>("/studio/check", { body: { text: `${form.title}\n${composePreview(form.message, splitTags(form.hashtags), false)}` } })
         .then((r) => {
           if (seq === checkSeq.current) setCheck(r);
         })
@@ -440,11 +565,14 @@ export function PostEditorPage() {
     extra_media_ids: form.media?.kind === "image" ? form.extra : [],
     ig_format: form.ig_format,
     image_prompt: form.image_prompt.trim() || null,
-    link_url: form.link_url.trim() || null,
+    link_url: fullLink(form.link_url) || null,
     campaign_id: form.campaign_id ? Number(form.campaign_id) : null,
     platforms: form.platforms,
+    captions: form.captions,
     ...(post?.status !== "scheduled" ? { scheduled_at: fromBizInput(form.planned) } : {}),
     ...(isNew && slotId ? { slot_id: slotId } : {}),
+    // The version these edits are based on: the server refuses the save if someone else saved since.
+    ...(!isNew && baseAt.current ? { updated_at: baseAt.current } : {}),
   });
 
   /** Runs an action; resolves true on success. The form is only marked saved when `saved` is set. */
@@ -460,11 +588,32 @@ export function PostEditorPage() {
       if (opts.reload !== false) await detail.reload();
       return true;
     } catch (e) {
+      if (isStale(e)) keepStale();
       toast.err("That didn't work", (e as Error).message);
       return false;
     } finally {
       setBusy(null);
     }
+  }
+
+  /**
+   * Puts an accepted Editor Bot revision in the text, only if the text is still what it was made from: otherwise it
+   * would overwrite newer edits with a version of older wording.
+   */
+  function applyRevision(t: string) {
+    if (!editable) return;
+    if (revBase.current !== null && formRef.current.message !== revBase.current) {
+      toast.err("The revision wasn't put in", "The post text changed since it was made. Ask the Editor Bot to revise the text as it is now.");
+      return;
+    }
+    setForm((f) => ({ ...f, message: t }));
+    setDirty(true);
+  }
+
+  /** Someone else saved first: their version is shown above the form, and what this person typed is kept to copy. */
+  function keepStale() {
+    setStale({ title: formRef.current.title, message: formRef.current.message });
+    void detail.reload();
   }
 
   /** Saves what was typed while a new post's first save was running (tried twice). False if it couldn't be. */
@@ -485,12 +634,13 @@ export function PostEditorPage() {
       setBusy("save");
       try {
         const sent = formRef.current;
-        const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
+        const r = await api<{ post: { id: number }; warning?: string }>("/posts", { body: payload() });
         // Typed while it was saving: saved too, before the page moves to the new post (which starts from the server).
         const lost = formRef.current !== sent && !(await saveTyped(r.post.id));
         setDirty(false);
         dirtyRef.current = false;
         if (lost) toast.warn("Draft saved, without your last few changes", "They were typed while it was saving and couldn't be added. Check the text and type them again.");
+        else if (r.warning) toast.warn("Draft saved", r.warning);
         else toast.ok("Draft saved");
         nav(`/posts/${r.post.id}`, { replace: true, state: location.state });
       } catch (e) {
@@ -561,6 +711,7 @@ export function PostEditorPage() {
   function discardAndReload() {
     setLoadedKey(null);
     setDirty(false);
+    void detail.reload();
   }
 
   if (!isNew && detail.loading && !detail.data) return <Skeleton rows={5} />;
@@ -585,7 +736,9 @@ export function PostEditorPage() {
   const videoErr = editable ? mediaProblem("video", form.video_url) : null;
   const bothMedia = [form.media, form.image_url.trim(), form.video_url.trim()].filter(Boolean).length > 1;
   const plannedErr = form.planned && !fromBizInput(form.planned) ? "Pick a valid date and time." : null;
-  const valid = !!form.title.trim() && !!form.message.trim() && !imageErr && !videoErr && !bothMedia && !plannedErr;
+  const linkErr = editable ? linkProblem(form.link_url) : null;
+  const messageErr = form.message.length > MESSAGE_MAX ? `The post text is too long: ${fmtNum(form.message.length)} characters, and the most is ${fmtNum(MESSAGE_MAX)}. Shorten it to save.` : null;
+  const valid = !!form.title.trim() && !!form.message.trim() && !imageErr && !videoErr && !bothMedia && !plannedErr && !linkErr && !messageErr;
 
   // Matches the server's contentChanged: only these fields send a post back for approval.
   const contentChanged =
@@ -598,7 +751,8 @@ export function PostEditorPage() {
       (form.media?.id ?? null) !== (post.media_id ?? null) ||
       JSON.stringify(form.media?.kind === "image" ? form.extra : []) !== JSON.stringify(post.extra_media_ids ?? []) ||
       form.ig_format !== (post.ig_format ?? "feed") ||
-      (form.link_url.trim() || null) !== (post.link_url ?? null) ||
+      (fullLink(form.link_url) || null) !== (post.link_url ?? null) ||
+      JSON.stringify(captionList(form.captions)) !== JSON.stringify(captionList(post.captions)) ||
       [...form.platforms].sort().join() !== [...platformsOf(post)].sort().join());
 
   const preview = composePreview(form.message, splitTags(form.hashtags));
@@ -620,6 +774,8 @@ export function PostEditorPage() {
     PLATFORM_KEYS.map((pk) => [pk, platformProblem(pk, { text: toFacebookText(preview), link: form.link_url.trim() || null, media: ruleMedia })]),
   ) as Record<PlatformKey, string | null>;
   const publishedOn = (post?.targets ?? []).filter((t) => t.status === "published").map((t) => t.platform);
+  /** Where Publish now sends it: the post's platforms it isn't on yet. */
+  const toSend = (post ? platformsOf(post) : form.platforms).filter((p) => !publishedOn.includes(p));
   const videoUrl = form.video_url.trim();
   const imageUrl = form.image_url.trim();
   const schedIso = fromBizInput(schedAt);
@@ -628,13 +784,18 @@ export function PostEditorPage() {
   const compliance = detail.data?.compliance;
   /** Blocking compliance problems without a valid sign-off: approving and scheduling are refused. */
   const complianceBlocked = !!compliance && !compliance.cleared;
+  /** Blocking problems no sign-off covers (the server's own check: what actually stops approval). */
+  const openIssues = (compliance?.issues ?? []).filter((i) => i.level === "block" && !i.signedOff);
+  const signedIssues = (compliance?.issues ?? []).filter((i) => i.level === "block" && i.signedOff);
+  /** Why Approve, Schedule, Queue and Publish are off, when the reason is the compliance check or the subtitles. */
+  const blockedWhy = !compliance || compliance.cleared ? null : openIssues.length ? "The compliance check blocks it (see above)." : (compliance.pendingText ?? null);
 
   const canSubmitHere = can("posts.edit") && (isNew || status === "draft" || status === "changes_requested");
   const whyNotValid = !form.title.trim()
     ? "Add a title to save."
     : !form.message.trim()
       ? "Add the post text to save."
-      : (imageErr ?? videoErr ?? (bothMedia ? "Use either an upload, an image link or a video link, not more than one." : plannedErr) ?? "");
+      : (messageErr ?? imageErr ?? videoErr ?? (bothMedia ? "Use either an upload, an image link or a video link, not more than one." : plannedErr) ?? linkErr ?? "");
   /** Saves (creating the post if it's new) and sends it for review, in one step. */
   async function submitFromHeader() {
     if (!isNew) {
@@ -644,7 +805,8 @@ export function PostEditorPage() {
     setBusy("submit");
     try {
       const sent = formRef.current;
-      const r = await api<{ post: { id: number } }>("/posts", { body: payload() });
+      const r = await api<{ post: { id: number }; warning?: string }>("/posts", { body: payload() });
+      if (r.warning) toast.warn("Saved", r.warning);
       if (formRef.current !== sent && !(await saveTyped(r.post.id))) {
         // What was typed meanwhile didn't save: don't send for review wording the writer hasn't finished.
         setDirty(false);
@@ -677,20 +839,40 @@ export function PostEditorPage() {
               <Steps steps={["Draft", "Review", "Approved", "Scheduled", "Published"]} current={stepIndex(status)} failed={status === "failed"} vertical />
               {/* While one action runs (approving, scheduling…), the others wait: pressing them meanwhile only gave errors. */}
               <fieldset className="stackv mt24 plain-fieldset" disabled={!!busy} aria-busy={!!busy}>
-                {compliance && compliance.blocking > 0 && !["published", "cancelled", "publishing"].includes(status) && (
+                {compliance && (compliance.blocking > 0 || compliance.pending) && !["published", "cancelled", "publishing"].includes(status) && (
                   <div className="cc-signoff">
-                    {compliance.signoff?.valid ? (
-                      <Alert tone="good" icon="shield" title={`Wording signed off by ${compliance.signoff.byName}`}>
-                        {ago(compliance.signoff.at)}: “{compliance.signoff.note}”. Editing the title, text, hashtags or link needs a new sign-off.
-                      </Alert>
-                    ) : (
-                      <Alert tone="bad" icon="shield" title={`The compliance check blocks approval (${compliance.blocking})`}>
-                        {compliance.signoff
-                          ? `${compliance.signoff.byName} signed off an earlier version, but the wording changed since. It needs a new sign-off, or fix the problems.`
-                          : "Fix the problems listed under the text, or the pharmaceutical team can sign the wording off."}
+                    {compliance.pending && compliance.pendingText && !openIssues.length && (
+                      <Alert tone="warn" icon="clock" title="Waiting for the video's subtitles">
+                        {compliance.pendingText}
                       </Alert>
                     )}
-                    {!compliance.signoff?.valid &&
+                    {compliance.signoff?.valid && signedIssues.length > 0 && (
+                      <Alert tone="good" icon="shield" title={`Wording signed off by ${compliance.signoff.byName}`}>
+                        {ago(compliance.signoff.at)}: “{compliance.signoff.note}”. Editing the title, text, hashtags, captions or link needs a new sign-off.
+                      </Alert>
+                    )}
+                    {/* The server's own check: what actually stops approval, on each platform the post goes to. */}
+                    {openIssues.length > 0 && (
+                      <Alert tone="bad" icon="shield" title={`The compliance check blocks approval (${openIssues.length})`}>
+                        {compliance.signoff?.valid
+                          ? `${compliance.signoff.byName}'s sign-off doesn't cover ${openIssues.length === 1 ? "this problem: it" : "these problems: they"} came up after it (a platform or format changed, or a new rule). Fix ${openIssues.length === 1 ? "it" : "them"}, or it needs another sign-off.`
+                          : compliance.signoff
+                            ? `${compliance.signoff.byName} signed off an earlier version, but the wording changed since. It needs a new sign-off, or fix the problems.`
+                            : "Fix the wording, or the pharmaceutical team can sign it off."}
+                        <ul className="cc-list">
+                          {openIssues.map((i, n) => (
+                            <li key={`${i.rule}-${n}`} className="cc-item">
+                              <Tag tone="bad">Must fix</Tag>
+                              <span>
+                                {i.text}
+                                {i.fix && <span className="cc-fix">{i.fix}</span>}
+                              </span>
+                            </li>
+                          ))}
+                        </ul>
+                      </Alert>
+                    )}
+                    {openIssues.length > 0 &&
                       canSignOffThis &&
                       (signoffOpen ? (
                         <>
@@ -701,7 +883,7 @@ export function PostEditorPage() {
                             rows={3}
                             maxLength={1000}
                             autoFocus
-                            hint="Saved with the post and in the audit log. It covers this exact wording only."
+                            hint="Saved with the post and in the audit log. It covers this exact wording and these problems only."
                           />
                           <div className="row" style={{ justifyContent: "flex-end" }}>
                             <Button variant="quiet" onClick={() => setSignoffOpen(false)}>
@@ -730,7 +912,7 @@ export function PostEditorPage() {
                       ))}
                   </div>
                 )}
-                {compliance && compliance.blocking > 0 && !compliance.signoff?.valid && can("posts.compliance_signoff") && !canSignOffThis && decide?.signoff.reason && (
+                {openIssues.length > 0 && can("posts.compliance_signoff") && !canSignOffThis && decide?.signoff.reason && (
                   <p className="note mt0">{decide.signoff.reason}</p>
                 )}
                 {testMode && ["approved", "scheduled", "publishing", "failed"].includes(status) && (
@@ -791,6 +973,7 @@ export function PostEditorPage() {
                         Ask for changes
                       </Button>
                       {dirty && <p className="note mt0">Save your edits first: they'll need another review.</p>}
+                      {!dirty && complianceBlocked && blockedWhy && <p className="note mt0">Approving waits: {blockedWhy}</p>}
                     </>
                   ) : (
                     <Alert tone="info" title="Waiting for approval">
@@ -828,6 +1011,7 @@ export function PostEditorPage() {
                       Publish now
                     </Button>
                     {dirty && <p className="note mt0">Save your changes first: what's scheduled is the saved version.</p>}
+                    {!dirty && complianceBlocked && blockedWhy && <p className="note mt0">Scheduling waits: {blockedWhy}</p>}
                   </>
                 )}
                 {status === "scheduled" && post.scheduled_at && (
@@ -845,6 +1029,7 @@ export function PostEditorPage() {
                         Publish now
                       </Button>
                     )}
+                    {can("posts.schedule") && !dirty && complianceBlocked && blockedWhy && <p className="note mt0">Publishing now waits: {blockedWhy}</p>}
                   </>
                 )}
                 {["approved", "scheduled"].includes(status) && can("posts.schedule") && (
@@ -903,7 +1088,9 @@ export function PostEditorPage() {
                 )}
                 {status === "cancelled" && (
                   <Alert tone="info" title="Cancelled">
-                    This post won't be published.
+                    {publishedOn.length
+                      ? `Nothing more will go out, but it's still live on ${platformNames(publishedOn)}. Remove it there if it shouldn't stay up.`
+                      : "This post won't be published."}
                   </Alert>
                 )}
                 {DELETABLE.includes(status) && can("posts.edit") && (
@@ -918,11 +1105,15 @@ export function PostEditorPage() {
                     onCheck={
                       can("posts.schedule")
                         ? (pf, action) =>
-                            void run(
-                              `check-${pf}`,
-                              () => api(`/posts/${id}/targets/${pf}`, { body: { action } }),
-                              action === "posted" ? "Marked as posted" : "It will be sent again when you press Try again",
-                            )
+                            void run(`check-${pf}`, async () => {
+                              const r = await api<{ next?: string | null }>(`/posts/${id}/targets/${pf}`, { body: { action } });
+                              const name = PLATFORM[pf].short;
+                              if (action === "posted") toast.ok("Marked as posted");
+                              else if (r.next === "scheduled") toast.ok(`${name} will get it again`, "It goes out with the post's next send, in a minute or at its time.");
+                              else if (r.next === "approved") toast.ok(`${name} will get it again`, "It goes out when the post is scheduled again.");
+                              else if (r.next === "retry") toast.ok(`${name} is ready to send again`, "Press Try again to send it.");
+                              else toast.ok("Noted", `The post isn't on ${name}.`);
+                            })
                         : undefined
                     }
                   />
@@ -951,7 +1142,11 @@ export function PostEditorPage() {
 
   return (
     <>
-      <LeaveGuard when={() => dirtyRef.current} message={LEAVE_MSG} watchSearch={isNew} />
+      <LeaveGuard
+        when={() => dirtyRef.current || subsDirtyRef.current}
+        message={subsDirtyRef.current && !dirtyRef.current ? "You've corrected subtitle lines but not saved them. Leave without saving?" : LEAVE_MSG}
+        watchSearch={isNew}
+      />
       <PageHead
         crumbs={[{ to: back.to, label: back.label }, { label: isNew ? "New post" : post?.title ?? "" }]}
         title={isNew ? "New post" : post?.title}
@@ -1017,11 +1212,41 @@ export function PostEditorPage() {
             })()}
           {serverChanged && (
             <Alert tone="warn" title="Someone else changed this post">
-              Your unsaved edits are based on an older version. Saving will overwrite their changes.{" "}
-              <button type="button" className="btn btn-quiet btn-sm" onClick={discardAndReload}>
-                Discard my edits and load theirs
+              {stale ? "Your changes weren't saved, so nothing of theirs was overwritten." : "Your unsaved edits are based on an older version, so they can't be saved over theirs."} Load their
+              version to carry on: what you typed stays here to copy.{" "}
+              <button
+                type="button"
+                className="btn btn-quiet btn-sm"
+                onClick={() => {
+                  setStale((cur) => cur ?? { title: form.title, message: form.message });
+                  discardAndReload();
+                }}
+              >
+                Load their version
               </button>
             </Alert>
+          )}
+          {stale && !serverChanged && (
+            <div className="board stackv" style={{ gap: 8 }}>
+              <TextArea label="Your text (not saved)" value={stale.message} readOnly rows={5} hint={`Title: ${stale.title || "none"}. Copy what you need into the post above.`} />
+              <div className="row" style={{ gap: 8 }}>
+                <Button
+                  size="sm"
+                  variant="soft"
+                  onClick={() =>
+                    void navigator.clipboard.writeText(stale.message).then(
+                      () => toast.ok("Copied"),
+                      () => toast.err("Couldn't copy", "Select the text and copy it yourself."),
+                    )
+                  }
+                >
+                  Copy my text
+                </Button>
+                <Button size="sm" variant="quiet" onClick={() => setStale(null)}>
+                  Done
+                </Button>
+              </div>
+            </div>
           )}
           {post && RESETS_APPROVAL.includes(status) && dirty && contentChanged && (
             <Alert tone="warn" title="Saving will send this post back for approval">
@@ -1029,7 +1254,19 @@ export function PostEditorPage() {
             </Alert>
           )}
           <div className="board stackv" style={{ gap: 16 }}>
-            <TextField label="Internal title" value={form.title} onChange={set("title")} disabled={!editable} placeholder="Only your team sees this" maxLength={200} />
+            <TextField
+              label="Title"
+              value={form.title}
+              onChange={set("title")}
+              disabled={!editable}
+              placeholder="A short name for this post"
+              maxLength={200}
+              hint={
+                form.platforms.includes("youtube") || form.platforms.includes("linkedin")
+                  ? "Your team sees it in lists. It's also published: as the YouTube video's title, and as the title of a LinkedIn video or link post."
+                  : "Your team sees it in lists. It isn't published on the platforms picked now (YouTube and LinkedIn show it)."
+              }
+            />
             <BoldField value={form.message} onChange={(v) => set("message")({ target: { value: v } })} disabled={!editable}>
               <TextArea
                 label="Post text"
@@ -1037,13 +1274,24 @@ export function PostEditorPage() {
                 onChange={set("message")}
                 disabled={!editable}
                 rows={8}
-                hint={`${form.message.length} characters`}
+                maxLength={MESSAGE_MAX}
+                hint={`${fmtNum(form.message.length)} of ${fmtNum(MESSAGE_MAX)} characters`}
+                error={messageErr}
                 placeholder="What do you want to say?"
               />
             </BoldField>
             {editable && can("content.generate") && (
               <div className="row" style={{ marginTop: -6 }}>
-                <Button size="sm" variant="soft" icon="spark" disabled={!form.message.trim()} onClick={() => setRevising(true)}>
+                <Button
+                  size="sm"
+                  variant="soft"
+                  icon="spark"
+                  disabled={!form.message.trim()}
+                  onClick={() => {
+                    revBase.current = form.message;
+                    setRevising(true);
+                  }}
+                >
                   Revise with Editor Bot
                 </Button>
                 <span className="note mt0">Checks the text against your standards and suggests a revision.</span>
@@ -1054,11 +1302,9 @@ export function PostEditorPage() {
                 text={post.message}
                 postId={post.id}
                 revisionId={botRevision}
-                onAccept={(t) => {
-                  if (!editable) return;
-                  setForm((f) => ({ ...f, message: t }));
-                  setDirty(true);
-                }}
+                currentText={form.message}
+                canApply={editable}
+                onAccept={(t) => applyRevision(t)}
                 onClose={() => setBotRevision(null)}
               />
             )}
@@ -1066,10 +1312,9 @@ export function PostEditorPage() {
               <RevisionModal
                 text={form.message}
                 postId={post?.id ?? null}
-                onAccept={(t) => {
-                  setForm((f) => ({ ...f, message: t }));
-                  setDirty(true);
-                }}
+                currentText={form.message}
+                canApply={editable}
+                onAccept={(t) => applyRevision(t)}
                 onClose={() => setRevising(false)}
               />
             )}
@@ -1084,8 +1329,38 @@ export function PostEditorPage() {
               disabled={!editable}
             />
             <TextField label="Hashtags" optional value={form.hashtags} onChange={set("hashtags")} disabled={!editable} placeholder="#CancerAwareness #GetMeds" hint="Separate with spaces. They're added at the end unless already in the text." />
+            {captionList(form.captions).length > 0 && (
+              <div className="stackv" style={{ gap: 6 }}>
+                <span className="lab-sm">Own caption on some platforms</span>
+                <span className="note mt0">These platforms publish their own caption instead of the text and hashtags above. Clear one to use the main text there.</span>
+                {captionList(form.captions).map(([pk, text]) => (
+                  <div key={pk} className="card soft stackv" style={{ gap: 6 }}>
+                    <div className="row" style={{ justifyContent: "space-between", gap: 8 }}>
+                      <b>{PLATFORM[pk as PlatformKey]?.short ?? pk}</b>
+                      {editable && (
+                        <Button
+                          size="sm"
+                          variant="quiet"
+                          icon="x"
+                          onClick={() => {
+                            setForm((f) => ({ ...f, captions: Object.fromEntries(Object.entries(f.captions).filter(([k]) => k !== pk)) }));
+                            setDirty(true);
+                          }}
+                        >
+                          Use the main text
+                        </Button>
+                      )}
+                    </div>
+                    <p className="pre small mt0" style={{ overflowWrap: "anywhere" }}>
+                      {toFacebookText(text ?? "")}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
             {check && (
               <ComplianceCheck
+                serverBlocks={!dirty && openIssues.length > 0}
                 issues={check.issues}
                 onAdd={
                   editable
@@ -1100,6 +1375,7 @@ export function PostEditorPage() {
             <MediaUpload
               value={form.media}
               disabled={!editable}
+              onSubtitlesDirty={setSubsDirty}
               videoNote={
                 ["in_review", "approved", "scheduled", "failed"].includes(status)
                   ? "Changing this video's cover or subtitles sends every post using it back to draft, to be approved again."
@@ -1175,7 +1451,21 @@ export function PostEditorPage() {
             />
             </>
             )}
-            <TextField label="Link" optional value={form.link_url} onChange={set("link_url")} disabled={!editable} placeholder="https://…" hint="Shown as a link preview when the post has no image or video." />
+            <TextField
+              label="Link"
+              optional
+              value={form.link_url}
+              onChange={set("link_url")}
+              onBlur={() => {
+                // "getmeds.ph/promo" becomes "https://getmeds.ph/promo", as it will be saved.
+                const full = fullLink(form.link_url);
+                if (editable && full !== form.link_url.trim() && !linkProblem(full)) setForm((f) => ({ ...f, link_url: full }));
+              }}
+              disabled={!editable}
+              placeholder="getmeds.ph/promo"
+              error={linkErr}
+              hint="Shown as a link preview when the post has no image or video. https:// is added for you."
+            />
             {bothMedia && (
               <Alert tone={editable ? "bad" : "warn"} title="Use either an image or a video">
                 {editable
@@ -1270,7 +1560,14 @@ export function PostEditorPage() {
             <PostBotsCard
               postId={post.id}
               version={String(post.updated_at)}
-              onReview={editable && can("content.generate") ? (rid) => setBotRevision(rid) : undefined}
+              onReview={
+                editable && can("content.generate")
+                  ? (rid) => {
+                      revBase.current = post.message;
+                      setBotRevision(rid);
+                    }
+                  : undefined
+              }
               onStatus={() => void detail.reload()}
             />
           )}
@@ -1286,20 +1583,59 @@ export function PostEditorPage() {
           )}
 
 
-          {detail.data?.stats && (
-            <div className="board">
-              <p className="label">Performance</p>
-              <div className="facts" style={{ borderTop: 0, marginTop: 0, paddingTop: 0 }}>
-                <div><small>Reach</small><b>{fmtNum(detail.data.stats.reach)}</b></div>
-                <div><small>Reactions</small><b>{fmtNum(detail.data.stats.reactions)}</b></div>
-                <div><small>Comments</small><b>{fmtNum(detail.data.stats.comments)}</b></div>
-                <div><small>Shares</small><b>{fmtNum(detail.data.stats.shares)}</b></div>
-                <div><small>Clicks</small><b>{fmtNum(detail.data.stats.clicks)}</b></div>
-                <div><small>Views</small><b>{fmtNum(detail.data.stats.impressions)}</b></div>
+          {(() => {
+            // Each platform's own numbers, labelled: Facebook's from the Page sync, the others from their own platforms.
+            const fb = detail.data?.stats ?? null;
+            const others = (detail.data?.platformStats ?? []).filter((x) => !(fb && x.platform === "facebook"));
+            const none = publishedOn.filter((pk) => !(pk === "facebook" && fb) && !others.some((o) => o.platform === pk));
+            if (!fb && !others.length && !none.length) return null;
+            const fact = (label: string, v: number | null | undefined) =>
+              v == null ? null : (
+                <div key={label}>
+                  <small>{label}</small>
+                  <b>{fmtNum(v)}</b>
+                </div>
+              );
+            return (
+              <div className="board">
+                <p className="label">Performance</p>
+                {fb && (
+                  <>
+                    <p className="lab-sm">Facebook</p>
+                    <div className="facts" style={{ borderTop: 0, marginTop: 0, paddingTop: 0 }}>
+                      {fact("Reach", fb.reach)}
+                      {fact("Reactions", fb.reactions)}
+                      {fact("Comments", fb.comments)}
+                      {fact("Shares", fb.shares)}
+                      {fact("Clicks", fb.clicks)}
+                      {fact("Views", fb.impressions)}
+                    </div>
+                    <p className="note">Synced {ago(fb.updated_at)}</p>
+                  </>
+                )}
+                {others.map((o) => (
+                  <div key={o.platform}>
+                    <p className="lab-sm">{PLATFORM[o.platform]?.short ?? o.platform}</p>
+                    <div className="facts" style={{ borderTop: 0, marginTop: 0, paddingTop: 0 }}>
+                      {fact("Views", o.views)}
+                      {fact("Reach", o.reach)}
+                      {fact("Likes", o.likes)}
+                      {fact("Comments", o.comments)}
+                      {fact("Shares", o.shares)}
+                      {fact("Saves", o.saves)}
+                      {fact("Clicks", o.clicks)}
+                    </div>
+                    <p className="note">Synced {ago(o.fetched_at)}</p>
+                  </div>
+                ))}
+                {none.length > 0 && (
+                  <p className="note">
+                    No numbers yet for {platformNames(none)}. They're read with the analytics sync{testMode ? " (posts made in Test mode have none)" : ""}.
+                  </p>
+                )}
               </div>
-              <p className="note">Synced {ago(detail.data.stats.updated_at)}</p>
-            </div>
-          )}
+            );
+          })()}
 
           {!!detail.data?.links?.length && (
             <div className="board">
@@ -1457,13 +1793,25 @@ export function PostEditorPage() {
       {confirm === "cancel" && (
         <ConfirmModal
           title={`Cancel “${post?.title}”?`}
-          warning="It won't be published. To publish it later it would have to be written and approved again."
+          warning={
+            publishedOn.length
+              ? `It's already live on ${platformNames(publishedOn)}. Cancelling stops the other platforms, but doesn't take it down from ${publishedOn.length === 1 ? "that one" : "those"}: remove it there yourself if it shouldn't stay up.`
+              : "It won't be published. To publish it later it would have to be written and approved again."
+          }
           confirmLabel="Cancel post"
           cancelLabel="Keep it"
           busy={busy === "cancel"}
           onClose={() => setConfirm(null)}
           onConfirm={async () => {
-            if (await run("cancel", () => api(`/posts/${id}/cancel`, { body: {} }), "Cancelled")) setConfirm(null);
+            const live = publishedOn.length ? `It's still live on ${platformNames(publishedOn)}: remove it there if it shouldn't stay up.` : undefined;
+            if (
+              await run("cancel", async () => {
+                await api(`/posts/${id}/cancel`, { body: {} });
+                if (live) toast.warn("Cancelled: nothing more will go out", live);
+                else toast.ok("Cancelled", "This post won't be published.");
+              })
+            )
+              setConfirm(null);
           }}
         />
       )}
@@ -1508,7 +1856,7 @@ export function PostEditorPage() {
       )}
       {confirm === "publish" && (
         <Modal
-          title={testMode ? "Publish now (Test mode)?" : `Publish to ${platformNames(form.platforms)} now?`}
+          title={testMode ? "Publish now (Test mode)?" : `Publish to ${platformNames(toSend)} now?`}
           onClose={() => setConfirm(null)}
           actions={
             <>
@@ -1530,12 +1878,13 @@ export function PostEditorPage() {
           {post && <ScheduleCheckNote at={nowIso} postId={post.id} allow={allowNow} onAllow={setAllowNow} />}
           {testMode ? (
             <Alert tone="warn" title="Test mode is on">
-              It will be marked published on {platformNames(form.platforms)}, but nothing is sent.
+              It will be marked published on {platformNames(toSend)}, but nothing is sent.
             </Alert>
           ) : (
             <p className="muted mt0">
-              It goes out on {platformNames(form.platforms)}
-              {form.platforms.includes("facebook") && pageName !== "Your Page" ? ` (Facebook Page: ${pageName})` : ""} within the next minute, exactly as approved.
+              It goes out on {platformNames(toSend)}
+              {toSend.includes("facebook") && pageName !== "Your Page" ? ` (Facebook Page: ${pageName})` : ""} within the next minute, exactly as approved.
+              {publishedOn.length > 0 && ` It's already on ${platformNames(publishedOn)}, so it isn't sent there again.`}
             </p>
           )}
         </Modal>
@@ -1544,12 +1893,19 @@ export function PostEditorPage() {
   );
 }
 
-/** The live compliance check while writing: blocking problems first, each with how to fix it. */
-function ComplianceCheck({ issues, onAdd }: { issues: ComplianceIssue[]; onAdd?: (text: string) => void }) {
+/**
+ * The live compliance check while writing (a hint on the text as typed): blocking problems first, each with how to fix
+ * it. serverBlocks: the saved post's own check (each platform, captions, subtitles) still blocks it, so never "Passes".
+ */
+function ComplianceCheck({ issues, onAdd, serverBlocks }: { issues: ComplianceIssue[]; onAdd?: (text: string) => void; serverBlocks?: boolean }) {
   const blocking = issues.filter((i) => i.level === "block").length;
   if (!issues.length)
-    return (
-      <Alert tone="good" title="Passes the compliance check">
+    return serverBlocks ? (
+      <Alert tone="warn" icon="shield" title="The text looks fine, but the post is still blocked">
+        The full check also looks at each platform's caption, the Instagram format and the video's subtitles. See what blocks it under “Where it is”.
+      </Alert>
+    ) : (
+      <Alert tone="good" title="The text passes the compliance check">
         No banned words, medical claims, restricted medicines or missing disclaimers found.
       </Alert>
     );

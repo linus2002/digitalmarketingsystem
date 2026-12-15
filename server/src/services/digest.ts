@@ -1,10 +1,12 @@
 import { fmtPh } from "./bots.js";
 import { env } from "../config/env.js";
-import { one, q } from "../lib/db.js";
+import { one, pool, q } from "../lib/db.js";
+import { conflict, HttpError } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 import { getBrand } from "../lib/settings.js";
 import { chatJson } from "./ai.js";
 import { notify, usersWithPerm } from "./notifications.js";
+import { eventsBetween } from "./schedule.js";
 
 // Weekly performance digest. Code works out every number from the database; the AI only explains them
 // (what worked, what flopped, why the best post did well, three suggestions). If the AI isn't available,
@@ -59,7 +61,8 @@ export interface DigestStats {
   best: DigestPost | null;
   worst: DigestPost | null;
   failedPosts: { id: number; title: string; error: string | null }[];
-  nextWeek: { scheduled: number; emptyDays: string[] };
+  /** start/end: the week it's about (older digests don't have them: the week after `week`). */
+  nextWeek: { scheduled: number; emptyDays: string[]; start?: string; end?: string };
   statsNote: string | null;
   /** False when no post this week has reach/engagement figures yet (they're unknown, not zero). */
   measured: boolean;
@@ -98,6 +101,30 @@ export async function totals(from: string, to: string): Promise<Totals> {
 
 const whenPh = (d: Date) =>
   fmtPh(d, "Asia/Manila", { weekday: "short", hour: "numeric", minute: "2-digit" });
+
+/**
+ * Posts out or planned between two days (Philippine time, both included), one row per post and day: a post counts on
+ * each day one of its platforms goes out (or went out) on. Shared with the morning brief.
+ */
+export async function plannedDays(from: string, to: string) {
+  return q<{ id: number; day: string }>(
+    `SELECT DISTINCT p.id, to_char(x.at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS day
+     FROM posts p LEFT JOIN post_targets t ON t.post_id = p.id AND t.status <> 'failed'
+     CROSS JOIN LATERAL (SELECT COALESCE(t.published_at, t.scheduled_at, p.published_at, p.scheduled_at) AS at) x
+     WHERE p.status IN ('in_review','approved','scheduled','publishing','published') AND x.at >= ${START} AND x.at < ${END}`,
+    [from, to],
+  );
+}
+
+/** The days between two days (both included) that fall on a no-post date. */
+export async function noPostDays(from: string, to: string): Promise<Set<string>> {
+  const out = new Set<string>();
+  for (const e of await eventsBetween(from, to, { builtIn: false })) {
+    if (e.kind !== "blackout") continue;
+    for (let d = e.start < from ? from : e.start; d <= e.end && d <= to; d = addDays(d, 1)) out.add(d);
+  }
+  return out;
+}
 
 export async function gatherStats(weekStart: string): Promise<DigestStats> {
   const weekEnd = addDays(weekStart, 6);
@@ -160,17 +187,15 @@ export async function gatherStats(weekStart: string): Promise<DigestStats> {
     [weekStart, weekEnd],
   );
 
-  // The week after the digest's week (normally "this week" when it's read on Monday).
+  // The week after the digest's own week (normally "this week" when it's read on Monday). Posts already out count as
+  // much as planned ones (a digest written again later would otherwise call every day empty), and each platform's own
+  // time counts for its day. No-post dates aren't "empty": nothing should go out then.
   const nextStart = addDays(weekStart, 7);
   const nextEnd = addDays(weekStart, 13);
-  const planned = await q<{ day: string }>(
-    `SELECT to_char(scheduled_at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS day FROM posts
-     WHERE status IN ('scheduled','approved','in_review') AND scheduled_at >= ${START} AND scheduled_at < ${END}`,
-    [nextStart, nextEnd],
-  );
-  const plannedDays = new Set(planned.map((p) => p.day));
+  const [planned, noPost] = await Promise.all([plannedDays(nextStart, nextEnd), noPostDays(nextStart, nextEnd)]);
+  const plannedSet = new Set(planned.map((p) => p.day));
   const emptyDays = Array.from({ length: 7 }, (_, i) => addDays(nextStart, i))
-    .filter((d) => !plannedDays.has(d))
+    .filter((d) => !plannedSet.has(d) && !noPost.has(d))
     .map((d) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long" }).format(new Date(`${d}T00:00:00Z`)));
 
   const statsNote = !posts.length
@@ -191,7 +216,7 @@ export async function gatherStats(weekStart: string): Promise<DigestStats> {
     best,
     worst,
     failedPosts,
-    nextWeek: { scheduled: planned.length, emptyDays },
+    nextWeek: { scheduled: new Set(planned.map((p) => p.id)).size, emptyDays, start: nextStart, end: nextEnd },
     statsNote,
     measured: withStats.length > 0,
   };
@@ -330,59 +355,100 @@ async function aiSummary(s: DigestStats): Promise<DigestSummary> {
 
 const modelName = () => (env.AI_PROVIDER === "anthropic" ? `Claude (${env.CLAUDE_MODEL})` : `Ollama (${env.OLLAMA_MODEL})`);
 const running = new Set<string>();
-/** Weeks whose digest is being written right now. */
+/** Weeks whose digest is being written right now (by this server copy). */
 export const writingWeeks = () => [...running];
 
-/** Works out and writes the digest for a week, saves it (replacing an earlier one) and tells the team. */
-export async function createDigest(weekStart: string, userId: number | null, opts: { notifyTeam?: boolean } = {}) {
+/**
+ * Runs fn under a database lock (so it holds across server copies too): two copies can't write and announce the same
+ * digest or brief at once. The second gets a 409 with busyMessage.
+ */
+export async function withDbLock<T>(key: number, sub: number, busyMessage: string, fn: () => Promise<T>): Promise<T> {
+  const c = await pool.connect();
+  try {
+    const got = (await c.query<{ ok: boolean }>("SELECT pg_try_advisory_lock($1::int, $2::int) AS ok", [key, sub])).rows[0]?.ok === true;
+    if (!got) throw conflict(busyMessage);
+    try {
+      return await fn();
+    } finally {
+      await c.query("SELECT pg_advisory_unlock($1::int, $2::int)", [key, sub]).catch(() => undefined);
+    }
+  } finally {
+    c.release();
+  }
+}
+/** Any fixed number: the lock for writing a week's digest (the week's Monday as 20261214 is the second key). */
+const DIGEST_LOCK_KEY = 727_405;
+export const dayNumber = (day: string) => Number(day.replaceAll("-", ""));
+/** A 409 from withDbLock or a write already running: another run has it in hand. */
+export const isBusy = (err: unknown) => err instanceof HttpError && err.status === 409;
+
+/**
+ * Works out and writes the digest for a week, saves it (replacing an earlier one) and tells the team.
+ * onlyIfMissing (the background job): does nothing when the week already has a digest (another server copy may have
+ * just written it).
+ */
+export async function createDigest(weekStart: string, userId: number | null, opts: { notifyTeam?: boolean; onlyIfMissing?: boolean } = {}) {
   const week = mondayOf(weekStart);
-  if (running.has(week)) throw new Error("This week's digest is already being written. Give it a minute.");
+  const BUSY = "This week's digest is already being written. Give it a minute.";
+  if (running.has(week)) throw conflict(BUSY);
   running.add(week);
   try {
-    const stats = await gatherStats(week);
-    let summary: DigestSummary;
-    let writtenBy = modelName();
-    let aiError: string | null = null;
-    try {
-      summary = stats.posts.length ? await aiSummary(stats) : rulesSummary(stats);
-      if (!stats.posts.length) writtenBy = "rules";
-    } catch (err) {
-      aiError = errMsg(err);
-      log.warn("Weekly digest: AI write-up failed, using the plain version", { week, error: aiError });
-      summary = rulesSummary(stats);
-      writtenBy = "rules";
-    }
-    const row = await one<{ id: number }>(
-      `INSERT INTO digests (week_start, week_end, stats, summary, written_by, ai_error, created_by)
-       VALUES ($1,$2,$3,$4,$5,$6,$7)
-       ON CONFLICT (week_start) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, written_by=EXCLUDED.written_by,
-         ai_error=EXCLUDED.ai_error, updated_at=now()
-       RETURNING id`,
-      [week, stats.week.end, JSON.stringify(stats), JSON.stringify(summary), writtenBy, aiError, userId],
-    );
-    if (opts.notifyTeam !== false) {
-      const team = await usersWithPerm("reports.view");
-      await notify(team, {
-        kind: "report.digest",
-        level: "info",
-        title: "Your weekly performance digest is ready",
-        body: summary.headline,
-        link: `/reports/digest/${row!.id}`,
-      });
-    }
-    log.info("Weekly digest written", { week, by: writtenBy });
-    return row!.id;
+    return await withDbLock(DIGEST_LOCK_KEY, dayNumber(week), BUSY, async () => {
+      if (opts.onlyIfMissing) {
+        const done = await one<{ id: number }>("SELECT id FROM digests WHERE week_start=$1", [week]);
+        if (done) return done.id;
+      }
+      const stats = await gatherStats(week);
+      let summary: DigestSummary;
+      let writtenBy = modelName();
+      let aiError: string | null = null;
+      try {
+        summary = stats.posts.length ? await aiSummary(stats) : rulesSummary(stats);
+        if (!stats.posts.length) writtenBy = "rules";
+      } catch (err) {
+        aiError = errMsg(err);
+        log.warn("Weekly digest: AI write-up failed, using the plain version", { week, error: aiError });
+        summary = rulesSummary(stats);
+        writtenBy = "rules";
+      }
+      const row = await one<{ id: number }>(
+        `INSERT INTO digests (week_start, week_end, stats, summary, written_by, ai_error, created_by)
+         VALUES ($1,$2,$3,$4,$5,$6,$7)
+         ON CONFLICT (week_start) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, written_by=EXCLUDED.written_by,
+           ai_error=EXCLUDED.ai_error, updated_at=now()
+         RETURNING id`,
+        [week, stats.week.end, JSON.stringify(stats), JSON.stringify(summary), writtenBy, aiError, userId],
+      );
+      if (opts.notifyTeam !== false) {
+        const team = await usersWithPerm("reports.view");
+        await notify(team, {
+          kind: "report.digest",
+          level: "info",
+          title: "Your weekly performance digest is ready",
+          body: summary.headline,
+          link: `/reports/digest/${row!.id}`,
+        });
+      }
+      log.info("Weekly digest written", { week, by: writtenBy });
+      return row!.id;
+    });
   } finally {
     running.delete(week);
   }
 }
 
-/** Background job: on Monday from 8:00 AM Philippine time, writes last week's digest once. */
+/**
+ * Background job: from Monday 8:00 AM Philippine time, writes last week's digest once. If that was missed (the server
+ * was off on Monday), it's written on the next run on any day of the week. Skips quietly while one is being written.
+ */
 export async function maybeWeeklyDigest() {
   if (!env.WEEKLY_DIGEST) return;
   const now = new Date(Date.now() + PH_MS);
-  if (now.getUTCDay() !== 1 || now.getUTCHours() < 8) return;
+  if (now.getUTCDay() === 1 && now.getUTCHours() < 8) return;
   const week = lastWeekStart();
+  if (running.has(week)) return;
   if (await one("SELECT 1 FROM digests WHERE week_start=$1", [week])) return;
-  await createDigest(week, null);
+  await createDigest(week, null, { onlyIfMissing: true }).catch((err) => {
+    if (!isBusy(err)) throw err;
+  });
 }

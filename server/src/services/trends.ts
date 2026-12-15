@@ -741,7 +741,8 @@ async function runRefresh(userId: number | null, opts: { days?: number; useAi?: 
   // Decide and claim the AI in one step (no await in between), so a manual and an automatic scan can't both start it.
   const runAi = wantAi && needAi && !summarising;
   if (runAi) summarising = true;
-  const aiStatus = runAi ? "pending" : wantAi && !needAi && (topics.length || block.items.length) ? "done" : "off";
+  // Another summary already running: "busy" (not "off"), so the page can say the summaries come with the next scan.
+  const aiStatus = runAi ? "pending" : wantAi && !needAi && (topics.length || block.items.length) ? "done" : wantAi && needAi ? "busy" : "off";
   let snap: Row;
   try {
     [snap] = await q(

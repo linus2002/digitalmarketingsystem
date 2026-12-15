@@ -168,6 +168,8 @@ function BrandTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
       const f = toForm(r.brand);
       setB(f);
       setSaved(f);
+      // The app shell shows the business name (account menu): it reloads it.
+      window.dispatchEvent(new Event("brand-settings-saved"));
       toast.ok("Brand guidelines saved", "The AI studio uses them from the next request.");
     } catch (e) {
       toast.err("Couldn't save", (e as Error).message);
@@ -681,9 +683,9 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   useEffect(() => {
     if (con.data) setC(con.data.consent);
   }, [con.data]);
-  const dirty =
-    (!!r && !!ret.data && Object.entries(ret.data.retention).some(([k, v]) => r[k] !== String(v))) ||
-    (!!c && !!con.data && (c.version !== con.data.consent.version || c.text !== con.data.consent.text));
+  const retDirty = !!r && !!ret.data && Object.entries(ret.data.retention).some(([k, v]) => r[k] !== String(v));
+  const consentDirty = !!c && !!con.data && (c.version !== con.data.consent.version || c.text !== con.data.consent.text);
+  const dirty = retDirty || consentDirty;
   useEffect(() => onDirty(dirty), [dirty, onDirty]);
   useEffect(() => () => onDirty(false), [onDirty]);
   if (ret.error || con.error)
@@ -712,6 +714,23 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   };
   const saved = ret.data!.retention;
   const values = Object.fromEntries(Object.entries(r).map(([k, v]) => [k, Number(v)])) as typeof saved;
+  // Checked here, so an empty or out-of-range box gets a plain message by the box (the server would refuse it anyway).
+  const LIMITS: Record<string, { min: number; max: number }> = {
+    leadDays: { min: 30, max: 3650 },
+    unconsentedDays: { min: 1, max: 90 },
+    auditDays: { min: 90, max: 3650 },
+    aiLogDays: { min: 7, max: 3650 },
+  };
+  const retErr = (k: string): string | undefined => {
+    const v = (r[k] ?? "").trim();
+    const lim = LIMITS[k];
+    if (!v) return "Enter a number of days.";
+    const n = Number(v);
+    if (!Number.isInteger(n)) return "Use a whole number of days.";
+    if (lim && (n < lim.min || n > lim.max)) return `Use ${lim.min} to ${lim.max.toLocaleString("en")} days.`;
+    return undefined;
+  };
+  const retInvalid = Object.keys(r).some((k) => !!retErr(k));
   const save = () => go("save", () => api("/settings/retention", { method: "PUT", body: values }), "Retention saved");
   const run = () => go("run", () => api("/settings/retention/run", { body: {} }), "Retention run finished");
   /** Looks up what would be removed, then asks. Saving only asks when a limit gets shorter. */
@@ -783,19 +802,24 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
       )}
       <div className="board stackv" style={{ gap: 16 }}>
         <h2 className="section">Data retention</h2>
-        <TextField label="Anonymise closed inquiries after (days)" type="number" min={30} value={r.leadDays} onChange={(e) => setR({ ...r, leadDays: e.target.value })} hint="Counted from the last activity. Removes names, contact details and messages." />
-        <TextField label="Delete conversations without consent after (days)" type="number" min={1} value={r.unconsentedDays} onChange={(e) => setR({ ...r, unconsentedDays: e.target.value })} />
-        <TextField label="Keep the audit log for (days)" type="number" min={90} value={r.auditDays} onChange={(e) => setR({ ...r, auditDays: e.target.value })} />
-        <TextField label="Keep AI generation history for (days)" type="number" min={7} value={r.aiLogDays} onChange={(e) => setR({ ...r, aiLogDays: e.target.value })} />
+        <TextField label="Anonymise closed inquiries after (days)" type="number" min={30} max={3650} value={r.leadDays} onChange={(e) => setR({ ...r, leadDays: e.target.value })} hint="Counted from the last activity. Removes names, contact details and messages." error={retErr("leadDays")} />
+        <TextField label="Delete conversations without consent after (days)" type="number" min={1} max={90} value={r.unconsentedDays} onChange={(e) => setR({ ...r, unconsentedDays: e.target.value })} error={retErr("unconsentedDays")} />
+        <TextField label="Keep the audit log for (days)" type="number" min={90} max={3650} value={r.auditDays} onChange={(e) => setR({ ...r, auditDays: e.target.value })} error={retErr("auditDays")} />
+        <TextField label="Keep AI generation history for (days)" type="number" min={7} max={3650} value={r.aiLogDays} onChange={(e) => setR({ ...r, aiLogDays: e.target.value })} error={retErr("aiLogDays")} />
         <div className="row" style={{ justifyContent: "space-between" }}>
           <span className="note mt0">
-            {ret.data?.lastRun ? `Last run ${ago(ret.data.lastRun.at)}: ${ret.data.lastRun.anonymized} anonymised, ${ret.data.lastRun.deletedUnconsented} deleted` : "Runs daily."}
+            {/* A run uses the saved limits, so it waits until changes here are saved (or put back). */}
+            {retDirty
+              ? "Save your changes first: Run now uses the saved limits."
+              : ret.data?.lastRun
+                ? `Last run ${ago(ret.data.lastRun.at)}: ${ret.data.lastRun.anonymized} anonymised, ${ret.data.lastRun.deletedUnconsented} deleted`
+                : "Runs daily."}
           </span>
           <div className="row">
-            <Button variant="quiet" loading={busy === "run"} disabled={!!busy} onClick={() => void ask("run")}>
+            <Button variant="quiet" loading={busy === "run"} disabled={!!busy || retDirty} onClick={() => void ask("run")}>
               Run now
             </Button>
-            <Button variant="primary" loading={busy === "save"} disabled={!!busy} onClick={() => void ask("save")}>
+            <Button variant="primary" loading={busy === "save"} disabled={!!busy || !retDirty || retInvalid} onClick={() => void ask("save")}>
               Save
             </Button>
           </div>
@@ -807,7 +831,7 @@ function PrivacyTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
         <TextField label="Version" value={c.version} onChange={(e) => setC({ ...c, version: e.target.value })} error={consentVersionErr} />
         <TextArea label="Wording" value={c.text} onChange={(e) => setC({ ...c, text: e.target.value })} rows={6} hint="{{business}} is replaced with the business name." />
         <div className="row" style={{ justifyContent: "flex-end" }}>
-          <Button variant="primary" loading={busy === "consent"} disabled={!!consentVersionErr} onClick={() => go("consent", async () => { await api("/settings/consent", { method: "PUT", body: c }); await con.reload(); }, "Consent wording saved")}>
+          <Button variant="primary" loading={busy === "consent"} disabled={!!consentVersionErr || !consentDirty} onClick={() => go("consent", async () => { await api("/settings/consent", { method: "PUT", body: c }); await con.reload(); }, "Consent wording saved")}>
             Save
           </Button>
         </div>

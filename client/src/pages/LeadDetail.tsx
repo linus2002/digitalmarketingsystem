@@ -184,7 +184,7 @@ export function LeadDetailPage() {
       <Gone
         status={errorStatus}
         title="Inquiry"
-        back="/leads"
+        back={backTo}
         backLabel="Inquiries"
         gone="This inquiry was removed."
         notAllowed="It was reassigned to someone else, or it's no longer one you handle. Ask a manager if it should be yours."
@@ -411,9 +411,17 @@ export function LeadDetailPage() {
                       >
                         Approve and send
                       </Button>
-                      <Button size="sm" disabled={!!busy} onClick={() => setEditing({ id: m.id, body: m.body ?? "" })}>
-                        Edit first
-                      </Button>
+                      {/* A masked draft (name, email or phone shown as •••) can't be the starting point: the masked
+                          words would be sent. Show the contact details first, then edit. */}
+                      {!m.masked ? (
+                        <Button size="sm" disabled={!!busy} onClick={() => setEditing({ id: m.id, body: m.body ?? "" })}>
+                          Edit first
+                        </Button>
+                      ) : canReveal ? (
+                        <Button size="sm" icon="eye" disabled={!!busy} onClick={() => setReveal(true)} title="It has hidden contact details. Show them to edit the reply.">
+                          Show details to edit
+                        </Button>
+                      ) : null}
                       <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => setRejecting({ id: m.id, reason: "" })}>
                         Don't send
                       </Button>

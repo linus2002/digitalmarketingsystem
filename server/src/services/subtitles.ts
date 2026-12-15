@@ -4,7 +4,7 @@ import fs from "node:fs/promises";
 import os from "node:os";
 import path from "node:path";
 import { env } from "../config/env.js";
-import { one, q } from "../lib/db.js";
+import { one, q, type Db } from "../lib/db.js";
 import { HttpError } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 import { tiktokCopyName } from "./videoConvert.js";
@@ -81,11 +81,18 @@ export async function subtitleState(id: number): Promise<SubtitleState> {
   };
 }
 
-/** Saves the team's choices. cues: null goes back to what was heard. */
-export async function saveSubtitles(id: number, patch: { on?: boolean; style?: SubtitleStyle; cues?: Cue[] | null }) {
-  const r = await load(id);
+/**
+ * Saves the team's choices. cues: null goes back to what was heard. db: inside the caller's transaction; the caller
+ * then starts the subtitled copy (makeSubtitledSoon) once it's committed.
+ */
+export async function saveSubtitles(id: number, patch: { on?: boolean; style?: SubtitleStyle; cues?: Cue[] | null }, db?: Db) {
+  const r = await one<Row>("SELECT id, kind FROM media WHERE id=$1", [id], db);
   if (!r || r.kind !== "video") throw new HttpError(400, "Only videos have subtitles.");
-  const locked = await one("SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1", [id]);
+  const locked = await one(
+    "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
+    [id],
+    db,
+  );
   if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its subtitles can't change.");
   const sets: string[] = [];
   const vals: unknown[] = [id];
@@ -96,9 +103,13 @@ export async function saveSubtitles(id: number, patch: { on?: boolean; style?: S
   if (patch.on !== undefined) set("subtitles_on", patch.on);
   if (patch.style !== undefined) set("subtitle_style", patch.style);
   if (patch.cues !== undefined) set("subtitles", patch.cues === null ? null : JSON.stringify(tidyCues(patch.cues).slice(0, MAX_CUES)));
-  if (sets.length) await q(`UPDATE media SET ${sets.join(", ")}, subs_error=NULL WHERE id=$1`, vals);
+  if (sets.length) await q(`UPDATE media SET ${sets.join(", ")}, subs_error=NULL WHERE id=$1`, vals, db);
+  if (!db) await makeSubtitledSoon(id);
+}
+
+/** Starts making the subtitled copy now, so it's ready (and previewable) long before the post goes out. */
+export async function makeSubtitledSoon(id: number) {
   const now = await load(id);
-  // Start making the copy now, so it's ready (and previewable) long before the post goes out.
   if (now?.subtitles_on && cuesOf(now).length) void subtitledVideo(id).catch(() => undefined);
 }
 

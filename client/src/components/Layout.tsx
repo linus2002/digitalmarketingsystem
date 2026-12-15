@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
-import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
+import { Link, NavLink, Outlet, useLocation, useNavigationType } from "react-router-dom";
 import { Icon, type IconName } from "./Icons";
 import { TopBar } from "./TopBar";
 import { useAuth } from "../lib/auth";
@@ -89,7 +89,7 @@ function BannerBadge({ kind }: { kind: BadgeKind }) {
           <stop offset="1" stopColor="var(--red)" />
         </linearGradient>
       </defs>
-      <g fill="#fff" stroke="var(--ink)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+      <g fill="var(--canvas)" stroke="var(--ink)" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
         {kind === "test" ? (
           <>
             <path d="M19.5 4v9l-6.8 12.4A3 3 0 0 0 15.3 30h13.4a3 3 0 0 0 2.6-4.6L24.5 13V4" />
@@ -101,7 +101,7 @@ function BannerBadge({ kind }: { kind: BadgeKind }) {
       </g>
       <circle cx="8" cy="15" r="5" fill="var(--blue)" />
       <circle cx="9" cy="24" r="5" fill="var(--green)" />
-      <circle cx="15.5" cy="27.5" r="4.5" fill={`url(#${grad})`} stroke="#fff" strokeWidth="1.2" />
+      <circle cx="15.5" cy="27.5" r="4.5" fill={`url(#${grad})`} stroke="var(--canvas)" strokeWidth="1.2" />
     </svg>
   );
 }
@@ -206,7 +206,8 @@ function StatusBanner({ status, isAdmin }: { status: SystemStatus | null; isAdmi
   const notices: { key: string; tone: "info" | "warn"; badge: BadgeKind; title: string; text: string; link?: { to: string; label: string } }[] = [];
   if (test && !hidden.test)
     notices.push({ key: "test", tone: "info", badge: "test", title: postsPart && repliesPart ? "Test mode is on" : postsPart ? "Posting is in test mode" : "Messenger is in test mode", text: `${testText} ${isAdmin ? "Set in the server's .env file (PUBLISH_DRY_RUN, MESSENGER_DRY_RUN)." : "Your administrator turned this on."}`, link: isAdmin ? { to: "/settings?tab=facebook", label: "See the status" } : undefined });
-  if (!status.ai.ready && !hidden.ai)
+  // Only for the people who use the AI (the studio and the bots); others can't do anything about it.
+  if (!status.ai.ready && !hidden.ai && (can("content.generate") || isAdmin))
     notices.push({
       key: "ai",
       tone: "warn",
@@ -272,7 +273,7 @@ export function Layout() {
       saveCollapsed(!c);
       return !c;
     });
-  const [counts, setCounts] = useState<{ review?: number; leads?: number; comments?: number; signoff?: number }>({});
+  const [counts, setCounts] = useState<{ review?: number; leads?: number; comments?: number; signoff?: number; signoffExtra?: number }>({});
   const [status, setStatus] = useState<SystemStatus | null>(null);
   const [pause, setPause] = useState<PauseInfo | null>(null);
   const sideRef = useRef<HTMLElement>(null);
@@ -282,8 +283,8 @@ export function Layout() {
 
   const canPosts = can("posts.view");
   const loadBadges = useCallback(() => {
-    api<{ review: number; leads: number; comments?: number; signoff?: number }>("/status/badges")
-      .then((r) => setCounts({ review: r.review, leads: r.leads, comments: r.comments, signoff: r.signoff }))
+    api<{ review: number; leads: number; comments?: number; signoff?: number; signoffExtra?: number }>("/status/badges")
+      .then((r) => setCounts({ review: r.review, leads: r.leads, comments: r.comments, signoff: r.signoff, signoffExtra: r.signoffExtra ?? r.signoff }))
       .catch(() => undefined);
     // Whether publishing is paused: everyone who works with posts sees it on every page.
     if (canPosts)
@@ -297,11 +298,16 @@ export function Layout() {
     return () => window.removeEventListener("publishing-pause-changed", loadBadges);
   }, [loadBadges]);
 
-  // System status (Test mode, AI): once per sign-in; it only changes when the server restarts or settings change.
+  // System status (Test mode, AI, the business name): once per sign-in, and again when Settings saves the brand
+  // (it only changes when the server restarts or settings change).
   useEffect(() => {
-    api<SystemStatus>("/status")
-      .then(setStatus)
-      .catch(() => undefined);
+    const load = () =>
+      api<SystemStatus>("/status")
+        .then(setStatus)
+        .catch(() => undefined);
+    load();
+    window.addEventListener("brand-settings-saved", load);
+    return () => window.removeEventListener("brand-settings-saved", load);
   }, [user?.id]);
 
   // Badges: on every page change and every minute
@@ -316,16 +322,24 @@ export function Layout() {
     return () => window.clearInterval(t);
   }, [loadBadges]);
 
-  // New page: close the drawer, start at the top, and move focus to the content for keyboard users
+  // New page: close the drawer, start at the top, and move focus to the content for keyboard users. Back and Forward
+  // (POP) don't jump to the top, so the browser can bring back where the person was on that page.
+  const navType = useNavigationType();
+  const navTypeRef = useRef(navType);
+  navTypeRef.current = navType;
   useEffect(() => {
     setOpen(false);
-    window.scrollTo(0, 0);
+    if (navTypeRef.current !== "POP") window.scrollTo(0, 0);
     if (firstRender.current) {
       firstRender.current = false;
       return;
     }
     mainRef.current?.focus({ preventScroll: true });
   }, [loc.pathname]);
+  // A link that only changes the query (a badge opening a filtered list) closes the phone menu too.
+  useEffect(() => {
+    setOpen(false);
+  }, [loc.search]);
 
   const closeDrawer = useCallback((restoreFocus: boolean) => {
     setOpen(false);
@@ -391,10 +405,11 @@ export function Layout() {
           icon: "doc",
           perm: "posts.view",
           // Approvals waiting on this person, and for the pharmaceutical team, wording waiting on their sign-off.
-          count: (counts.review ?? 0) + (counts.signoff ?? 0) || undefined,
+          // A post waiting for both is counted once.
+          count: (counts.review ?? 0) + (counts.signoffExtra ?? 0) || undefined,
           // Both kinds waiting: Home lists them together; otherwise straight to the one list.
-          countTo: counts.review && counts.signoff ? "/" : counts.review ? "/posts?status=in_review&for=me" : "/posts?status=review&for=signoff",
-          countLabel: counts.review && counts.signoff ? "waiting on you" : counts.review ? "waiting for your approval" : "waiting for your sign-off",
+          countTo: counts.review && counts.signoffExtra ? "/" : counts.review ? "/posts?status=in_review&for=me" : "/posts?for=signoff",
+          countLabel: counts.review && counts.signoffExtra ? "waiting on you" : counts.review ? "waiting for your approval" : "waiting for your sign-off",
         },
       ],
     },
@@ -503,11 +518,13 @@ export function Layout() {
                 {items.map((i) => {
                   // Pages that belong under this item (the publish log under Reports) mark it current, for screen readers too.
                   const alsoHere = !!i.also?.some((p) => loc.pathname === p || loc.pathname.startsWith(`${p}/`));
+                  // On a new post, "New post" is the current page, not Posts as well.
+                  const exact = i.end || (i.to === "/posts" && loc.pathname === "/posts/new");
                   return (
                   <div key={i.to} className="nav-row">
                     <NavLink
                       to={i.to}
-                      end={i.end}
+                      end={exact}
                       className={alsoHere ? "is-current" : undefined}
                       {...(alsoHere ? { "aria-current": "page" as const } : {})}
                       onMouseEnter={showTip(i.label)}
@@ -521,7 +538,7 @@ export function Layout() {
                     </NavLink>
                     {!!i.count &&
                       (i.countTo ? (
-                        <Link to={i.countTo} className="count" aria-label={`${i.count} ${i.countLabel ?? ""}`.trim()} title={`${i.count} ${i.countLabel ?? ""}`.trim()}>
+                        <Link to={i.countTo} className="count" onClick={onNavClick} aria-label={`${i.count} ${i.countLabel ?? ""}`.trim()} title={`${i.count} ${i.countLabel ?? ""}`.trim()}>
                           {i.count}
                         </Link>
                       ) : (

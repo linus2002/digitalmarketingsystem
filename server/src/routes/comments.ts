@@ -6,12 +6,12 @@ import { safeDecrypt } from "../lib/crypto.js";
 import { one, q, tx } from "../lib/db.js";
 import { badRequest, conflict, forbidden, intParam, parse } from "../lib/http.js";
 import { getBrand } from "../lib/settings.js";
-import { checkCompliance } from "../services/guardrails.js";
+import { checkCompliance, classifyInquiry } from "../services/guardrails.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
 import { notify, usersWithPerm } from "../services/notifications.js";
 import { systemText } from "../services/leads.js";
 import { getComment, hideComment, privateReply, publicReply, setCommentStatus, syncComments } from "../services/comments.js";
-import { createRule, deleteRule, listRules, matchesRule, RULE_PLATFORMS, updateRule } from "../services/commentRules.js";
+import { createRule, decideAutoAnswer, deleteRule, listRules, RULE_PLATFORMS, updateRule } from "../services/commentRules.js";
 
 // Comments inbox: comments on the Facebook Page's and Instagram account's posts.
 // Seen by the inquiry team (leads.view); answered by people who can reply to inquiries (leads.reply).
@@ -22,6 +22,10 @@ export const commentsRouter = Router();
 const listSchema = z.object({
   show: z.enum(["inquiries", "open", "review", "done", "all"]).default("inquiries"),
   platform: z.enum(["facebook", "instagram", "youtube", "all"]).default("all"),
+  /** "oldest" puts the longest-waiting comments first, so overdue ones aren't hidden behind new ones. */
+  sort: z.enum(["newest", "oldest"]).default("newest"),
+  /** "Show more" asks for the next page by raising the limit. */
+  limit: z.coerce.number().int().min(1).max(2000).default(200),
 });
 
 commentsRouter.get("/", requirePerm("comments.view"), async (req, res) => {
@@ -36,18 +40,26 @@ commentsRouter.get("/", requirePerm("comments.view"), async (req, res) => {
     params.push(f.platform);
     where.push(`c.platform=$${params.length}`);
   }
+  const platformParams = [...params];
+  params.push(f.limit);
   const rows = await q(
-    `SELECT c.*, u.name AS handled_by_name FROM social_comments c LEFT JOIN users u ON u.id=c.handled_by
-     ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY c.commented_at DESC LIMIT 200`,
+    `SELECT c.*, u.name AS handled_by_name, count(*) OVER ()::int AS total_rows FROM social_comments c LEFT JOIN users u ON u.id=c.handled_by
+     ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY c.commented_at ${f.sort === "oldest" ? "ASC" : "DESC"} LIMIT $${params.length}`,
     params,
   );
+  const total: number = rows[0]?.total_rows ?? 0;
+  // The tab counts follow the platform being shown, like the list.
   const counts = await one<{ inquiries: number; open: number; review: number }>(
     `SELECT count(*) FILTER (WHERE status='open' AND is_inquiry)::int AS inquiries, count(*) FILTER (WHERE status='open')::int AS open,
-       count(*) FILTER (WHERE status='open' AND needs_review)::int AS review FROM social_comments`,
+       count(*) FILTER (WHERE status='open' AND needs_review)::int AS review FROM social_comments
+     ${f.platform !== "all" ? "WHERE platform=$1" : ""}`,
+    platformParams,
   );
   const last = await one<{ at: Date | null }>("SELECT max(created_at) AS at FROM social_comments");
   res.json({
-    comments: rows.map(({ body_enc, author_name_enc, author_id: _a, ...c }) => ({
+    total,
+    more: total > rows.length,
+    comments: rows.map(({ body_enc, author_name_enc, author_id: _a, total_rows: _t, ...c }) => ({
       ...c,
       text: safeDecrypt(body_enc) ?? "",
       author: safeDecrypt(author_name_enc),
@@ -96,15 +108,16 @@ commentsRouter.delete("/rules/:id", requirePerm("templates.approve"), async (req
   res.json({ ok: true });
 });
 
-/** Tries the rules on a sample comment, without answering anything. */
+/**
+ * Tries the rules on a sample comment, without answering anything. The same decision as a real comment: the review
+ * flag, restricted medicines and today's compliance check all count.
+ */
 commentsRouter.post("/rules/test", requirePerm("leads.view"), async (req, res) => {
   const { text, platform } = parse(z.object({ text: z.string().max(2000), platform: z.enum(RULE_PLATFORMS).default("facebook") }), req.body);
-  const rules = (await listRules()).filter((r) => r.enabled && r.platforms.includes(platform));
-  for (const r of rules) {
-    const word = matchesRule(text, r.keywords);
-    if (word) return void res.json({ rule: { id: r.id, name: r.name }, word });
-  }
-  res.json({ rule: null });
+  const d = await decideAutoAnswer({ platform, text, needsReview: classifyInquiry(text).needsReview, at: new Date() }, { ignoreAge: true });
+  const skipped = d.skipped.map((x) => ({ id: x.rule.id, name: x.rule.name, issue: x.issue }));
+  if (!d.answer) return void res.json({ rule: null, reason: d.reason, skipped });
+  res.json({ rule: { id: d.rule.id, name: d.rule.name }, word: d.word, publicText: d.publicText, sendPrivate: d.sendPrivate, skipped });
 });
 
 commentsRouter.post("/sync", requirePerm("leads.view"), async (_req, res) => {

@@ -761,7 +761,6 @@ export function BotOffice({ views, selected, onSelect, motion }: { views: Record
   const close = useRef(desksBox());
   // Camera: starts close on the desks, holds, then pulls back to the whole office.
   const cam = useRef<{ from: Box; to: Box; start: number; dur: number }>({ from: close.current, to: FULL, start: performance.now() + 1600, dur: 2600 });
-  const [zoomed, setZoomed] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
   // The glass walls and still furniture never change: built once.
   const walls = useMemo(() => podWalls(), []);
@@ -796,8 +795,11 @@ export function BotOffice({ views, selected, onSelect, motion }: { views: Record
       last = now;
       if (elapsed > 100) catchUp(agents.current, viewsRef.current, now - elapsed, now);
       else step(agents.current, viewsRef.current, elapsed / 1000, now);
-      // Up to 60 frames a second (not more on fast screens): each frame is cheap because still things are reused.
-      if (now - drawn > 15) {
+      // Up to 60 frames a second (not more on fast screens) while a bot works or the camera moves: each frame is cheap
+      // because still things are reused. With every bot idle (only strolling about), 24 frames a second is plenty.
+      const c = cam.current;
+      const busy = (now >= c.start - 50 && now <= c.start + c.dur) || BOT_ORDER.some((b) => viewsRef.current[b].state === "working");
+      if (now - drawn > (busy ? 15 : 41)) {
         drawn = now;
         setT(now);
       }
@@ -827,13 +829,16 @@ export function BotOffice({ views, selected, onSelect, motion }: { views: Record
     const k = Math.max(0, Math.min(1, (now - c.start) / c.dur));
     return lerpBox(c.from, c.to, ease(k));
   };
+  // Zoomed in = where the camera is (or, once it moves, where it's heading) is the desks. It opens close up and pulls
+  // back by itself, so the button follows the camera rather than a separate setting.
+  const aim = t < cam.current.start ? cam.current.from : cam.current.to;
+  const zoomed = aim.w < VW * 0.99;
   const toggleZoom = () => {
     const now = performance.now();
     const from = camNow(now);
     const to = zoomed ? FULL : desksBox();
     cam.current = motion ? { from, to, start: now, dur: 1200 } : { from: to, to, start: 0, dur: 1 };
-    setZoomed(!zoomed);
-    if (!motion) setT(now);
+    setT(now);
   };
   const view = motion ? camNow(t) : cam.current.to;
 

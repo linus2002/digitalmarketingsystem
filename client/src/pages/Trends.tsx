@@ -42,7 +42,7 @@ interface Snapshot {
   sources_ok: number;
   source_errors: { source: string; error: string }[];
   ai_enriched: boolean;
-  ai_status: "off" | "pending" | "done" | "failed";
+  ai_status: "off" | "pending" | "done" | "failed" | "busy";
   created_at: string;
   created_by_name: string | null;
 }
@@ -173,6 +173,13 @@ export function TrendsPage() {
             <div style={{ marginBottom: 16 }}>
               <Alert tone="info" title="The AI is writing a summary and a post idea for each topic">
                 The topics below are ready to use now. Summaries appear here automatically when they're done, usually within a few minutes on this computer.
+              </Alert>
+            </div>
+          )}
+          {snap.ai_status === "busy" && (
+            <div style={{ marginBottom: 16 }}>
+              <Alert tone="info" title="The AI was busy">
+                It was still writing summaries for another scan, so these topics have none yet. Summaries will be added on the next scan.
               </Alert>
             </div>
           )}

@@ -41,7 +41,8 @@ export interface DigestData {
     best: DigestPost | null;
     worst: DigestPost | null;
     failedPosts: { id: number; title: string; error: string | null }[];
-    nextWeek: { scheduled: number; emptyDays: string[] };
+    /** start/end: the week it covers (older digests leave them out: the week after the digest's own). */
+    nextWeek: { scheduled: number; emptyDays: string[]; start?: string; end?: string };
     statsNote: string | null;
     /** False when reach/engagement aren't measured yet (unknown, not zero). */
     measured?: boolean;
@@ -53,11 +54,28 @@ export const weekLabel = (start: string, end: string) => {
   const f = (d: string, o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", ...o }).format(new Date(`${d}T00:00:00Z`));
   return `${f(start, { day: "numeric", month: "short" })} – ${f(end, { day: "numeric", month: "short", year: "numeric" })}`;
 };
-export const change = (a: number, b: number) => (b ? `${a >= b ? "+" : ""}${Math.round(((a - b) / b) * 100)}%` : a ? "new" : "—");
+/** "+12%", "-8%", "new" (none the week before), or "No change" (also for a change that rounds to 0%). */
+export const change = (a: number, b: number) => {
+  if (!b) return a ? "new" : "No change";
+  const pct = Math.round(((a - b) / b) * 100);
+  return pct === 0 ? "No change" : `${pct > 0 ? "+" : ""}${pct}%`;
+};
+/** How a change reads: up (good), down (bad) or neither. */
+export const changeTone = (c: string) => (c.startsWith("-") ? "down" : c.startsWith("+") || c === "new" ? "up" : "");
 const n = (v: number | null | undefined) => (v == null ? "—" : new Intl.NumberFormat("en").format(v));
 // The built-in PDF font can't draw emoji or most symbols; leave them out.
 // The peso sign isn't in that font either, but amounts must survive: it's written as "PHP " instead.
 const plain = (s: string) => s.replace(/₱\s*/g, "PHP ").replace(/[^\u0000-ɏ‐-‧]/g, "").replace(/\s+/g, " ").trim();
+
+/** Who wrote a digest, in words: the AI, or the system from the numbers (and why). */
+export const writtenByText = (d: Pick<DigestData, "written_by" | "ai_error" | "stats">) =>
+  d.written_by !== "rules"
+    ? d.written_by
+    : d.ai_error
+      ? "the system from the numbers (the AI wasn't available)"
+      : !d.stats.posts.length
+        ? "the system from the numbers (nothing was published, so there was nothing for the AI to explain)"
+        : "the system from the numbers";
 
 export async function digestPdf(d: DigestData, business: string) {
   const { jsPDF } = await import("jspdf");
@@ -135,14 +153,16 @@ export async function digestPdf(d: DigestData, business: string) {
   const p = d.stats.previous;
   const m = d.stats.measured !== false;
   const kpis = [
-    ["Posts published", n(t.published), `${change(t.published, p.published)} vs week before`],
-    ["People reached", m ? n(t.reach) : "—", m ? `${change(t.reach, p.reach)} vs week before` : "not measured yet"],
-    ["Engagement", m ? n(t.engagement) : "—", m ? `${change(t.engagement, p.engagement)} vs week before` : "not measured yet"],
-    ["Inquiries", n(t.inquiries), `${change(t.inquiries, p.inquiries)} vs week before`],
+    ["Posts published", n(t.published), change(t.published, p.published)],
+    ["People reached", m ? n(t.reach) : "—", m ? change(t.reach, p.reach) : ""],
+    ["Engagement", m ? n(t.engagement) : "—", m ? change(t.engagement, p.engagement) : ""],
+    ["Inquiries", n(t.inquiries), change(t.inquiries, p.inquiries)],
   ];
   const gap = 10;
   const bw = (W - M * 2 - gap * 3) / 4;
-  kpis.forEach(([label, value, delta], i) => {
+  kpis.forEach(([label, value, c], i) => {
+    const tone = c ? changeTone(c) : "";
+    const delta = !c ? "not measured yet" : c === "No change" ? "No change on the week before" : `${c} vs week before`;
     const x = M + i * (bw + gap);
     pdf.setFillColor(237, 243, 254);
     pdf.roundedRect(x, y, bw, 62, 8, 8, "F");
@@ -156,7 +176,10 @@ export async function digestPdf(d: DigestData, business: string) {
     pdf.text(value, x + 10, y + 40);
     pdf.setFont("helvetica", "normal");
     pdf.setFontSize(8.5);
-    pdf.setTextColor(delta.startsWith("-") ? 184 : 21, delta.startsWith("-") ? 38 : 122, delta.startsWith("-") ? 31 : 67);
+    // Red down, green up, grey for no change (or not measured).
+    if (tone === "down") pdf.setTextColor(184, 38, 31);
+    else if (tone === "up") pdf.setTextColor(21, 122, 67);
+    else pdf.setTextColor(110);
     pdf.text(delta, x + 10, y + 54);
   });
   y += 78;
@@ -196,7 +219,7 @@ export async function digestPdf(d: DigestData, business: string) {
 
   y += 8;
   if (d.stats.statsNote) para(d.stats.statsNote, 8.5, 120);
-  para(`Numbers are calculated from the system's records. Written by ${d.written_by === "rules" ? "the system (AI not available)" : d.written_by}.`, 8.5, 120);
+  para(`Numbers are calculated from the system's records. Written by ${writtenByText(d)}.`, 8.5, 120);
 
   const pages = pdf.getNumberOfPages();
   for (let i = 1; i <= pages; i++) {

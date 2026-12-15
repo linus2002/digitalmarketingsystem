@@ -6,7 +6,7 @@ import { forbidden, intParam, notFound, parse } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
 import { aiRateLimit } from "../middleware/aiLimit.js";
-import { approveIdeas, createBrief, decideAction, phToday, writingDays } from "../services/brief.js";
+import { approveIdeas, briefFailure, createBrief, decideAction, phToday, writingDays } from "../services/brief.js";
 
 // The morning brief: read by everyone who sees reports; post ideas are approved by people who can run the AI bots.
 
@@ -16,11 +16,13 @@ const approve = requirePerm("reports.view", "content.generate", "posts.edit");
 
 briefsRouter.get("/", view, async (_req, res) => {
   const rows = await q(
-    `SELECT id, to_char(day, 'YYYY-MM-DD') AS day, summary->>'headline' AS headline,
+    `SELECT id, to_char(day, 'YYYY-MM-DD') AS day, summary->>'headline' AS headline, updated_at,
             (SELECT count(*) FROM jsonb_array_elements(actions) a WHERE a->>'status' = 'pending')::int AS pending
      FROM briefs ORDER BY day DESC LIMIT 60`,
   );
-  res.json({ briefs: rows, writing: writingDays(), today: phToday() });
+  // failed: the last time writing today's brief failed (on this server copy), so the page can say so instead of waiting.
+  const today = phToday();
+  res.json({ briefs: rows, writing: writingDays(), today, failed: briefFailure(today) });
 });
 
 briefsRouter.get("/:id", view, async (req, res) => {

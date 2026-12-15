@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
@@ -36,6 +36,9 @@ interface Comment {
 interface Data {
   comments: Comment[];
   counts: { inquiries: number; open: number; review: number };
+  /** How many match this tab and platform in all, and whether there are more than the ones listed. */
+  total?: number;
+  more?: boolean;
   lastReceivedAt: string | null;
   testMode: boolean;
   canReply: boolean;
@@ -45,6 +48,8 @@ interface Data {
 const SHOWS: Show[] = ["inquiries", "open", "review", "done", "all"];
 const PLATFORM_NAME = { facebook: "Facebook", instagram: "Instagram", youtube: "YouTube" } as const;
 const PRIVATE_REPLY_MS = 7 * 86_400_000;
+/** Comments per page of the list. */
+const PAGE = 200;
 
 export function CommentsPage() {
   const toast = useToast();
@@ -63,7 +68,15 @@ export function CommentsPage() {
       return next;
     });
 
-  const data = useLoad(() => api<Data>("/comments", { query: { show, platform } }), [show, platform]);
+  // ?sort=oldest: the longest-waiting first, so overdue comments aren't hidden behind newer ones.
+  const sort = params.get("sort") === "oldest" ? "oldest" : "newest";
+  // "Show more" raises how many are asked for; another tab, platform or order starts from the first page again.
+  const [limit, setLimit] = useState(PAGE);
+  useEffect(() => setLimit(PAGE), [show, platform, sort]);
+  const data = useLoad(
+    () => api<Data>("/comments", { query: { show, platform, sort: sort === "oldest" ? sort : undefined, limit: limit === PAGE ? undefined : limit } }),
+    [show, platform, sort, limit],
+  );
   const [checking, setChecking] = useState(false);
 
   const check = async () => {
@@ -123,6 +136,10 @@ export function CommentsPage() {
             { value: "youtube", label: "YouTube" },
           ]}
         />
+        <select className="select" style={{ width: 170 }} aria-label="Order" value={sort} onChange={(e) => set("sort", e.target.value === "oldest" ? "oldest" : null)}>
+          <option value="newest">Newest first</option>
+          <option value="oldest">Oldest first</option>
+        </select>
       </div>
 
       {data.error && !d ? (
@@ -154,6 +171,17 @@ export function CommentsPage() {
               </tbody>
             </table>
           </div>
+          {d.more && (
+            <div className="row" style={{ padding: "12px 16px", gap: 12 }}>
+              <span className="muted small">
+                Showing the {sort === "oldest" ? "oldest" : "newest"} {d.comments.length} of {d.total}.
+                {sort === "newest" && " Choose Oldest first to see the ones waiting longest."}
+              </span>
+              <Button size="sm" loading={data.loading} onClick={() => setLimit((n) => n + PAGE)}>
+                Show more
+              </Button>
+            </div>
+          )}
         </div>
       )}
     </div>
@@ -218,7 +246,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
         </td>
         <td className="cm-body">
           {c.parent_external_id && <span className="sub">Reply in a comment thread</span>}
-          <p className="cm-text">{c.text}</p>
+          <p className="cm-text">{c.text || <i className="muted">Text removed</i>}</p>
           {c.needs_review && open && (
             <p className="sub cm-note">
               Mentions {c.review_reasons.join(", ").toLowerCase() || "a topic for the pharmaceutical team"}. Don't give medical or availability answers in public: reply privately so the

@@ -11,6 +11,8 @@ interface ConsentInfo {
   text: string;
   privacyUrl: string;
   business: string;
+  /** When the form was shown (signed), so a submission made faster than a person could type is caught. */
+  formToken?: string;
 }
 
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
@@ -124,6 +126,7 @@ export function PublicInquiryPage() {
           phone: byEmail ? undefined : f.phone.trim(),
           message: f.message.trim() || undefined,
           website: f.website,
+          form_token: consentInfo.formToken,
           // Set by a tracked link in one of our posts, so the inquiry is counted for that post.
           ref: new URLSearchParams(window.location.search).get("ref") || undefined,
           consent,

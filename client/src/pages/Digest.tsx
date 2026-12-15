@@ -1,9 +1,9 @@
 import { useEffect, useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { fmtDate } from "../lib/format";
-import { change, digestPdf, weekLabel, type DigestData } from "../lib/digestPdf";
+import { change, changeTone, digestPdf, weekLabel, writtenByText, type DigestData } from "../lib/digestPdf";
 import { useToast } from "../components/Toast";
 import { Icon } from "../components/Icons";
 import { Alert, Button, Empty, LoadError, PageHead, SelectField, Skeleton, Tag, useDocTitle } from "../components/ui";
@@ -161,7 +161,18 @@ export function DigestPage() {
   );
 }
 
+const addDays = (day: string, n: number) => {
+  const x = new Date(`${day}T00:00:00Z`);
+  x.setUTCDate(x.getUTCDate() + n);
+  return x.toISOString().slice(0, 10);
+};
+
 function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boolean; onRewrite?: () => void }) {
+  // Back from a post lands on this digest, not the latest one.
+  const loc = useLocation();
+  const back = { from: { to: loc.pathname === "/reports/digest" ? `/reports/digest/${d.id}` : loc.pathname, label: "Weekly digest" } };
+  // The week after the digest's own week: what was planned for it when the digest was written.
+  const next = { start: d.stats.nextWeek.start ?? addDays(d.week_start.slice(0, 10), 7), end: d.stats.nextWeek.end ?? addDays(d.week_start.slice(0, 10), 13) };
   const t = d.stats.totals;
   const p = d.stats.previous;
   const m = d.stats.measured !== false;
@@ -184,7 +195,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
               <div key={label} className="dg-kpi">
                 <span>{label}</span>
                 <b>{known ? n(cur) : "—"}</b>
-                {known ? <small className={c.startsWith("-") ? "down" : c === "—" ? "" : "up"}>{c} vs week before</small> : <small>not measured yet</small>}
+                {known ? <small className={changeTone(c)}>{c === "No change" ? "No change on the week before" : `${c} vs week before`}</small> : <small>not measured yet</small>}
               </div>
             );
           })}
@@ -219,7 +230,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
           <p className="label mt0">Best post of the week</p>
           <div className="dg-best-row">
             <div className="grow">
-              <Link className="dg-best-title" to={`/posts/${best.id}`} state={{ from: { to: "/reports/digest", label: "Weekly digest" } }}>
+              <Link className="dg-best-title" to={`/posts/${best.id}`} state={back}>
                 {best.title}
               </Link>
               <p className="muted mt0">{best.excerpt}</p>
@@ -278,13 +289,13 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
           )}
         </section>
         <section className="board">
-          <p className="label mt0">This week so far</p>
+          <p className="label mt0">The week after: {weekLabel(next.start, next.end)}</p>
           <p className="mt0">
-            <b>{d.stats.nextWeek.scheduled}</b> post{d.stats.nextWeek.scheduled === 1 ? "" : "s"} planned.
+            <b>{d.stats.nextWeek.scheduled}</b> post{d.stats.nextWeek.scheduled === 1 ? "" : "s"} out or planned when this digest was written ({fmtDate(d.updated_at, true)}).
           </p>
           {d.stats.nextWeek.emptyDays.length > 0 && <p className="muted mt0">Nothing planned on {d.stats.nextWeek.emptyDays.join(", ")}.</p>}
-          <Link className="btn btn-soft btn-sm" to="/calendar">
-            Open the calendar
+          <Link className="btn btn-soft btn-sm" to={`/calendar?v=week&w=${next.start}`}>
+            Open that week in the calendar
           </Link>
         </section>
       </div>
@@ -306,7 +317,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
                 {d.stats.posts.map((x) => (
                   <tr key={x.id}>
                     <td>
-                      <Link className="name" to={`/posts/${x.id}`} state={{ from: { to: "/reports/digest", label: "Weekly digest" } }}>
+                      <Link className="name" to={`/posts/${x.id}`} state={back}>
                         {x.title}
                       </Link>
                       <span className="sub">{x.format}</span>
@@ -331,7 +342,7 @@ function DigestView({ d, rewriting, onRewrite }: { d: DigestData; rewriting: boo
 
       <div className="spread">
         <p className="note mt0">
-          {d.stats.statsNote} Written by {d.written_by === "rules" ? "the system from the numbers (the AI wasn't available)" : d.written_by} · {fmtDate(d.updated_at, true)}
+          {d.stats.statsNote} Written by {writtenByText(d)} · {fmtDate(d.updated_at, true)}
           {d.ai_error && ` · AI problem: ${d.ai_error}`}
         </p>
         {onRewrite && (

@@ -50,9 +50,11 @@ interface BriefData {
   updated_at: string;
 }
 interface List {
-  briefs: { id: number; day: string; headline: string; pending: number }[];
+  briefs: { id: number; day: string; headline: string; pending: number; updated_at?: string }[];
   writing: string[];
   today: string;
+  /** The last time writing today's brief failed, and why. */
+  failed?: { at: string; error: string } | null;
 }
 
 const n = (v: number) => new Intl.NumberFormat("en").format(v);
@@ -80,8 +82,11 @@ export function BriefPage() {
   const shownId = id ? Number(id) : list.data?.briefs[0]?.id;
   const one = useLoad(() => (shownId ? api<{ brief: BriefData }>(`/briefs/${shownId}`) : Promise.resolve(null)), [shownId]);
   const [starting, setStarting] = useState(false);
-  /** Waiting for today's brief: done once it has been seen being written and then isn't any more. */
-  const [waiting, setWaiting] = useState<{ sawWriting: boolean; since: number } | null>(null);
+  /**
+   * Waiting for today's brief: done once it has been seen being written and then isn't any more. before: when today's
+   * brief was last saved before we asked (null = there wasn't one), so a failed rewrite isn't taken for the old one.
+   */
+  const [waiting, setWaiting] = useState<{ sawWriting: boolean; since: number; before: string | null } | null>(null);
 
   const writing = list.data?.writing ?? [];
   const todayDone = list.data?.briefs.some((b) => b.day === list.data?.today);
@@ -98,22 +103,29 @@ export function BriefPage() {
       if (!waiting.sawWriting) setWaiting({ ...waiting, sawWriting: true });
       return;
     }
-    // Not seen being written yet: the list may still be from before the request (give it 20 seconds).
-    if (!waiting.sawWriting && Date.now() - waiting.since < 20_000) return;
-    setWaiting(null);
     const row = list.data.briefs.find((b) => b.day === list.data!.today);
-    if (row) {
+    const fresh = row && (row.updated_at ?? null) !== waiting.before;
+    const failed = list.data.failed && Date.parse(list.data.failed.at) >= waiting.since - 1000 ? list.data.failed : null;
+    // Not seen being written yet: the list may still be from before the request (give it 20 seconds).
+    if (!fresh && !failed && !waiting.sawWriting && Date.now() - waiting.since < 20_000) return;
+    setWaiting(null);
+    if (row && fresh) {
       toast.ok("This morning's brief is ready");
       if (row.id === shownId) one.reload();
       else nav(`/brief/${row.id}`);
+    } else {
+      // Nothing new was saved: say so (the brief on screen, if any, is the earlier one).
+      toast.err("The brief couldn't be written", failed ? `${failed.error} Try again in a few minutes.` : "Try again in a few minutes. If it keeps failing, check that the AI is running.");
     }
   }, [waiting, writing, list.data, toast, nav, shownId, one]);
 
   async function writeNow() {
     setStarting(true);
     try {
+      const before = list.data?.briefs.find((x) => x.day === list.data?.today)?.updated_at ?? null;
+      const since = Date.now();
       await api("/briefs", { body: {} });
-      setWaiting({ sawWriting: false, since: Date.now() });
+      setWaiting({ sawWriting: false, since, before });
       toast.ok("Writing the brief", "This can take a minute or two with the local AI. It opens when ready.");
       list.reload();
     } catch (e) {
@@ -308,7 +320,7 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
                 <div className="br-acts">
                   {decided(a)}
                   {a.status === "approved" && (
-                    <Link className="btn btn-quiet btn-sm" to="/bots">
+                    <Link className="btn btn-quiet btn-sm" to={b.batch_id ? `/bots?batch=${b.batch_id}` : "/bots"}>
                       Open AI bots
                     </Link>
                   )}

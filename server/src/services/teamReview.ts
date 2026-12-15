@@ -17,9 +17,18 @@ import { toFacebookText } from "../lib/fbText.js";
 /** Statuses the bots watch. Drafts are still being written; published and cancelled posts are finished. */
 export const WATCHED = ["in_review", "approved", "scheduled"];
 
-/** Fingerprint of everything the bots check. A post whose fingerprint differs from the saved one is checked again. */
+/**
+ * Fingerprint of everything the bots check. A post whose fingerprint differs from the saved one is checked again: its
+ * wording, media, platforms, Instagram format, per-platform captions, carousel, the video's subtitles, the sign-off,
+ * its status and time, and the brand's compliance rules.
+ */
 export const SIG = `md5(concat_ws('|', p.title, p.message, p.hashtags::text, coalesce(p.image_url,''), coalesce(p.video_url,''),
-  coalesce(p.media_id::text,''), coalesce(p.link_url,''), coalesce(p.scheduled_at::text,''), coalesce(p.compliance_signoff->>'sig','')))`;
+  coalesce(p.media_id::text,''), coalesce(p.link_url,''), coalesce(p.scheduled_at::text,''), coalesce(p.compliance_signoff::text,''),
+  coalesce(p.captions::text,''), coalesce(p.ig_format,''), coalesce(p.extra_media_ids::text,''), p.status,
+  coalesce((SELECT string_agg(t.platform, ',' ORDER BY t.platform) FROM post_targets t WHERE t.post_id = p.id), ''),
+  coalesce((SELECT concat_ws('/', m.subtitles_on::text, coalesce(m.subtitles, m.transcript_segments)::text, m.transcribed_at::text, m.transcript_error)
+            FROM media m WHERE m.id = p.media_id), ''),
+  coalesce((SELECT md5(st.value::text) FROM settings st WHERE st.key = 'brand'), '')))`;
 
 export interface LiveWork {
   bot: "editor" | "checker";
@@ -44,11 +53,11 @@ async function checkerIssues(post: Row): Promise<Issue[]> {
   // Blocking compliance problems stop approval, unless the pharmaceutical team signed this exact wording off.
   // The same check as approval: the text, each platform's own caption and the video's subtitles.
   const comp = await complianceOf(post, { brand });
-  const signedOff = !!comp.signoff?.valid;
   if (comp.pending) issues.push({ level: "warn", text: comp.pendingText! });
+  // A sign-off covers only the problems it was given for: a new one still blocks.
   for (const c of comp.issues)
     issues.push(
-      c.level === "block" && !signedOff
+      c.level === "block" && !c.signedOff
         ? { level: "bad", text: `${c.text} This blocks approval until it's fixed or the pharmaceutical team signs it off.` }
         : { level: "warn", text: c.level === "block" ? `${c.text} (Signed off by the pharmaceutical team.)` : c.text },
     );
@@ -87,7 +96,8 @@ async function reviewOne(post: Row) {
   const misses = failing(results);
   let suggested = false;
   if (!meetsStandards(results)) {
-    const pending = await one("SELECT id FROM content_revisions WHERE post_id=$1 AND status='pending' LIMIT 1", [post.id]);
+    // A suggestion made from older wording doesn't count: the post's text has moved on since.
+    const pending = await one("SELECT id FROM content_revisions WHERE post_id=$1 AND status='pending' AND before_text = $2 LIMIT 1", [post.id, post.message]);
     if (!pending && (await aiStatus()).ready) {
       setLive("editor", post, "Writing a suggested revision");
       try {
@@ -117,22 +127,27 @@ async function reviewOne(post: Row) {
 
   const bad = issues.filter((i) => i.level === "bad").length;
   const warn = issues.length - bad;
-  if (misses.length) {
+  const missed = (rs: RuleResult[]) => failing(rs).map((m) => m.key).join(",");
+  if (misses.length && (suggested || missed((post.bot_standards ?? []) as RuleResult[]) !== missed(results))) {
     await activity(
       "editor",
       `"${title}" misses ${misses.length} of your standards (${misses.map((m) => m.label.toLowerCase()).join(", ")}).${suggested ? " I suggested a revision: open the post to review it." : ""}`,
       { level: "warn" },
     );
   }
-  await activity(
-    "checker",
-    bad || warn
-      ? `Checked "${title}": ${[bad ? `${bad} problem${bad === 1 ? "" : "s"}` : "", warn ? `${warn} warning${warn === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}.`
-      : `Checked "${title}": no problems found.`,
-    { level: bad ? "bad" : warn ? "warn" : "good" },
-  );
-  // A problem on a post that will go out by itself: tell the people responsible for it.
-  if (bad || (post.status === "scheduled" && (warn || misses.length))) {
+  // Only what's worth reading goes in the bots' feed (a clean check isn't news, and would push real work out of it),
+  // and only when it differs from what the last check found.
+  const said = (xs: Issue[]) => xs.map((i) => `${i.level}:${i.text}`).join("\n");
+  if ((bad || warn) && said((post.bot_issues ?? []) as Issue[]) !== said(issues))
+    await activity(
+      "checker",
+      `Checked "${title}": ${[bad ? `${bad} problem${bad === 1 ? "" : "s"}` : "", warn ? `${warn} warning${warn === 1 ? "" : "s"}` : ""].filter(Boolean).join(" and ")}.`,
+      { level: bad ? "bad" : "warn" },
+    );
+  // A problem on a post that will go out by itself: tell the people responsible for it (once, not again on every status
+  // change while the problems stay the same).
+  const news = post.status === "scheduled" || said((post.bot_issues ?? []) as Issue[]) !== said(issues);
+  if (news && (bad || (post.status === "scheduled" && (warn || misses.length)))) {
     await notify([post.created_by, post.approved_by], {
       kind: "bot",
       bot: "checker",
@@ -177,7 +192,7 @@ export async function postBotStatus(id: number) {
   const row = await one(
     `SELECT p.id, p.status, p.title, p.scheduled_at, p.next_attempt_at, p.published_at, p.last_error, p.attempts, p.max_attempts,
             p.bot_checked_at, p.bot_issues, p.bot_standards, (p.bot_check_sig IS NOT DISTINCT FROM ${SIG}) AS fresh,
-            (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
+            (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' AND r.before_text = p.message ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
      FROM posts p WHERE p.id=$1`,
     [id],
   );
@@ -192,7 +207,7 @@ export async function teamOverview() {
     q(
       `SELECT p.id, p.title, p.status, p.scheduled_at, p.next_attempt_at, p.source_topic, p.bot_checked_at, p.bot_issues, p.bot_standards,
               (p.bot_check_sig IS NOT DISTINCT FROM ${SIG}) AS fresh, u.name AS created_by_name,
-              (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
+              (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' AND r.before_text = p.message ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
        FROM posts p LEFT JOIN users u ON u.id=p.created_by
        WHERE p.status IN ('in_review','approved','scheduled','publishing','failed')
        ORDER BY (p.status='publishing') DESC, coalesce(p.next_attempt_at, p.scheduled_at, p.updated_at) LIMIT 30`,

@@ -13,7 +13,7 @@ import { isPrivateHost } from "../lib/safeFetch.js";
 import { env } from "../config/env.js";
 import { platformProblem } from "../lib/platformRules.js";
 import { getBrand } from "../lib/settings.js";
-import { complianceOf, signatureOf, signoffQueue } from "../services/signoff.js";
+import { complianceOf, issueKey, signatureOf, signoffQueue } from "../services/signoff.js";
 import { linksForPost } from "../services/links.js";
 import { mayApprove, maySignOff, notOwnWorkSql } from "../services/fourEyes.js";
 import { blackoutOn, checkSchedule, dayLabel, getScheduling, nextQueueSlot, phAt, phDayOf, phTimeOf, postText, refreshNextAttempt, shiftTargetTimes } from "../services/schedule.js";
@@ -53,8 +53,8 @@ function mediaUrl(kind: "image" | "video") {
 }
 
 const postBody = z.object({
-  title: z.string().min(1).max(200),
-  message: z.string().min(1).max(5000),
+  title: z.string().min(1, "Add a title.").max(200, "The title is too long (up to 200 characters)."),
+  message: z.string().min(1, "Add the post text.").max(5000, "The post text is too long (up to 5,000 characters)."),
   hashtags: z.array(z.string().max(60)).max(30).default([]),
   image_url: mediaUrl("image").nullable().optional(),
   video_url: mediaUrl("video").nullable().optional(),
@@ -65,8 +65,8 @@ const postBody = z.object({
   // an address inside the office network.
   link_url: z
     .string()
-    .url()
-    .max(1000)
+    .url("The link isn't a full web address. It should start with https://")
+    .max(1000, "The link is too long (up to 1,000 characters).")
     .superRefine((v, ctx) => {
       let u: URL;
       try {
@@ -89,7 +89,7 @@ const postBody = z.object({
   /** Instagram: a normal post/Reel, or a Story. */
   ig_format: z.enum(["feed", "story"]).optional(),
   /** A different caption (with its hashtags) for some platforms; the others get message + hashtags. */
-  captions: z.partialRecord(z.enum(PLATFORM_IDS), z.string().max(5000)).optional(),
+  captions: z.partialRecord(z.enum(PLATFORM_IDS), z.string().max(5000, "A platform's own caption is too long (up to 5,000 characters).")).optional(),
   /** Post it again every evergreen_days (a fresh copy is made as a draft). */
   evergreen: z.boolean().optional(),
   evergreen_days: z.number().int().min(14).max(365).optional(),
@@ -180,11 +180,11 @@ async function requireCompliant(post: Row) {
   const c = await compliance(post);
   if (c.cleared) return;
   // Not a wording problem: nothing to fix or sign off yet, just wait for the subtitles.
-  if (c.pending && !c.blocking) throw conflict(c.pendingText!);
-  const list = c.issues.filter((i) => i.level === "block").map((i) => i.text);
-  throw badRequest(
-    `The compliance check blocks this post: ${list.join(" ")} Fix the wording, or ask the pharmaceutical team to sign it off${c.signoff ? " again (the text changed after their sign-off)" : ""}.`,
-  );
+  if (c.pending && !c.open) throw conflict(c.pendingText!);
+  // Only what no sign-off covers: a problem that came up after the sign-off (a platform added, a new brand rule) is new.
+  const list = c.issues.filter((i) => i.level === "block" && !i.signedOff).map((i) => i.text);
+  const why = !c.signoff ? "" : c.signoff.valid ? " for these too (they came up after their sign-off)" : " again (the text changed after their sign-off)";
+  throw badRequest(`The compliance check blocks this post: ${list.join(" ")} Fix the wording, or ask the pharmaceutical team to sign it off${why}.`);
 }
 
 async function requirePlatformsReady(post: Row) {
@@ -231,7 +231,7 @@ async function doSchedule(req: Request, post: Row, at: Date, blackoutOk: boolean
   const run = async (c: Db) => {
     await resetFailedTargets(post.id, c);
     await guarded(
-      "UPDATE posts SET status='scheduled', scheduled_at=$3, next_attempt_at=$3, attempts=0, last_error=NULL, blackout_ok=$4, blackout_ok_day=(CASE WHEN $4 THEN ($3::timestamptz AT TIME ZONE 'Asia/Manila')::date END), updated_at=now()",
+      "UPDATE posts SET status='scheduled', scheduled_at=$3, next_attempt_at=$3, attempts=0, last_error=NULL, blackout_ok=$4, blackout_ok_day=(CASE WHEN $4 THEN ($3::timestamptz AT TIME ZONE 'Asia/Manila')::date END), deadline_reminded_at=NULL, deadline_missed_at=NULL, updated_at=now()",
       post.id,
       ["approved", "scheduled"],
       [at, blackoutOk],
@@ -320,6 +320,10 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
       platform: z.enum(PLATFORM_IDS).optional(),
       /** Only posts whose planned time has passed without being approved and scheduled. */
       overdue: z.enum(["1"]).optional(),
+      /** "1": only posts with a time (the calendar); undated drafts don't use up the limit. */
+      dated: z.enum(["1"]).optional(),
+      /** "oldest": earliest first, so a full month loses its last days, not its first. */
+      sort: z.enum(["oldest"]).optional(),
     }),
     req.query,
   );
@@ -334,7 +338,8 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
   f.from = phDate(f.from);
   f.to = phDate(f.to);
   const statuses = f.status?.split(",").map((x) => x.trim()).filter(Boolean);
-  if (statuses?.length) add("p.status = ANY(?::text[])", statuses);
+  // The sign-off queue includes posts held back at publish time (failed), whatever status the list was opened with.
+  if (statuses?.length && f.for !== "signoff") add("p.status = ANY(?::text[])", statuses);
   if (f.from && f.to) {
     // A post whose own time is outside the range but one of its platforms' times is inside (LinkedIn on Tuesday
     // while the post goes out on Monday) is in range too.
@@ -349,6 +354,7 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
     if (f.from) add("COALESCE(p.published_at, p.scheduled_at, p.created_at) >= ?::timestamptz", f.from);
     if (f.to) add("COALESCE(p.published_at, p.scheduled_at, p.created_at) < ?::timestamptz", f.to);
   }
+  if (f.dated) where.push("(p.published_at IS NOT NULL OR p.scheduled_at IS NOT NULL)");
   if (f.campaignId) add("p.campaign_id = ?", f.campaignId);
   if (f.platform) add("EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id = p.id AND t.platform = ?)", f.platform);
   if (f.overdue) add("p.status = ANY(?::text[]) AND p.scheduled_at < now()", PLANNABLE);
@@ -372,7 +378,7 @@ postsRouter.get("/", requirePerm("posts.view"), async (req, res) => {
             p.media_id, (SELECT kind FROM media WHERE id = p.media_id) AS media_kind, p.expires_at, p.expired_at, p.blackout_ok, p.deadline_missed_at, ${TARGETS_SQL}
      FROM posts p LEFT JOIN campaigns c ON c.id=p.campaign_id LEFT JOIN users u ON u.id=p.created_by
      ${where.length ? `WHERE ${where.join(" AND ")}` : ""}
-     ORDER BY COALESCE(p.scheduled_at, p.published_at, p.updated_at) DESC, p.id DESC LIMIT $${params.length - 1} OFFSET $${params.length}`,
+     ORDER BY COALESCE(p.scheduled_at, p.published_at, p.updated_at) ${f.sort === "oldest" ? "ASC" : "DESC"}, p.id ${f.sort === "oldest" ? "ASC" : "DESC"} LIMIT $${params.length - 1} OFFSET $${params.length}`,
     params,
   );
   res.json({ posts: rows.slice(0, f.limit), hasMore: rows.length > f.limit, offset: f.offset });
@@ -467,7 +473,16 @@ postsRouter.post("/import", requirePerm("posts.edit"), async (req, res) => {
 postsRouter.post("/bulk/shift", requirePerm("posts.edit"), async (req, res) => {
   const b = parse(z.object({ ids: z.array(z.number().int().positive()).min(1).max(200), days: z.number().int().min(-365).max(365).refine((n) => n !== 0, "Pick a number of days"), override: z.boolean().optional() }), req.body);
   const moved: number[] = [];
-  const errors: { id: number; title: string; error: string }[] = [];
+  // blackout: it would land on a no-post date (moved with override: true, by someone who can approve posts).
+  const errors: { id: number; title: string; error: string; blackout?: boolean }[] = [];
+  // The same no-post date check for planned and scheduled posts, worded for moving several at once.
+  const dayCheck = async (at: Date) => {
+    const off = await blackoutOn(phDayOf(at));
+    if (!off) return false;
+    if (!b.override) throw new HttpError(409, `It would land on ${dayLabel(phDayOf(at))}, a no-post date (${off.title}).`, { code: "blackout" });
+    if (!userCan(req, "posts.approve")) throw forbidden(`It would land on ${dayLabel(phDayOf(at))}, a no-post date (${off.title}). Only someone who can approve posts can move a post onto one.`);
+    return true;
+  };
   for (const id of [...new Set(b.ids)]) {
     let post: Row | null = null;
     try {
@@ -476,6 +491,7 @@ postsRouter.post("/bulk/shift", requirePerm("posts.edit"), async (req, res) => {
       const at = new Date(new Date(post.scheduled_at).getTime() + b.days * 86_400_000);
       if (at.getTime() < Date.now() - 60_000) throw badRequest("The new time would already have passed.");
       if (PLANNABLE.includes(post.status)) {
+        await dayCheck(at);
         await tx(async (c) => {
           const rows = await q(
             "UPDATE posts SET scheduled_at=$2, deadline_reminded_at=NULL, deadline_missed_at=NULL, updated_at=now() WHERE id=$1 AND status = ANY($3::text[]) RETURNING id",
@@ -488,11 +504,12 @@ postsRouter.post("/bulk/shift", requirePerm("posts.edit"), async (req, res) => {
         });
       } else if (post.status === "scheduled") {
         if (!userCan(req, "posts.schedule")) throw forbidden("Only people who can schedule posts can move a scheduled one.");
-        await doSchedule(req, post, at, await blackoutGate(req, at, b.override), `Moved ${b.days > 0 ? "later" : "earlier"} by ${Math.abs(b.days)} days`);
+        await doSchedule(req, post, at, await dayCheck(at), `Moved ${b.days > 0 ? "later" : "earlier"} by ${Math.abs(b.days)} days`);
       } else throw conflict(`A ${String(post.status).replaceAll("_", " ")} post can't be moved.`);
       moved.push(id);
     } catch (err) {
-      errors.push({ id, title: post?.title ?? `Post ${id}`, error: (err as Error).message });
+      const blackout = err instanceof HttpError && (err.details as { code?: string } | undefined)?.code === "blackout";
+      errors.push({ id, title: post?.title ?? `Post ${id}`, error: (err as Error).message, ...(blackout ? { blackout: true } : {}) });
     }
   }
   await audit(req, "post.bulk_shift", "post", null, { days: b.days, moved: moved.length, failed: errors.length });
@@ -600,12 +617,18 @@ postsRouter.get("/:id/bots", requirePerm("posts.view"), async (req, res) => {
 postsRouter.get("/:id", requirePerm("posts.view"), async (req, res) => {
   const id = intParam(req.params.id);
   const post = await load(id);
-  const [reviews, logs, stats, check, links] = await Promise.all([
+  const [reviews, logs, stats, check, links, platformStats] = await Promise.all([
     q("SELECT r.*, u.name AS user_name FROM post_reviews r LEFT JOIN users u ON u.id=r.user_id WHERE post_id=$1 ORDER BY created_at DESC", [id]),
     q("SELECT * FROM publish_logs WHERE post_id=$1 ORDER BY created_at DESC LIMIT 50", [id]),
     post.fb_post_id ? one("SELECT * FROM fb_page_posts WHERE fb_post_id=$1", [post.fb_post_id]) : null,
     compliance(post),
     linksForPost(id),
+    // Each platform's own numbers (read with the analytics sync), for the platforms other than Facebook too.
+    q(
+      `SELECT s.platform, s.views, s.reach, s.likes, s.comments, s.shares, s.saves, s.clicks, s.fetched_at
+       FROM post_stats s JOIN post_targets t ON t.id = s.target_id WHERE t.post_id=$1 ORDER BY t.id`,
+      [id],
+    ),
   ]);
   // Whether this person may approve or sign off this post under the two-person rule (the screen shows why not).
   const [approve, signoff] = await Promise.all([mayApprove(post, req.user!.id), maySignOff(post, req.user!)]);
@@ -614,6 +637,7 @@ postsRouter.get("/:id", requirePerm("posts.view"), async (req, res) => {
     reviews,
     logs,
     stats,
+    platformStats,
     compliance: check,
     links,
     decide: { approve, signoff },
@@ -636,11 +660,15 @@ postsRouter.post("/", requirePerm("posts.edit"), async (req, res) => {
     );
     await setPlatforms(row!.id, platforms, c);
     await saveExtras(row!.id, b, c);
-    if (b.slot_id) await q("UPDATE plan_slots SET post_id=$2 WHERE id=$1 AND post_id IS NULL", [b.slot_id, row!.id], c);
-    return row;
+    // Someone else may have written a post for the slot meanwhile: this one is still saved, as a post of its own.
+    const slotTaken = b.slot_id ? !(await q("UPDATE plan_slots SET post_id=$2 WHERE id=$1 AND post_id IS NULL RETURNING id", [b.slot_id, row!.id], c)).length : false;
+    return { ...row!, slotTaken };
   });
-  await audit(req, "post.created", "post", post!.id, { platforms });
-  res.status(201).json({ post: await load(post!.id) });
+  await audit(req, "post.created", "post", post.id, { platforms });
+  res.status(201).json({
+    post: await load(post.id),
+    ...(post.slotTaken ? { slotTaken: true, warning: "Someone already wrote a post for this slot. Yours was saved as a separate post." } : {}),
+  });
 });
 
 postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
@@ -648,6 +676,11 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
   const post = await load(id);
   requireStatus(post, EDITABLE, "edited");
   const b = parse(patchOf(postBody), req.body);
+  // The version the editor started from (optional: other callers send only the fields they change). If someone else
+  // saved in the meantime, nothing is overwritten: the editor shows their version and keeps what was typed.
+  const base = parse(z.object({ updated_at: z.string().datetime({ offset: true }).optional() }), { updated_at: req.body?.updated_at }).updated_at ?? null;
+  if (base && Math.abs(new Date(post.updated_at).getTime() - new Date(base).getTime()) > 2)
+    throw new HttpError(409, "Someone else changed this post while you were editing it. Your changes weren't saved.", { code: "stale" });
   const nextImage = "image_url" in b ? (b.image_url ?? null) : post.image_url;
   const nextVideo = "video_url" in b ? (b.video_url ?? null) : post.video_url;
   const nextMedia = "media_id" in b ? (b.media_id ?? null) : post.media_id;
@@ -698,7 +731,9 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
        deadline_reminded_at=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz THEN NULL ELSE deadline_reminded_at END,
        deadline_missed_at=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz THEN NULL ELSE deadline_missed_at END,
        updated_at=now()
-     WHERE id=$1 AND status=$18 AND status = ANY($21::text[]) RETURNING id`,
+     WHERE id=$1 AND status=$18 AND status = ANY($21::text[])
+       AND ($24::timestamptz IS NULL OR updated_at BETWEEN $24::timestamptz - interval '2 milliseconds' AND $24::timestamptz + interval '2 milliseconds')
+     RETURNING id`,
     [
       id,
       b.title ?? null,
@@ -723,10 +758,16 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
       EDITABLE,
       "media_id" in b,
       b.media_id ?? null,
+      base,
     ],
     c,
   );
-  if (!rows.length) throw conflict("This post changed while you were editing (it may be publishing now). Reload to see the latest version.");
+  if (!rows.length)
+    throw new HttpError(409, "This post changed while you were editing (it may be publishing now). Your changes weren't saved. Reload to see the latest version.", { code: "stale" });
+  // New wording: an Editor Bot suggestion made from other wording would replace it with an old version, so it's
+  // set aside (and a fresh one can be suggested for the new text).
+  if (b.message !== undefined && b.message !== post.message)
+    await q("UPDATE content_revisions SET status='rejected', decided_at=now() WHERE post_id=$1 AND status='pending' AND before_text <> $2", [id, b.message], c);
   if (platformsChanged) await setPlatforms(id, b.platforms!, c);
   await saveExtras(id, b, c);
   if (resetApproval) await review(id, req, "comment", "Edited after review: needs approval again.", c);
@@ -794,6 +835,7 @@ postsRouter.post("/:id/compliance-signoff", requirePerm("posts.compliance_signof
   requireStatus(post, ["draft", "changes_requested", "in_review", "approved", "scheduled", "failed"], "signed off");
   const check = await compliance(post);
   if (!check.blocking) throw badRequest("The compliance check doesn't block this post, so it doesn't need a sign-off.");
+  if (!check.open) throw badRequest("Every problem the compliance check finds is already signed off.");
   // Nobody signs off their own wording (unless there's no one else on the pharmaceutical side).
   const four = await maySignOff(post, req.user!);
   if (!four.ok) throw forbidden(four.reason!);
@@ -804,6 +846,8 @@ postsRouter.post("/:id/compliance-signoff", requirePerm("posts.compliance_signof
     note,
     sig: await signatureOf(post),
     issues: check.issues.filter((i) => i.level === "block").map((i) => i.text),
+    // What it covers: these problems only. A new one later (a platform added, a new brand rule) needs its own sign-off.
+    blocks: check.issues.filter((i) => i.level === "block").map(issueKey),
   };
   // Only if the post is still the version that was checked.
   const rows = await q(
@@ -918,6 +962,9 @@ postsRouter.post("/:id/publish-now", requirePerm("posts.schedule"), async (req, 
   const allowed = ["approved", "scheduled"];
   requireStatus(post, allowed, "published now");
   if (!post.approved_by) throw conflict("This post needs approval first.");
+  // Past its end date nothing more goes out (the publisher skips it), so it would sit in "scheduled" for ever.
+  if (post.expires_at && new Date(post.expires_at).getTime() <= Date.now())
+    throw conflict("This post's end date has passed, so it can't go out any more. Change or remove the end date first.");
   const { override } = parse(z.object({ override: z.boolean().optional() }), req.body ?? {});
   await requireCompliant(post);
   await requirePlatformsReady(post);
@@ -925,7 +972,7 @@ postsRouter.post("/:id/publish-now", requirePerm("posts.schedule"), async (req, 
   await tx(async (c) => {
     // The status check first: if the post changed meanwhile, nothing else is touched.
     await guarded(
-      "UPDATE posts SET status='scheduled', scheduled_at=now(), next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, blackout_ok_day=(CASE WHEN $3 THEN (now() AT TIME ZONE 'Asia/Manila')::date END), updated_at=now()",
+      "UPDATE posts SET status='scheduled', scheduled_at=now(), next_attempt_at=now(), attempts=0, last_error=NULL, blackout_ok=$3, blackout_ok_day=(CASE WHEN $3 THEN (now() AT TIME ZONE 'Asia/Manila')::date END), deadline_reminded_at=NULL, deadline_missed_at=NULL, updated_at=now()",
       id,
       allowed,
       [blackoutOk],
@@ -945,7 +992,8 @@ postsRouter.post("/:id/unschedule", requirePerm("posts.schedule"), async (req, r
   const id = intParam(req.params.id);
   const post = await load(id);
   requireStatus(post, ["scheduled"], "unscheduled");
-  await guarded("UPDATE posts SET status='approved', next_attempt_at=NULL, updated_at=now()", id, ["scheduled"], [], "unscheduled");
+  // Back to a planned post: its approval-deadline reminders start afresh.
+  await guarded("UPDATE posts SET status='approved', next_attempt_at=NULL, deadline_reminded_at=NULL, deadline_missed_at=NULL, updated_at=now()", id, ["scheduled"], [], "unscheduled");
   await review(id, req, "unscheduled");
   await audit(req, "post.unscheduled", "post", id);
   res.json({ post: await load(id) });
@@ -1013,11 +1061,15 @@ postsRouter.post("/:id/targets/:platform", requirePerm("posts.schedule"), async 
   const platform = parse(z.enum(PLATFORM_IDS), req.params.platform);
   const post = await load(id);
   requireStatus(post, ["failed", "approved", "scheduled", "cancelled"], "changed");
+  // "It's not there" on a post still going out (scheduled after a partial send) or waiting to be scheduled again: the
+  // platform goes back in line and is sent with the post's next run. On a failed post, Try again sends it.
+  const requeue = action === "retry" && ["scheduled", "approved"].includes(post.status);
   const rows = await q(
     action === "posted"
       // Only a platform that may be live is checked like this: one that really failed is never marked as posted.
       ? "UPDATE post_targets SET status='published', uncertain=false, last_error=NULL, published_at=COALESCE(published_at, now()), updated_at=now() WHERE post_id=$1 AND platform=$2 AND status='failed' AND uncertain RETURNING id"
-      : "UPDATE post_targets SET uncertain=false, updated_at=now() WHERE post_id=$1 AND platform=$2 AND status='failed' AND uncertain RETURNING id",
+      : `UPDATE post_targets SET uncertain=false, ${requeue ? "status='pending', last_error=NULL, " : ""}updated_at=now()
+         WHERE post_id=$1 AND platform=$2 AND status='failed' AND uncertain RETURNING id`,
     [id, platform],
   );
   if (!rows.length) throw conflict("That platform isn't waiting for a check any more. Reload to see the latest.");
@@ -1041,9 +1093,20 @@ postsRouter.post("/:id/targets/:platform", requirePerm("posts.schedule"), async 
       });
   }
   const name = PLATFORM_LABEL[platform];
-  await review(id, req, "comment", action === "posted" ? `Checked ${name}: the post is there.` : `Checked ${name}: the post isn't there, so it can be sent again.`);
+  if (requeue && post.status === "scheduled") await refreshNextAttempt(id);
+  await review(
+    id,
+    req,
+    "comment",
+    action === "posted"
+      ? `Checked ${name}: the post is there.`
+      : requeue
+        ? `Checked ${name}: the post isn't there, so it goes out again with the post.`
+        : `Checked ${name}: the post isn't there, so it can be sent again.`,
+  );
   await audit(req, "post.target_checked", "post", id, { platform, action });
-  res.json({ post: await load(id) });
+  // next: what happens to it now, for the screen to say ("sent" with the post's next run, "retry" on Try again).
+  res.json({ post: await load(id), next: action === "posted" ? null : requeue ? (post.status === "scheduled" ? "scheduled" : "approved") : post.status === "failed" ? "retry" : "none" });
 });
 
 // ---------------------------------------------------------------- scheduling tools

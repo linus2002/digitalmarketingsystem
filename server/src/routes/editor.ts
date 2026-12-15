@@ -6,7 +6,7 @@ import { audit } from "../lib/audit.js";
 import { getBrand } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
 import { abortOnDisconnect, aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
-import { aiStatus } from "../services/ai.js";
+import { aiStatus, cancelledError } from "../services/ai.js";
 import { activity, assertNotRunning } from "../services/bots.js";
 import { DEFAULT_STANDARDS, evaluate, getStandards, revise, saveStandards } from "../services/editor.js";
 
@@ -48,12 +48,24 @@ editorRouter.put("/standards", requirePerm("settings.brand"), async (req, res) =
   res.json({ standards: s });
 });
 
-/** How a caption scores against the standards (no AI, instant). */
+/** How a caption scores against the standards (no AI, instant), and which AI would revise it (for how long it takes). */
 editorRouter.post("/check", view, async (req, res) => {
   const { text } = parse(z.object({ text: z.string().max(10_000) }), req.body);
-  const [s, brand] = await Promise.all([getStandards(), getBrand()]);
-  res.json({ results: evaluate(text, s, brand) });
+  const [s, brand, ai] = await Promise.all([getStandards(), getBrand(), aiStatus().catch(() => null)]);
+  res.json({ results: evaluate(text, s, brand), provider: ai?.provider ?? null });
 });
+
+/** Revisions being written right now, per person, so the revision window's Cancel can stop one. */
+const writing = new Map<number, AbortController>();
+
+/** Stops the revision this person is waiting for (nothing is saved). */
+editorRouter.post("/revise/cancel", view, async (req, res) => {
+  const ac = writing.get(req.user!.id);
+  if (ac) ac.abort();
+  res.json({ cancelled: !!ac });
+});
+
+const STALE = "The text changed since this suggestion was made. Ask the Editor Bot again.";
 
 /** Revises a caption and saves the suggestion (pending) for a person to accept or reject. */
 editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), async (req, res) => {
@@ -73,11 +85,22 @@ editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), as
     const item = await one("SELECT batch_id, post_id, handed_off_at FROM bot_items WHERE id=$1", [b.item_id]);
     if (!item) throw notFound("Post in this batch");
     if (item.post_id || item.handed_off_at) throw conflict("This post was already handed off. Revise it in Post approvals.");
+    // The bots may be changing this caption right now, and one suggestion at a time per caption.
+    await assertNotRunning(item.batch_id);
+    if (await one("SELECT id FROM content_revisions WHERE bot_item_id=$1 AND status='pending'", [b.item_id]))
+      throw conflict("There's already a suggestion waiting for this caption. Accept or reject it first.");
   }
-  // Stops the AI when the person presses Cancel or leaves (the request's own "close" has already fired by now).
-  const signal = abortOnDisconnect(res);
+  // Stops the AI when the person presses Cancel (POST /revise/cancel) or leaves the page.
+  const ac = new AbortController();
+  const gone = abortOnDisconnect(res);
+  gone.addEventListener("abort", () => ac.abort());
+  writing.set(req.user!.id, ac);
+  res.on("close", () => {
+    if (writing.get(req.user!.id) === ac) writing.delete(req.user!.id);
+  });
   // A second pass only happens if the first one still misses a rule.
-  const r = await revise(b.text, { feedback: b.feedback, signal, tries: 2 });
+  const r = await revise(b.text, { feedback: b.feedback, signal: ac.signal, tries: 2 });
+  if (ac.signal.aborted) throw cancelledError();
   const rev = await one(
     `INSERT INTO content_revisions (post_id, bot_item_id, before_text, after_text, feedback, results_before, results_after, created_by)
      VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, before_text, after_text, results_before, results_after, status, created_at`,
@@ -92,10 +115,25 @@ editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), as
  */
 editorRouter.post("/revisions/:id/decide", view, async (req, res) => {
   const id = intParam(req.params.id);
-  const { accepted } = parse(z.object({ accepted: z.boolean() }), req.body);
+  // currentText: the text the person has now (the post editor's form). Accepting puts the suggestion in its place, so it
+  // must still be the text the suggestion was made from.
+  const { accepted, currentText } = parse(z.object({ accepted: z.boolean(), currentText: z.string().max(10_000).optional() }), req.body);
   const rev = await one("SELECT * FROM content_revisions WHERE id=$1", [id]);
   if (!rev) throw notFound("Revision");
   if (rev.status !== "pending") throw conflict("This revision was already decided.");
+  if (accepted && !rev.bot_item_id) {
+    const norm = (t: unknown) => String(t ?? "").trim();
+    // With the form's text given, that is what counts (it may hold unsaved changes the suggestion was made from).
+    // Without it (older pages), the post's saved text has to be the one the suggestion was made from.
+    const stale =
+      currentText !== undefined
+        ? norm(currentText) !== norm(rev.before_text)
+        : rev.post_id
+          ? norm((await one("SELECT message FROM posts WHERE id=$1", [rev.post_id]))?.message) !== norm(rev.before_text)
+          : false;
+    // Not marked decided: the person can still reject it, or ask again.
+    if (stale) throw conflict(STALE);
+  }
   if (accepted && rev.bot_item_id) {
     const item = await one("SELECT batch_id, caption, post_id, handed_off_at FROM bot_items WHERE id=$1", [rev.bot_item_id]);
     if (!item) throw notFound("Post in this batch");
@@ -110,9 +148,11 @@ editorRouter.post("/revisions/:id/decide", view, async (req, res) => {
         c,
       );
       if (!claimed) throw conflict("This revision was already decided.");
+      // Choosing this wording makes the person one of its authors, so they can't also approve it (the two-person rule).
       const changed = await q(
-        "UPDATE bot_items SET caption=$2, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND btrim(COALESCE(caption, '')) = btrim($3) AND post_id IS NULL AND handed_off_at IS NULL RETURNING id",
-        [rev.bot_item_id, rev.after_text, rev.before_text],
+        `UPDATE bot_items SET caption=$2, caption_error=NULL, last_edited_by=$4, issues='[]'::jsonb, updated_at=now()
+         WHERE id=$1 AND btrim(COALESCE(caption, '')) = btrim($3) AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
+        [rev.bot_item_id, rev.after_text, rev.before_text, req.user!.id],
         c,
       );
       if (!changed.length) throw conflict("The caption changed since this revision was made. Ask the Editor Bot to revise it again.");

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } from "react";
 import { MediaUpload, mediaSrc, type UploadedMedia } from "../components/MediaUpload";
 import { RevisionModal, StandardsPanel } from "../components/EditorBot";
-import { Link } from "react-router-dom";
-import { api, useLoad } from "../lib/api";
+import { Link, useSearchParams } from "react-router-dom";
+import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../components/Toast";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fromBizInput, POST_STATUS, toBizInput } from "../lib/format";
@@ -178,7 +178,7 @@ function botViews(ov: Overview, data: BatchData | null, team: TeamData | null): 
     caption: !ov.ai.ready
       ? { mood: "sleep", state: "off", task: "The AI isn't running" }
       : pending.some((i) => i.caption_error)
-        ? { mood: "sad", state: "attention", task: `${pending.filter((i) => i.caption_error).length} captions failed` }
+        ? { mood: "sad", state: "attention", task: `${countOf(pending.filter((i) => i.caption_error).length, "caption")} failed` }
         : pending.some((i) => !i.caption)
           ? { mood: "neutral", state: "idle", task: `${pending.filter((i) => !i.caption).length} captions to write` }
           : { mood: "happy", state: "done", task: pending.length ? "All captions written" : "On a coffee break" },
@@ -205,17 +205,25 @@ function botViews(ov: Overview, data: BatchData | null, team: TeamData | null): 
   else if (team?.queue) v.checker = { mood: "determined", state: "working", task: `${team.queue} team post${team.queue === 1 ? "" : "s"} to check` };
   const posting = team?.posts.find((p) => p.status === "publishing");
   if (posting) v.posting = { mood: "focus", state: "working", task: `Posting "${posting.title}"` };
-  const active = run ?? ov.running[0] ?? null;
-  if (active) {
-    const b = RUN_BOT[active.step];
+  if (run) {
+    const b = RUN_BOT[run.step];
     v[b] = {
       mood: "focus",
       state: "working",
-      task: active.cancelling ? "Stopping…" : active.total > 1 ? `${active.step === "caption" ? "Writing" : "Working"} ${Math.min(active.done + 1, active.total)} of ${active.total}` : active.message,
+      task: run.cancelling ? "Stopping…" : run.total > 1 ? `${run.step === "caption" ? "Writing" : "Working"} ${Math.min(run.done + 1, run.total)} of ${run.total}` : run.message,
     };
+  } else {
+    // Busy with another batch: say which one, so it isn't read as progress on the batch on screen.
+    const other = ov.running.find((r) => r.batchId !== data?.batch.id);
+    if (other) {
+      const name = ov.batches.find((b) => b.id === other.batchId)?.name ?? "another batch";
+      v[RUN_BOT[other.step]] = { mood: "focus", state: "working", task: other.cancelling ? `Stopping in "${name}"` : `Busy in "${name}"` };
+    }
   }
   return v;
 }
+
+const countOf = (n: number, word: string) => `${n} ${word}${n === 1 ? "" : "s"}`;
 
 function flowStage(ov: Overview, data: BatchData | null): number {
   if (!data) return 0;
@@ -239,7 +247,11 @@ export function BotsPage() {
   const toast = useToast();
   const ov = useLoad(() => api<Overview>("/bots/overview"), []);
   const team = useTeamWatch();
-  const [batchId, setBatchId] = useState<number | null>(storedBatch());
+  // The batch is in the address (/bots?batch=12), so links from notifications and the calendar open the right one;
+  // without it, the batch used last on this computer.
+  const [params, setParams] = useSearchParams();
+  const urlBatch = Number(params.get("batch")) || null;
+  const [batchId, setBatchId] = useState<number | null>(() => urlBatch ?? storedBatch());
   // The loaded batch carries the id it was loaded for, so a stale result is never mistaken for the current one.
   const batch = useLoad(
     () =>
@@ -314,7 +326,31 @@ export function BotsPage() {
   const choose = (id: number | null) => {
     setBatchId(id);
     rememberBatch(id);
+    setParams(
+      (p) => {
+        const n = new URLSearchParams(p);
+        if (id) n.set("batch", String(id));
+        else n.delete("batch");
+        return n;
+      },
+      { replace: true },
+    );
   };
+  // A link to another batch followed while this page is open (a notification, say).
+  useEffect(() => {
+    if (urlBatch && urlBatch !== batchId) {
+      setBatchId(urlBatch);
+      rememberBatch(urlBatch);
+    }
+  }, [urlBatch]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Keep the address in step with the batch shown (the first visit, or one picked automatically).
+  useEffect(() => {
+    if (batchId && urlBatch !== batchId) setParams((p) => {
+      const n = new URLSearchParams(p);
+      n.set("batch", String(batchId));
+      return n;
+    }, { replace: true });
+  }, [batchId]); // eslint-disable-line react-hooks/exhaustive-deps
   const pickBatch = (id: number | null) => {
     if (id === batchId) return;
     guard(() => {
@@ -355,15 +391,35 @@ export function BotsPage() {
 
   const data = batch.data && batch.data.id === batchId ? batch.data.d : null;
 
-  // While the bots work, refresh every 2 seconds so the office shows them at it.
+  // While the bots work, refresh every 2 seconds so the office shows them at it. Otherwise look every 20 seconds, so a
+  // run a colleague starts (or a change they make) shows up here. Each refresh waits for the last one to finish (a
+  // slow answer isn't thrown away by the next), and nothing is fetched while the tab is hidden.
   const working = !!data?.run || !!ov.data?.running.length;
   useEffect(() => {
-    if (!working) return;
-    const t = setInterval(() => {
-      void batch.reload();
-      void ov.reload();
-    }, 2000);
-    return () => clearInterval(t);
+    let stop = false;
+    let timer: number | undefined;
+    let busy = false;
+    const tick = async () => {
+      if (stop || busy) return;
+      window.clearTimeout(timer);
+      if (document.visibilityState === "visible") {
+        busy = true;
+        await Promise.all([batch.reload(), ov.reload()]).catch(() => undefined);
+        busy = false;
+      }
+      if (!stop) timer = window.setTimeout(() => void tick(), working ? 2000 : 20_000);
+    };
+    timer = window.setTimeout(() => void tick(), working ? 2000 : 20_000);
+    // Coming back to the tab: catch up straight away.
+    const onVisible = () => {
+      if (document.visibilityState === "visible") void tick();
+    };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => {
+      stop = true;
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", onVisible);
+    };
   }, [working, batch.reload, ov.reload]);
 
   const refresh = () => Promise.all([batch.reload(), ov.reload()]);
@@ -715,6 +771,8 @@ function Workspace({
       await onChange();
     } catch (e) {
       toast.err("That didn't work", (e as Error).message);
+      // Someone else started the bots (or changed the batch): show where things stand now.
+      if (e instanceof ApiError && e.status === 409) void onChange();
     } finally {
       setBusy(null);
     }
@@ -767,7 +825,15 @@ function Workspace({
             <b aria-live="polite">{run.cancelling ? `${BOTS[RUN_BOT[run.step]].name} is stopping` : `${BOTS[RUN_BOT[run.step]].name} is working`}</b>
             <p className="muted mt0 mb0">{run.cancelling ? "Finishing the post in hand, then stopping." : run.message}</p>
             {run.total > 1 && (
-              <div className="bar">
+              <div
+                className="bar"
+                role="progressbar"
+                aria-label={`${BOTS[RUN_BOT[run.step]].name} progress`}
+                aria-valuemin={0}
+                aria-valuemax={run.total}
+                aria-valuenow={Math.min(run.done, run.total)}
+                aria-valuetext={`${Math.min(run.done, run.total)} of ${run.total} done`}
+              >
                 <i style={{ width: `${Math.round((run.done / run.total) * 100)}%` }} />
               </div>
             )}
@@ -844,6 +910,7 @@ function Workspace({
         <EditItemModal
           item={editing}
           aiReady={!aiDown}
+          onRefresh={() => void onChange()}
           onClose={() => {
             setEditing(null);
             // A Rewrite (or the notes saved with it) already changed the post on the server: reload, so the card and
@@ -1107,7 +1174,11 @@ function ItemCard({ it, n, checked, last, locked, onMove, onEdit, onDelete, onRe
         {it.scheduled_at && it.time_locked && !done ? " · set by you" : ""}
       </p>
       {it.caption ? <p className="pre clamp-4">{toFacebookText(it.caption)}</p> : <p className="muted clamp">{it.brief}</p>}
-      {it.caption_error && !it.caption && <Alert tone="bad">The Caption Bot couldn't write this one: {it.caption_error}</Alert>}
+      {it.caption_error && !done && (
+        <Alert tone={it.caption ? "warn" : "bad"}>
+          {it.caption ? `The last rewrite didn't work (${it.caption_error}). This is the earlier caption.` : `The Caption Bot couldn't write this one: ${it.caption_error}`}
+        </Alert>
+      )}
       {it.pending_revision_id && !handed(it) && (
         <div className="ed-suggest">
           <BotFace bot="editor" mood="happy" size={30} />
@@ -1165,65 +1236,110 @@ function ItemCard({ it, n, checked, last, locked, onMove, onEdit, onDelete, onRe
   );
 }
 
-function EditItemModal({ item, aiReady, onClose, onSaved }: { item: Item; aiReady: boolean; onClose: () => void; onSaved: () => void }) {
+/** The edit form's fields for a post as saved. */
+const formOf = (item: Item) => ({
+  title: item.title,
+  brief: item.brief,
+  media_type: item.media_type,
+  media_url: item.media_url ?? "",
+  media: (item.media_id && item.media_type !== "none" ? { id: item.media_id, kind: item.media_type, name: "Uploaded file" } : null) as UploadedMedia | null,
+  caption: item.caption ?? "",
+  keywords: item.keywords.join(", "),
+  hashtags: item.hashtags.join(" "),
+  at: toBizInput(item.scheduled_at),
+  locked: item.time_locked,
+});
+type ItemForm = ReturnType<typeof formOf>;
+const keywordsOf = (v: string) => v.split(",").map((k) => k.trim()).filter(Boolean);
+const hashtagsOf = (v: string) => v.split(/[\s,]+/).map((h) => h.trim()).filter(Boolean).map((h) => (h.startsWith("#") ? h : `#${h}`));
+const mediaOf = (f: ItemForm) => {
+  const linked = !f.media && f.media_type !== "none" && !!f.media_url.trim();
+  return f.media ? { media_id: f.media.id, media_type: f.media.kind, media_url: null } : { media_id: null, media_type: linked ? f.media_type : "none", media_url: linked ? f.media_url.trim() : null };
+};
+/** Only what changed from the saved post: saving a new time alone doesn't make you an author of the wording. */
+function changesOf(f: ItemForm, saved: ItemForm): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  if (f.title !== saved.title) out.title = f.title;
+  if (f.brief !== saved.brief) out.brief = f.brief;
+  if (JSON.stringify(mediaOf(f)) !== JSON.stringify(mediaOf(saved))) Object.assign(out, mediaOf(f));
+  if ((f.caption || null) !== (saved.caption || null)) out.caption = f.caption || null;
+  if (JSON.stringify(keywordsOf(f.keywords)) !== JSON.stringify(keywordsOf(saved.keywords))) out.keywords = keywordsOf(f.keywords);
+  if (JSON.stringify(hashtagsOf(f.hashtags)) !== JSON.stringify(hashtagsOf(saved.hashtags))) out.hashtags = hashtagsOf(f.hashtags);
+  if (f.at !== saved.at || (!!f.at && f.locked) !== (!!saved.at && saved.locked)) {
+    out.scheduled_at = fromBizInput(f.at);
+    out.time_locked = !!f.at && f.locked;
+  }
+  return out;
+}
+
+function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: Item; aiReady: boolean; onClose: () => void; onSaved: () => void; onRefresh?: () => void }) {
   const toast = useToast();
-  const [f, setF] = useState({
-    title: item.title,
-    brief: item.brief,
-    media_type: item.media_type,
-    media_url: item.media_url ?? "",
-    media: (item.media_id && item.media_type !== "none" ? { id: item.media_id, kind: item.media_type, name: "Uploaded file" } : null) as UploadedMedia | null,
-    caption: item.caption ?? "",
-    keywords: item.keywords.join(", "),
-    hashtags: item.hashtags.join(" "),
-    at: toBizInput(item.scheduled_at),
-    locked: item.time_locked,
-  });
+  const [f, setF] = useState(() => formOf(item));
+  // The post as saved on the server (a Rewrite saves straight away), to send only what changed and to spot typing.
+  const [saved, setSaved] = useState(() => formOf(item));
+  // After a Rewrite: the caption it replaced, so it can be put back.
+  const [undo, setUndo] = useState<{ caption: string | null; keywords: string[]; hashtags: string[] } | null>(null);
+  const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
   const briefErr = f.brief.length > BRIEF_MAX ? `Keep it under ${BRIEF_MAX.toLocaleString("en")} characters (now ${f.brief.length.toLocaleString("en")}).` : undefined;
   const timeErr = f.at && !fromBizInput(f.at) ? "That isn't a valid date and time." : undefined;
-  const hasMedia = !f.media && f.media_type !== "none" && !!f.media_url.trim();
 
   async function save() {
+    const body = changesOf(f, saved);
+    if (!Object.keys(body).length) {
+      toast.ok("Nothing to save", "No changes since the last save.");
+      onSaved();
+      return;
+    }
     setBusy("save");
     try {
-      await api(`/bots/items/${item.id}`, {
-        method: "PATCH",
-        body: {
-          title: f.title,
-          brief: f.brief,
-          ...(f.media
-            ? { media_id: f.media.id, media_type: f.media.kind, media_url: null }
-            : { media_id: null, media_type: hasMedia ? f.media_type : "none", media_url: hasMedia ? f.media_url.trim() : null }),
-          caption: f.caption || null,
-          keywords: f.keywords.split(",").map((k) => k.trim()).filter(Boolean),
-          hashtags: f.hashtags.split(/[\s,]+/).map((h) => h.trim()).filter(Boolean).map((h) => (h.startsWith("#") ? h : `#${h}`)),
-          scheduled_at: fromBizInput(f.at),
-          time_locked: !!f.at && f.locked,
-        },
-      });
+      await api(`/bots/items/${item.id}`, { method: "PATCH", body });
       toast.ok("Saved", "Run the Checker Bot again before handing it off.");
       onSaved();
     } catch (e) {
       toast.err("Couldn't save", (e as Error).message);
+      if (e instanceof ApiError && e.status === 409) onRefresh?.();
       setBusy(null);
     }
   }
+  // Typed into the caption, keywords or hashtags but not saved: a Rewrite would replace it, so ask first.
+  const typedWording = f.caption !== saved.caption || f.keywords !== saved.keywords || f.hashtags !== saved.hashtags;
   async function rewrite() {
+    setConfirmRewrite(false);
     setBusy("rewrite");
     try {
       // Save the notes first so the bot writes from the latest version.
       // A video just uploaded here is saved too, so the bot can listen to it.
-      await api(`/bots/items/${item.id}`, {
-        method: "PATCH",
-        body: { title: f.title, brief: f.brief, ...(f.media ? { media_id: f.media.id, media_type: f.media.kind, media_url: null } : {}) },
-      });
+      const notes = changesOf({ ...saved, title: f.title, brief: f.brief, ...(f.media ? { media: f.media, media_type: f.media.kind, media_url: "" } : {}) }, saved);
+      if (Object.keys(notes).length) await api(`/bots/items/${item.id}`, { method: "PATCH", body: notes });
+      const before = { caption: saved.caption || null, keywords: keywordsOf(saved.keywords), hashtags: hashtagsOf(saved.hashtags) };
       const r = await api<{ item: Item }>(`/bots/items/${item.id}/caption`, { body: {} });
-      setF((x) => ({ ...x, caption: r.item.caption ?? "", keywords: r.item.keywords.join(", "), hashtags: r.item.hashtags.join(" "), title: x.title || r.item.title }));
-      toast.ok("New caption written");
+      const now = formOf(r.item);
+      setSaved(now);
+      setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags, title: x.title || now.title }));
+      setUndo(before);
+      toast.ok("New caption written and saved", "Press Undo in the window to put the earlier one back.");
     } catch (e) {
       toast.err("The Caption Bot couldn't write it", (e as Error).message);
+      if (e instanceof ApiError && e.status === 409) onRefresh?.();
+    } finally {
+      setBusy(null);
+    }
+  }
+  async function undoRewrite() {
+    if (!undo) return;
+    setBusy("undo");
+    try {
+      const r = await api<{ item: Item }>(`/bots/items/${item.id}`, { method: "PATCH", body: undo });
+      const now = formOf(r.item);
+      setSaved(now);
+      setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags }));
+      setUndo(null);
+      toast.ok("Earlier caption put back");
+    } catch (e) {
+      toast.err("Couldn't put it back", (e as Error).message);
+      if (e instanceof ApiError && e.status === 409) onRefresh?.();
     } finally {
       setBusy(null);
     }
@@ -1270,10 +1386,26 @@ function EditItemModal({ item, aiReady, onClose, onSaved }: { item: Item; aiRead
         )}
         <div className="spread">
           <p className="label mb0">Caption</p>
-          <Button size="sm" variant="soft" icon="spark" loading={busy === "rewrite"} disabled={!!busy || (!f.brief.trim() && f.media?.kind !== "video") || !!briefErr || !aiReady} onClick={rewrite} title={aiReady ? undefined : "The AI isn't running"}>
+          <Button
+            size="sm"
+            variant="soft"
+            icon="spark"
+            loading={busy === "rewrite"}
+            disabled={!!busy || (!f.brief.trim() && f.media?.kind !== "video") || !!briefErr || !aiReady}
+            onClick={() => (typedWording ? setConfirmRewrite(true) : void rewrite())}
+            title={aiReady ? undefined : "The AI isn't running"}
+          >
             Rewrite with the Caption Bot
           </Button>
         </div>
+        {undo && (
+          <div className="row" style={{ gap: 8 }} role="status">
+            <p className="note mt0 mb0 grow">The new caption, keywords and hashtags are already saved. Cancel won't undo them.</p>
+            <Button size="sm" variant="quiet" loading={busy === "undo"} disabled={!!busy} onClick={() => void undoRewrite()}>
+              Undo
+            </Button>
+          </div>
+        )}
         {/* Why Rewrite can't be pressed, in visible text (a disabled button's tooltip can't be reached by keyboard or touch). */}
         {!busy && (!aiReady || (!f.brief.trim() && f.media?.kind !== "video")) && (
           <p className="note mt0 mb0">{!aiReady ? "Rewrite is off: the AI isn't running." : "To rewrite, first say what the post is about (or add a video)."}</p>
@@ -1299,6 +1431,15 @@ function EditItemModal({ item, aiReady, onClose, onSaved }: { item: Item; aiRead
         </div>
         <p className="note mt0">Saving clears this post's last check, so run the Checker Bot again before handing it off.</p>
       </div>
+      {confirmRewrite && (
+        <ConfirmModal
+          title="Replace what you typed?"
+          warning="The Caption Bot writes a new caption, keywords and hashtags and saves them straight away. Your unsaved changes to those will be lost."
+          confirmLabel="Rewrite"
+          onClose={() => setConfirmRewrite(false)}
+          onConfirm={() => void rewrite()}
+        />
+      )}
     </Modal>
   );
 }
@@ -1310,6 +1451,7 @@ function HandoffModal({ data, o, onClose, onDone }: { data: BatchData; o: Overvi
   const pending = data.items.filter((i) => !handed(i));
   const blocked = pending.filter((i) => i.issues.some((x) => x.level === "bad") || !i.caption || !i.scheduled_at).length;
   const warned = pending.filter((i) => !i.issues.some((x) => x.level === "bad") && i.issues.some((x) => x.level === "warn")).length;
+  const suggested = pending.filter((i) => i.pending_revision_id).length;
   async function go() {
     setBusy(true);
     try {
@@ -1380,6 +1522,11 @@ function HandoffModal({ data, o, onClose, onDone }: { data: BatchData; o: Overvi
         {pending.length - blocked} of {pending.length} look ready{blocked ? `, ${blocked} need fixing` : ""}
         {warned ? `, ${warned} have warnings for the reviewer` : ""}.{o.dryRun ? " Test mode is on, so nothing is sent to any platform." : ""}
       </p>
+      {suggested > 0 && (
+        <Alert tone="warn">
+          {suggested === 1 ? "1 post has" : `${suggested} posts have`} an Editor Bot revision waiting. Handing off closes {suggested === 1 ? "it" : "them"}, and {suggested === 1 ? "that post goes" : "those posts go"} with the caption {suggested === 1 ? "it has" : "they have"} now. Cancel and review {suggested === 1 ? "it" : "them"} first if you want the revision.
+        </Alert>
+      )}
       <p className="note mt0 hand-pf">
         <span>Posts to</span>
         {(data.platforms ?? ["facebook"]).map((p) => (
@@ -1566,7 +1713,7 @@ function StylePanel({ o, canEdit, onChange, onDirty }: { o: Overview; canEdit: b
       const read = await Promise.all(
         list.map(async (f) => ({
           name: f.name,
-          text: (/\.docx$/i.test(f.name) ? await docxText(f) : /\.pdf$/i.test(f.name) ? await pdfText(f) : await f.text()).slice(0, STYLE_MAX_SAMPLES * STYLE_MAX_CHARS * 2),
+          text: (/\.docx$/i.test(f.name) ? await docxText(f) : /\.pdf$/i.test(f.name) ? await pdfText(f, { onNote: (n) => toast.warn(f.name, n) }) : await f.text()).slice(0, STYLE_MAX_SAMPLES * STYLE_MAX_CHARS * 2),
         })),
       );
       setFiles((x) => [...x, ...read]);

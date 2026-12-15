@@ -4,7 +4,7 @@ import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtBiz, fmtCompact, fmtNum, POST_STATUS } from "../lib/format";
 import { useToast } from "../components/Toast";
-import { Button, Empty, KpiCard, LoadError, Modal, PageHead, SelectField, Skeleton, StatusTag, TextArea, TextField } from "../components/ui";
+import { Button, Empty, Gone, KpiCard, LoadError, Modal, PageHead, SelectField, Skeleton, StatusTag, TextArea, TextField } from "../components/ui";
 import { Icon } from "../components/Icons";
 
 /** Formats a DATE column ("YYYY-MM-DD") as that calendar day, never shifted by the viewer's time zone. */
@@ -234,13 +234,25 @@ function CopyCampaign({ campaign, onClose }: { campaign: Campaign; onClose: () =
 export function CampaignDetailPage() {
   const { id } = useParams();
   const { can } = useAuth();
-  const { data, error, loading, reload } = useLoad(
+  const { data, error, errorStatus, loading, reload } = useLoad(
     () => api<{ campaign: Campaign; posts: { id: number; title: string; status: string; scheduled_at: string | null; published_at: string | null; reach: number | null; reactions: number | null; comments: number | null; shares: number | null; permalink_url: string | null }[] }>(`/campaigns/${id}`),
     [id],
   );
   const [edit, setEdit] = useState(false);
   const [copy, setCopy] = useState(false);
   if (loading && !data) return <Skeleton rows={4} />;
+  // Deleted (or never existed): say so, with the way back, rather than an error to retry.
+  if (error && (errorStatus === 404 || errorStatus === 403))
+    return (
+      <Gone
+        status={errorStatus}
+        title="Campaign"
+        back="/campaigns"
+        backLabel="Campaigns"
+        gone="This campaign doesn't exist any more. It may have been deleted."
+        notAllowed="You don't have access to this campaign."
+      />
+    );
   if (error) return <LoadError error={error} retry={reload} />;
   if (!data) return null;
   const c = data.campaign;

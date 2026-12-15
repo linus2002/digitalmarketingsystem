@@ -1,4 +1,5 @@
 import type { NextFunction, Request, Response } from "express";
+import { randomUUID } from "node:crypto";
 import jwt from "jsonwebtoken";
 import { env } from "../config/env.js";
 import { one } from "../lib/db.js";
@@ -27,12 +28,14 @@ export const SESSION_COOKIE = "dm_session";
 
 /**
  * Signs a session token. `tokenVersion` is the user's current users.token_version: bumping that column
- * (sign-out, password change, admin reset, deactivation) ends every session issued before.
+ * (password change, admin reset, deactivation) ends every session issued before. Each token also has its own id
+ * (jti), so signing out can end just that one session (revoked_sessions) and leave the person's other devices alone.
  */
 export function signSession(user: SessionUser, tokenVersion = 0): string {
   return jwt.sign({ sub: String(user.id), role: user.role, tv: tokenVersion }, env.JWT_SECRET, {
     expiresIn: Math.round(env.SESSION_HOURS * 3600),
     issuer: "dm-hub",
+    jwtid: randomUUID(),
   });
 }
 
@@ -83,14 +86,21 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   if (!token) return deny("Please sign in.");
   const payload = readSessionToken(req);
   if (!payload) return deny("Your session has ended. Please sign in again.");
-  const user = await one<SessionUser & { is_active: boolean; token_version: number; must_change_password: boolean }>(
-    "SELECT id, email, name, role, is_active, token_version, must_change_password FROM users WHERE id = $1",
-    [Number(payload.sub)],
+  const user = await one<SessionUser & { is_active: boolean; token_version: number; must_change_password: boolean; revoked: boolean }>(
+    `SELECT id, email, name, role, is_active, token_version, must_change_password,
+            EXISTS (SELECT 1 FROM revoked_sessions r WHERE r.jti = $2) AS revoked
+     FROM users WHERE id = $1`,
+    [Number(payload.sub), typeof payload.jti === "string" ? payload.jti : ""],
   );
   if (!user || !user.is_active) return deny("Your account is not active.");
   // Tokens issued before token_version existed carry no "tv" and count as version 0.
   if (Number(payload.tv ?? 0) !== Number(user.token_version ?? 0)) return deny("Your session has ended. Please sign in again.");
+  // This one session was signed out (its other sessions carry on).
+  if (user.revoked) return deny("Your session has ended. Please sign in again.");
   req.user = { id: user.id, email: user.email, name: user.name, role: user.role, mustChangePassword: !!user.must_change_password };
+  // The role the server sees now. The app compares it with the one it loaded at sign-in and reloads the signed-in
+  // user when it changed (an administrator changed it meanwhile), so it stops offering things the role can't do.
+  res.setHeader("X-User-Role", user.role);
   // A password an administrator set: only the account routes (who am I, change password, sign out) work until the
   // person picks their own, so a password someone else knows is never used for real work.
   if (req.user.mustChangePassword && !req.originalUrl.startsWith("/api/auth/")) throw new HttpError(403, "Choose your own password first (Your account).");

@@ -18,8 +18,10 @@ interface Rule {
   enabled: boolean;
   uses: number;
   last_used_at: string | null;
+  /** Set when new comments weren't answered because the wording fails today's compliance check. */
+  compliance_issue?: string | null;
 }
-type Draft = Omit<Rule, "id" | "uses" | "last_used_at">;
+type Draft = Omit<Rule, "id" | "uses" | "last_used_at" | "compliance_issue">;
 
 const NAMES: Record<RulePlatform, string> = { facebook: "Facebook", instagram: "Instagram", youtube: "YouTube" };
 const EXAMPLE: Draft = {
@@ -51,6 +53,7 @@ function CommentRules({ onClose }: { onClose: () => void }) {
   const [removeBusy, setRemoveBusy] = useState(false);
   const [sample, setSample] = useState("");
   const [tried, setTried] = useState<string | null>(null);
+  const [samplePlatform, setSamplePlatform] = useState<RulePlatform>("facebook");
 
   async function toggle(r: Rule, enabled: boolean) {
     try {
@@ -63,8 +66,14 @@ function CommentRules({ onClose }: { onClose: () => void }) {
 
   async function tryIt() {
     try {
-      const r = await api<{ rule: { name: string } | null; word?: string }>("/comments/rules/test", { method: "POST", body: { text: sample } });
-      setTried(r.rule ? `"${r.rule.name}" would answer (it found "${r.word}").` : "No rule would answer this comment.");
+      const r = await api<{ rule: { name: string } | null; word?: string; reason?: string; publicText?: string | null; sendPrivate?: boolean }>("/comments/rules/test", {
+        method: "POST",
+        body: { text: sample, platform: samplePlatform },
+      });
+      if (r.rule) {
+        const how = [r.publicText && "answer in public", r.sendPrivate && "send the private message"].filter(Boolean).join(" and ");
+        setTried(`"${r.rule.name}" would ${how || "answer"} (it found "${r.word}").${r.publicText ? ` Public reply: “${r.publicText}”` : ""}`);
+      } else setTried(`No automatic answer. ${r.reason ?? ""}`.trim());
     } catch (e) {
       setTried((e as Error).message);
     }
@@ -137,6 +146,11 @@ function CommentRules({ onClose }: { onClose: () => void }) {
                 {r.last_used_at ? `, last ${ago(r.last_used_at)}` : ""}
               </span>
               {r.public_reply && <p className="rule-reply">“{r.public_reply}”</p>}
+              {r.enabled && r.compliance_issue && (
+                <Alert tone="warn">
+                  Not answering right now: {r.compliance_issue}. Edit the wording (or the template) so it passes, or switch the rule off.
+                </Alert>
+              )}
             </div>
           ))}
         </div>
@@ -144,11 +158,27 @@ function CommentRules({ onClose }: { onClose: () => void }) {
 
       <div className="rule-try">
         <TextField label="Try a comment" optional value={sample} onChange={(e) => { setSample(e.target.value); setTried(null); }} placeholder="Magkano po ito?" />
+        <select
+          className="select"
+          style={{ width: 140 }}
+          aria-label="As a comment on"
+          value={samplePlatform}
+          onChange={(e) => {
+            setSamplePlatform(e.target.value as RulePlatform);
+            setTried(null);
+          }}
+        >
+          {(Object.keys(NAMES) as RulePlatform[]).map((p) => (
+            <option key={p} value={p}>
+              On {NAMES[p]}
+            </option>
+          ))}
+        </select>
         <Button size="sm" variant="soft" disabled={!sample.trim()} onClick={() => void tryIt()}>
           Check
         </Button>
       </div>
-      {tried && <p className="note mt0">{tried} (Medicine and prescription questions are always left for the team.)</p>}
+      {tried && <p className="note mt0" role="status">{tried}</p>}
 
       {editing && <RuleEditor id={editing.id} initial={editing.draft} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); reload(); }} />}
       {removing && (

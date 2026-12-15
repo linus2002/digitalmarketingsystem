@@ -17,7 +17,16 @@ interface SeriesData {
 interface Overview {
   connected: boolean;
   pageName?: string;
-  lastSync: { ok: boolean; at: string; error?: string; postsSynced: number; skippedMetrics: { metric: string; error: string }[] } | null;
+  lastSync: {
+    ok: boolean;
+    at: string;
+    error?: string;
+    postsSynced: number;
+    /** The sync stopped at its most posts: posts older than postsFrom weren't read. */
+    capped?: boolean;
+    postsFrom?: string | null;
+    skippedMetrics: { metric: string; error: string }[];
+  } | null;
   days: number;
   series: Record<"reach" | "impressions" | "engagement" | "follows" | "views", SeriesData | null>;
   postTotals: { posts: number; reactions: number; comments: number; shares: number; impressions: number; reach: number; clicks: number };
@@ -83,6 +92,11 @@ export function AnalyticsPage() {
     s?.reach && { label: "Reach", points: s.reach.points.map((p) => ({ x: p.day, y: p.value })) },
     s?.engagement && { label: "Post engagement", points: s.engagement.points.map((p) => ({ x: p.day, y: p.value })) },
   ].filter(Boolean) as { label: string; points: { x: string; y: number }[] }[];
+  // When the synced history is shorter than the period picked, say from when the numbers count.
+  const periodStart = new Date(Date.now() - Number(days) * 86_400_000).toISOString().slice(0, 10);
+  const firstDay = s?.reach?.points[0]?.day ?? s?.impressions?.points[0]?.day ?? null;
+  const pageShort = firstDay && firstDay > new Date(Date.parse(`${periodStart}T00:00:00Z`) + 2 * 86_400_000).toISOString().slice(0, 10) ? firstDay : null;
+  const postsShort = data?.lastSync?.capped && data.lastSync.postsFrom && data.lastSync.postsFrom.slice(0, 10) > periodStart ? data.lastSync.postsFrom : null;
 
   return (
     <>
@@ -184,7 +198,12 @@ export function AnalyticsPage() {
             </div>
           ) : null}
           <div className="grid g4">
-            <KpiCard strong title="Reach" sub={s?.reach ? `People reached by the Page, ${days} days (counted once each)` : "Added up across synced posts"} value={fmtCompact(s?.reach?.total ?? t?.reach)} />
+            <KpiCard
+              strong
+              title="Reach"
+              sub={s?.reach ? `Daily reach added up over ${days} days (someone seen on several days counts each day)` : "Added up across synced posts"}
+              value={fmtCompact(s?.reach?.total ?? t?.reach)}
+            />
             <KpiCard title="Views" sub={s?.impressions ? `Page, ${days} days` : "Sum of synced posts"} value={fmtCompact(s?.impressions?.total ?? t?.impressions)} />
             <KpiCard
               title="Engagement"
@@ -194,6 +213,14 @@ export function AnalyticsPage() {
             />
             <KpiCard title="Posts" sub={`Published in ${days} days`} value={fmtNum(t?.posts)} note={`${fmtCompact(t?.shares)} shares · ${fmtCompact(t?.comments)} comments`} />
           </div>
+          {(pageShort || postsShort) && (
+            <div className="mt16">
+              <Alert tone="info" title="Part of this period hasn't been synced">
+                {pageShort ? `The Page's daily numbers start on ${fmtDate(pageShort)}. ` : ""}
+                {postsShort ? `Post figures cover posts from ${fmtDate(postsShort)} on: each sync reads the latest 100 posts.` : ""}
+              </Alert>
+            </div>
+          )}
           {/* One name per number, explained once: reach is people, views are times shown. */}
           <p className="note mt0" style={{ marginTop: 8 }}>
             Reach: how many people saw it. Views: how many times it was shown (one person can see it more than once).

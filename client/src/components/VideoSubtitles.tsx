@@ -25,6 +25,8 @@ interface State {
   render: "ready" | "making" | "none" | "failed";
   error: string | null;
   version: string | null;
+  /** Where listening to the video is at (the lines come from it). */
+  listen?: "done" | "listening" | "waiting" | "failed" | "off";
 }
 
 const STYLES: { value: Style; label: string }[] = [
@@ -33,7 +35,7 @@ const STYLES: { value: Style; label: string }[] = [
   { value: "yellow", label: "Yellow, outlined" },
 ];
 
-export function VideoSubtitles({ videoId, disabled }: { videoId: number; disabled?: boolean }) {
+export function VideoSubtitles({ videoId, disabled, onDirty }: { videoId: number; disabled?: boolean; onDirty?: (dirty: boolean) => void }) {
   const toast = useToast();
   const [s, setS] = useState<State | null>(null);
   const [lines, setLines] = useState<Cue[]>([]);
@@ -58,8 +60,8 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
         if (!alive) return;
         setS(r);
         setLines((cur) => (editingRef.current && cur.length ? cur : r.cues));
-        // While the subtitled copy is being made, or the video hasn't been listened to yet, check again shortly.
-        if (r.render === "making" || (r.on && !r.timed)) timer = setTimeout(load, 5000);
+        // While the subtitled copy is being made, or the video is being listened to, check again shortly.
+        if (r.render === "making" || (r.on && !r.timed && r.listen === "listening")) timer = setTimeout(load, 5000);
       } catch {
         if (alive) timer = setTimeout(load, 15000);
       }
@@ -103,12 +105,24 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
     }
   }
 
+  const changed = !!s && JSON.stringify(lines) !== JSON.stringify(s.cues);
+  // Corrected lines not saved yet count as unsaved changes on the page (it asks before leaving).
+  const onDirtyRef = useRef(onDirty);
+  onDirtyRef.current = onDirty;
+  useEffect(() => onDirtyRef.current?.(changed && !disabled), [changed, disabled]);
+  useEffect(() => () => onDirtyRef.current?.(false), []);
+
   if (!s) return null;
-  const changed = JSON.stringify(lines) !== JSON.stringify(s.cues);
   const status = !s.on
     ? "Off. Most people watch with the sound off: subtitles show what's said."
     : !s.timed
-      ? "Waiting for the Caption Bot to listen to the video."
+      ? s.listen === "listening"
+        ? "The Caption Bot is listening to the video. The lines appear here when it's done (a few minutes)."
+        : s.listen === "failed"
+          ? "The Caption Bot couldn't listen to this video."
+          : s.listen === "off"
+            ? "Listening to videos isn't set up, so there are no lines yet. Ask your administrator."
+            : "Waiting for the Caption Bot to listen to the video."
       : !s.cues.length
         ? "Nobody speaks in this video, so there's nothing to show."
         : s.render === "making"
@@ -136,11 +150,17 @@ export function VideoSubtitles({ videoId, disabled }: { videoId: number; disable
 
       {s.on && (
         <>
-          {!s.timed && !disabled && (
+          {!s.timed && !disabled && s.listen !== "listening" && s.listen !== "off" && (
             <div className="vcover-acts">
-              <span className="vcover-what">This video was listened to before subtitles existed, so the lines have no timings yet.</span>
+              <span className="vcover-what">
+                {s.listen === "failed"
+                  ? "Try listening again."
+                  : s.listen === "waiting"
+                    ? "It hasn't been listened to yet."
+                    : "This video was listened to before subtitles existed, so the lines have no timings yet."}
+              </span>
               <Button size="sm" variant="soft" loading={busy} onClick={() => void listenAgain()}>
-                Listen again
+                {s.listen === "waiting" ? "Listen now" : "Listen again"}
               </Button>
             </div>
           )}

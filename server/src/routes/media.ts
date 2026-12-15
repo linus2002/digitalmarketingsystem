@@ -3,12 +3,12 @@ import path from "node:path";
 import { pipeline } from "node:stream/promises";
 import express, { Router } from "express";
 import { z } from "zod";
-import { q } from "../lib/db.js";
+import { q, type Db } from "../lib/db.js";
 import { badRequest, forbidden, HttpError, intParam, parse } from "../lib/http.js";
 import { userCan } from "../middleware/auth.js";
 import { activity, getRules } from "../services/bots.js";
 import { checkVideoCover, getMedia, mediaPath, reopenPostsUsing, saveUploadStream, setVideoCover, UPLOAD_DIR, videoCover } from "../services/media.js";
-import { MAX_CUES, saveSubtitles, SUBTITLE_STYLES, subtitleState } from "../services/subtitles.js";
+import { makeSubtitledSoon, MAX_CUES, saveSubtitles, SUBTITLE_STYLES, subtitleState } from "../services/subtitles.js";
 import { isListening, listenStatus, queueTranscript } from "../services/transcribe.js";
 
 // Upload: the browser sends the file as the raw request body (Content-Type = the file's type),
@@ -75,23 +75,39 @@ mediaRouter.put("/:id/transcript", async (req, res) => {
   const id = intParam(req.params.id);
   const row = await getMedia(id);
   if (row.kind !== "video") throw badRequest("Only videos have a transcript.");
-  // With subtitles on, the transcript is what gets burned into the video: posts using it need approval again.
-  const changesText = body.transcript !== undefined && body.transcript.trim() !== String(row.transcript ?? "").trim();
-  const reopened = row.subtitles_on && (body.listen || changesText) ? await reopenPostsUsing(id, req.user!.id, "transcript") : 0;
-  if (body.listen) {
-    await q("UPDATE media SET transcript=NULL, transcript_error=NULL, transcribed_at=NULL WHERE id=$1", [id]);
-    queueTranscript(id);
-  } else if (body.transcript !== undefined) {
-    await q("UPDATE media SET transcript=$2, transcript_error=NULL, transcribed_at=now() WHERE id=$1", [id, body.transcript.trim()]);
-  }
+  // The burned-in subtitles are the team's saved lines, else the timed lines from listening: never this plain text. So
+  // correcting it changes nothing that's published. Listening again does when the subtitles come from what's heard.
+  const change = async (c?: Db) => {
+    if (body.listen) await q("UPDATE media SET transcript=NULL, transcript_error=NULL, transcribed_at=NULL WHERE id=$1", [id], c);
+    else if (body.transcript !== undefined) await q("UPDATE media SET transcript=$2, transcript_error=NULL, transcribed_at=now() WHERE id=$1", [id, body.transcript.trim()], c);
+  };
+  const reopens = !!body.listen && row.subtitles_on && row.subtitles == null;
+  let reopened = 0;
+  if (reopens) reopened = await reopenPostsUsing(id, req.user!.id, "subtitles", change);
+  else await change();
+  if (body.listen) queueTranscript(id);
   res.json({ ok: true, reopened });
 });
 
 /** A video's burned-in subtitles: the lines, the style, and whether the subtitled copy is ready. */
 mediaRouter.get("/:id/subtitles", async (req, res) => {
   if (!userCan(req, "posts.view") && !userCan(req, "content.generate")) throw forbidden();
-  res.json(await subtitleState(intParam(req.params.id)));
+  const id = intParam(req.params.id);
+  res.json({ ...(await subtitleState(id)), listen: await listenState(id) });
 });
+
+/**
+ * Where listening to the video is at, so the screen can tell "still listening" from "listened to before subtitles
+ * existed": done, listening (or waiting its turn), not started, failed, or off (listening isn't set up).
+ */
+async function listenState(id: number): Promise<"done" | "listening" | "waiting" | "failed" | "off"> {
+  const row = await getMedia(id);
+  if (row.transcript != null) return "done";
+  if (isListening(id)) return "listening";
+  if (row.transcript_error) return "failed";
+  // Not started (or cut short by a restart): "Listen" starts it.
+  return listenStatus().ready ? "waiting" : "off";
+}
 
 const cueSchema = z.object({ start: z.number().min(0).max(24 * 3600_000), end: z.number().min(0).max(24 * 3600_000), text: z.string().max(200) });
 
@@ -115,13 +131,17 @@ mediaRouter.put("/:id/subtitles", async (req, res) => {
     (body.style !== undefined && body.style !== now.style) ||
     (body.cues === null && now.edited) ||
     (Array.isArray(body.cues) && JSON.stringify(body.cues) !== JSON.stringify(now.cues));
-  // Changed subtitles are part of what's published: posts using the video need approval again.
-  const reopened = changes ? await reopenPostsUsing(id, req.user!.id, "subtitles") : 0;
-  await saveSubtitles(id, body);
+  // Changed subtitles are part of what's published: posts using the video need approval again. Both in one
+  // transaction: if saving fails, no post is sent back.
+  let reopened = 0;
+  if (changes) {
+    reopened = await reopenPostsUsing(id, req.user!.id, "subtitles", (c) => saveSubtitles(id, body, c));
+    await makeSubtitledSoon(id);
+  } else await saveSubtitles(id, body);
   // Subtitles turned on for a video nobody has listened to yet: start listening (a no-op when it's off or already done).
   if (body.on) queueTranscript(id);
   // reopened: how many posts went back for approval because of this change (the screen says so).
-  res.json({ ...(await subtitleState(id)), reopened });
+  res.json({ ...(await subtitleState(id)), listen: await listenState(id), reopened });
 });
 
 /** The subtitled copy, to preview before posting. */

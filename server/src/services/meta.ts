@@ -245,16 +245,29 @@ export interface GraphPost {
   reactions?: { summary?: { total_count: number } };
 }
 
-export async function listPagePosts(limit = 50): Promise<GraphPost[]> {
+/**
+ * The Page's latest posts. With `since` (unix seconds), pages through everything posted since then, up to `max`
+ * posts in all.
+ */
+export async function listPagePosts(limit = 50, opts: { since?: number; max?: number } = {}): Promise<GraphPost[]> {
   const page = await requirePage();
-  const r = await graph<{ data: GraphPost[] }>(`${page.pageId}/posts`, {
-    token: page.token,
-    params: {
-      limit,
-      fields: "id,message,created_time,permalink_url,shares,comments.summary(true).limit(0),reactions.summary(true).limit(0)",
-    },
-  });
-  return r.data ?? [];
+  const max = opts.max ?? limit;
+  const out: GraphPost[] = [];
+  let after: string | undefined;
+  do {
+    const r = await graph<{ data: GraphPost[]; paging?: { next?: string; cursors?: { after?: string } } }>(`${page.pageId}/posts`, {
+      token: page.token,
+      params: {
+        limit: Math.min(limit, max - out.length),
+        since: opts.since,
+        after,
+        fields: "id,message,created_time,permalink_url,shares,comments.summary(true).limit(0),reactions.summary(true).limit(0)",
+      },
+    });
+    out.push(...(r.data ?? []));
+    after = r.paging?.next && r.data?.length ? r.paging.cursors?.after : undefined;
+  } while (after && opts.since !== undefined && out.length < max);
+  return out;
 }
 
 interface InsightRow {

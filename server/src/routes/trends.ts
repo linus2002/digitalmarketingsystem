@@ -76,8 +76,12 @@ trendsRouter.get("/sources", requirePerm("trends.view"), async (_req, res) => {
 trendsRouter.post("/sources", requirePerm("settings.brand"), async (req, res) => {
   const b = parse(sourceSchema, { ...req.body, query: req.body?.kind === "google_trends" ? String(req.body.query ?? "").trim().toUpperCase() : req.body?.query });
   if (b.kind === "rss" && !b.url) throw badRequest("url: Enter the feed's web address");
-  await checkUrl(b.url);
-  const row = await one("INSERT INTO trend_sources (name, kind, url, query, enabled) VALUES ($1,$2,$3,$4,$5) RETURNING *", [b.name, b.kind, b.url ?? null, b.query ?? null, b.enabled]);
+  if (b.kind !== "rss" && !b.query?.trim()) throw badRequest("query: Enter what to search for");
+  await checkUrl(b.kind === "rss" ? b.url : null);
+  // Only the field the type uses is kept.
+  const url = b.kind === "rss" ? b.url ?? null : null;
+  const query = b.kind === "rss" ? null : b.query?.trim() ?? null;
+  const row = await one("INSERT INTO trend_sources (name, kind, url, query, enabled) VALUES ($1,$2,$3,$4,$5) RETURNING *", [b.name, b.kind, url, query, b.enabled]);
   await audit(req, "trends.source_added", "trend_source", row!.id, { name: b.name });
   res.status(201).json({ source: row });
 });
@@ -88,14 +92,30 @@ trendsRouter.patch("/sources/:id", requirePerm("settings.brand"), async (req, re
   if (!current) throw notFound("Source");
   const kind = req.body?.kind ?? current.kind;
   const b = parse(patchOf(sourceFields), { ...req.body, ...(req.body?.query !== undefined ? { query: normaliseQuery(req.body, kind) } : {}) });
-  // The same rules as when adding: Google Trends needs a country code (checked against the resulting row), feeds need a public address.
-  if (!geoOk({ kind, query: b.query ?? current.query })) throw badRequest(`query: ${geoMsg.message}`);
-  // A new address is always checked; switching a source back on re-checks the saved one.
-  await checkUrl(b.url ?? (b.enabled ? current.url : null));
+  // The source as it will be after this change (a field sent as null or empty is cleared), checked by its type:
+  // a feed needs its address, the others need their search; the field the type doesn't use is cleared.
+  const next = {
+    kind: b.kind ?? current.kind,
+    url: b.url !== undefined ? b.url || null : current.url,
+    query: b.query !== undefined ? b.query?.trim() || null : current.query,
+  };
+  // Only renaming or switching off: nothing to check (an old, incomplete source can always be switched off).
+  const checking = b.kind !== undefined || b.url !== undefined || b.query !== undefined || b.enabled === true;
+  if (checking && next.kind === "rss") {
+    if (!next.url) throw badRequest("url: Enter the feed's web address");
+    next.query = null;
+  } else if (checking) {
+    if (!next.query) throw badRequest(`query: ${next.kind === "google_trends" ? geoMsg.message : "Enter what to search for"}`);
+    next.url = null;
+  }
+  // The same rules as when adding: Google Trends needs a country code, feeds need a public address.
+  if (checking && !geoOk(next)) throw badRequest(`query: ${geoMsg.message}`);
+  // A new address is always checked; switching a feed back on re-checks the saved one.
+  await checkUrl(b.url ? b.url : b.enabled ? next.url : null);
   const row = await one(
-    `UPDATE trend_sources SET name=COALESCE($2,name), kind=COALESCE($3,kind), url=COALESCE($4,url), query=COALESCE($5,query), enabled=COALESCE($6,enabled)
+    `UPDATE trend_sources SET name=COALESCE($2,name), kind=$3, url=$4, query=$5, enabled=COALESCE($6,enabled)
      WHERE id=$1 RETURNING *`,
-    [id, b.name ?? null, b.kind ?? null, b.url ?? null, b.query ?? null, b.enabled ?? null],
+    [id, b.name ?? null, next.kind, next.url, next.query, b.enabled ?? null],
   );
   if (!row) throw notFound("Source");
   await audit(req, "trends.source_updated", "trend_source", id, b);

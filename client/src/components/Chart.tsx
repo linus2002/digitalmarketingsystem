@@ -29,11 +29,13 @@ const dayLabel = (x: string) =>
   /^\d{4}-\d{2}-\d{2}$/.test(x) ? new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(`${x}T00:00:00Z`)) : x;
 
 /** "Reach: highest 15 on 23 Nov, lowest 2 on 3 Dec." */
-function summary(label: string, pts: { x: string; y: number }[]) {
+function summary(label: string, pts: { x: string; y: number }[], name?: (x: string) => string) {
   if (!pts.length) return `${label}: no data.`;
   const hi = pts.reduce((a, b) => (b.y > a.y ? b : a));
   const lo = pts.reduce((a, b) => (b.y < a.y ? b : a));
-  return `${label}: highest ${compact(hi.y)} on ${dayLabel(hi.x)}, lowest ${compact(lo.y)} on ${dayLabel(lo.x)}, over ${pts.length} points.`;
+  // "on 23 Nov" for days; "in week of 1 Dec" for a custom name.
+  const at = (x: string) => (name ? `in ${name(x).replace(/^./, (c) => c.toLowerCase())}` : `on ${dayLabel(x)}`);
+  return `${label}: highest ${compact(hi.y)} ${at(hi.x)}, lowest ${compact(lo.y)} ${at(lo.x)}, over ${pts.length} points.`;
 }
 
 function DataTable({ caption, cols, rows }: { caption: string; cols: string[]; rows: (string | number)[][] }) {
@@ -120,7 +122,21 @@ export function LineChart({ series, height = 220 }: { series: Series[]; height?:
   );
 }
 
-export function BarChart({ data, height = 200, label }: { data: { x: string; y: number }[]; height?: number; label: string }) {
+export function BarChart({
+  data,
+  height = 200,
+  label,
+  xLabel = "Day",
+  xName,
+}: {
+  data: { x: string; y: number }[];
+  height?: number;
+  label: string;
+  /** What each bar is, as the screen-reader table's first column header ("Day", "Week"). */
+  xLabel?: string;
+  /** How a bar is named in the screen-reader table and summary ("Week of 1 Dec"); the axis keeps the short date. */
+  xName?: (x: string) => string;
+}) {
   const { ref, w: W } = useWidth();
   const H = height;
   const pad = { l: 44, r: 8, t: 10, b: 26 };
@@ -132,7 +148,7 @@ export function BarChart({ data, height = 200, label }: { data: { x: string; y: 
   if (!data.length) return <p className="muted small">No data for this period yet.</p>;
   return (
     <div className="chart" ref={ref}>
-      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary(label, data)}>
+      <svg viewBox={`0 0 ${W} ${H}`} role="img" aria-label={summary(label, data, xName)}>
         {[0, 0.5, 1].map((f) => (
           <g key={f}>
             <line x1={pad.l} x2={W - pad.r} y1={y(f * nice)} y2={y(f * nice)} style={{ stroke: "var(--rule)" }} />
@@ -152,7 +168,7 @@ export function BarChart({ data, height = 200, label }: { data: { x: string; y: 
           </g>
         ))}
       </svg>
-      <DataTable caption={label} cols={["", label]} rows={data.map((d) => [dayLabel(d.x), d.y])} />
+      <DataTable caption={label} cols={[xLabel, label]} rows={data.map((d) => [(xName ?? dayLabel)(d.x), d.y])} />
     </div>
   );
 }

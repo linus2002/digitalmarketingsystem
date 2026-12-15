@@ -208,8 +208,9 @@ export async function videoCover(videoId: number): Promise<VideoCover> {
  * platform; otherwise every post using it that was in review, approved or scheduled goes back to draft, because what
  * would be published is no longer what was approved. Returns how many posts went back.
  */
-export async function reopenPostsUsing(mediaId: number, userId: number | null, what: string): Promise<number> {
-  // One transaction holding the posts' rows: the publisher can't claim one between the check and the change.
+export async function reopenPostsUsing(mediaId: number, userId: number | null, what: string, during?: (c: Db) => Promise<void>): Promise<number> {
+  // One transaction holding the posts' rows: the publisher can't claim one between the check and the change. The change
+  // itself (`during`) goes in the same transaction, so posts never go back to draft for a change that then failed.
   return tx(async (c) => {
     await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [mediaId], c);
     const locked = await one(
@@ -233,6 +234,7 @@ export async function reopenPostsUsing(mediaId: number, userId: number | null, w
     );
     for (const p of back)
       await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'comment',$3)", [p.id, userId, `The video's ${what} changed after review: needs approval again.`], c);
+    if (during) await during(c);
     return back.length;
   });
 }

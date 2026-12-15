@@ -177,6 +177,8 @@ export function PostsPage() {
   const [shiftOpen, setShiftOpen] = useState(false);
   const [shiftDays, setShiftDays] = useState("7");
   const [bulkBusy, setBulkBusy] = useState<string | null>(null);
+  /** Moving several posts: the ones that would land on a no-post date, listed so someone can decide. */
+  const [blackoutHits, setBlackoutHits] = useState<{ id: number; title: string; error: string }[] | null>(null);
   useEffect(() => setPicked(new Set()), [filterKey]);
   const canBulk = can("posts.edit");
   const pickedRows = (rows ?? []).filter((p) => picked.has(p.id));
@@ -188,20 +190,26 @@ export function PostsPage() {
       return n;
     });
   const allPicked = !!rows?.length && rows.every((p) => picked.has(p.id));
-  async function bulk(kind: "shift" | "queue") {
+  /** override: move the ones on a no-post date anyway (someone who can approve posts). only: just these posts. */
+  async function bulk(kind: "shift" | "queue", override = false, only?: number[]) {
     setBulkBusy(kind);
     try {
-      const ids = [...picked];
+      const ids = only ?? [...picked];
+      type Err = { id: number; title: string; error: string; blackout?: boolean };
       const r =
         kind === "shift"
-          ? await api<{ moved: number[]; errors: { title: string; error: string }[] }>("/posts/bulk/shift", { body: { ids, days: Number(shiftDays) } })
-          : await api<{ queued: { id: number }[]; errors: { title: string; error: string }[] }>("/posts/bulk/queue", { body: { ids: pickedRows.filter((p) => p.status === "approved").map((p) => p.id) } });
+          ? await api<{ moved: number[]; errors: Err[] }>("/posts/bulk/shift", { body: { ids, days: Number(shiftDays), ...(override ? { override: true } : {}) } })
+          : await api<{ queued: { id: number }[]; errors: Err[] }>("/posts/bulk/queue", { body: { ids: pickedRows.filter((p) => p.status === "approved").map((p) => p.id) } });
       const done = "moved" in r ? r.moved.length : r.queued.length;
       const verb = kind === "shift" ? "moved" : "queued";
       if (done) toast.ok(`${done} post${done === 1 ? "" : "s"} ${verb}`);
-      if (r.errors.length) toast.err(`${r.errors.length} couldn't be ${verb}`, r.errors.slice(0, 4).map((e) => `"${e.title}": ${e.error}`).join(" "));
+      // Landing on a no-post date: listed in the dialog to decide on (not just an error).
+      const hits = kind === "shift" ? r.errors.filter((e) => e.blackout) : [];
+      const rest = r.errors.filter((e) => !hits.includes(e));
+      if (rest.length) toast.err(`${rest.length} couldn't be ${verb}`, rest.slice(0, 4).map((e) => `"${e.title}": ${e.error}`).join(" "));
       setPicked(new Set());
-      setShiftOpen(false);
+      setBlackoutHits(hits.length ? hits : null);
+      if (!hits.length) setShiftOpen(false);
       void reload();
       void counts.reload();
       void badges.reload();
@@ -250,19 +258,52 @@ export function PostsPage() {
       )}
       {shiftOpen && (
         <Modal
-          title={`Move ${picked.size} post${picked.size === 1 ? "" : "s"}`}
+          title={blackoutHits ? "Some posts would land on a no-post date" : `Move ${picked.size} post${picked.size === 1 ? "" : "s"}`}
           onClose={() => setShiftOpen(false)}
           actions={
-            <>
-              <Button variant="quiet" onClick={() => setShiftOpen(false)}>
-                Cancel
-              </Button>
-              <Button variant="primary" loading={bulkBusy === "shift"} disabled={!shiftOk} onClick={() => void bulk("shift")}>
-                Move {shiftOk ? `${Math.abs(shiftN)} day${Math.abs(shiftN) === 1 ? "" : "s"} ${shiftN > 0 ? "later" : "earlier"}` : ""}
-              </Button>
-            </>
+            blackoutHits ? (
+              <>
+                <Button variant="quiet" onClick={() => setShiftOpen(false)}>
+                  Leave them where they are
+                </Button>
+                {can("posts.approve") && (
+                  <Button variant="primary" loading={bulkBusy === "shift"} onClick={() => void bulk("shift", true, blackoutHits.map((h) => h.id))}>
+                    Move them anyway
+                  </Button>
+                )}
+              </>
+            ) : (
+              <>
+                <Button variant="quiet" onClick={() => setShiftOpen(false)}>
+                  Cancel
+                </Button>
+                <Button variant="primary" loading={bulkBusy === "shift"} disabled={!shiftOk} onClick={() => void bulk("shift")}>
+                  Move {shiftOk ? `${Math.abs(shiftN)} day${Math.abs(shiftN) === 1 ? "" : "s"} ${shiftN > 0 ? "later" : "earlier"}` : ""}
+                </Button>
+              </>
+            )
           }
         >
+          {blackoutHits ? (
+            <div className="stackv">
+              <p className="muted mt0">
+                {blackoutHits.length === 1 ? "This post wasn't" : `These ${blackoutHits.length} posts weren't`} moved: {blackoutHits.length === 1 ? "it" : "they"} would land on a
+                no-post date.
+              </p>
+              <ul className="mt0">
+                {blackoutHits.map((h) => (
+                  <li key={h.id}>
+                    <b>{h.title}</b>: {h.error}
+                  </li>
+                ))}
+              </ul>
+              <p className="note mt0">
+                {can("posts.approve")
+                  ? "Move them anyway if they really must go out then, or leave them and pick other days one by one."
+                  : "Only someone who can approve posts can move a post onto a no-post date. Leave them, or pick other days one by one."}
+              </p>
+            </div>
+          ) : (
           <div className="stackv">
             <TextField
               label="Days to move them by"
@@ -273,10 +314,11 @@ export function PostsPage() {
               autoFocus
             />
             <p className="note mt0">
-              Planned posts just move. Scheduled ones are rescheduled{can("posts.schedule") ? "" : " (only people who can schedule can move those)"}; ones that would land on a
-              no-post date or in the past are skipped and listed. Published posts don't move.
+              Planned posts just move. Scheduled ones are rescheduled{can("posts.schedule") ? "" : " (only people who can schedule can move those)"}. Ones that would land in
+              the past aren't moved. Ones that would land on a no-post date are listed after, so you can decide. Published posts don't move.
             </p>
           </div>
+          )}
         </Modal>
       )}
       <div
@@ -339,7 +381,15 @@ export function PostsPage() {
           {picked.size > 0 && (
             <span className="row bulk-bar" style={{ gap: 6 }}>
               <b className="small">{picked.size} selected</b>
-              <Button size="sm" variant="secondary" icon="cal" onClick={() => setShiftOpen(true)}>
+              <Button
+                size="sm"
+                variant="secondary"
+                icon="cal"
+                onClick={() => {
+                  setBlackoutHits(null);
+                  setShiftOpen(true);
+                }}
+              >
                 Move dates
               </Button>
               {can("posts.schedule") && (
@@ -437,18 +487,43 @@ export function PostsPage() {
             </div>
           </div>
         ) : (
-          <Empty title={q ? "No posts match your search" : "No posts here"} action={can("posts.edit") && !q ? <LinkButton to="/posts/new" variant="primary" size="sm" icon="plus">New post</LinkButton> : undefined}>
+          <Empty
+            title={q ? "No posts match your search" : forMe || overdue ? "All clear" : "No posts here"}
+            action={
+              can("posts.edit") && !q && !forMe && !overdue && (!filter.view || filter.view === "all" || filter.view === "drafts") ? (
+                <LinkButton to="/posts/new" variant="primary" size="sm" icon="plus">
+                  New post
+                </LinkButton>
+              ) : undefined
+            }
+          >
             {q
               ? "Try other words, or look in another tab."
               : forMe === "signoff"
                 ? "Nothing is waiting for your sign-off."
-                : filter.view === "review"
+                : forMe === "waiting"
+                  ? "Nothing is waiting on you right now."
+                  : forMe === "me"
+                    ? "Nothing is waiting for your approval."
+                    : overdue
+                      ? "No posts are past their planned time."
+                      : filter.view === "review"
                   ? "Nothing is waiting for approval."
                   : filter.view === "failed"
                     ? "Nothing has failed to publish."
-                    : can("posts.edit")
-                      ? "Posts you create or save from the AI studio appear here."
-                      : "Nothing here yet. Posts the team writes appear here."}
+                    : filter.view === "scheduled"
+                      ? "Nothing is scheduled."
+                      : filter.view === "ready"
+                        ? "No approved posts are waiting to be scheduled."
+                        : filter.view === "published"
+                          ? "Nothing has been published yet."
+                          : filter.view === "cancelled"
+                            ? "No cancelled posts."
+                            : filter.view === "drafts"
+                              ? "No drafts."
+                              : can("posts.edit")
+                                ? "Posts you create or save from the AI studio appear here."
+                                : "Nothing here yet. Posts the team writes appear here."}
           </Empty>
         )}
       </div>

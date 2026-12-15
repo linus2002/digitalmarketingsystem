@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { api } from "../lib/api";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { api, ApiError } from "../lib/api";
 import { useToast } from "./Toast";
 import { Icon } from "./Icons";
 import { Alert, Button, Check, Modal, SelectField, Switch, TextArea, TextField } from "./ui";
@@ -82,15 +82,21 @@ function Scores({ results }: { results: RuleResult[] }) {
   );
 }
 
+const sameText = (a: string, b: string) => a.trim() === b.trim();
+
 /**
  * The revision window. Opens on a pending suggestion (`revisionId`), or checks `text` and lets the person ask for one.
  * `onAccept` receives the accepted text (for a bot batch item the server has already saved it).
+ * `currentText`: the text the person has now (the post editor's form); accepting checks the suggestion was made from it.
+ * `canApply` false: the text can't be changed right now (the post isn't editable), so only Reject is offered.
  */
 export function RevisionModal({
   text,
   postId,
   itemId,
   revisionId,
+  currentText,
+  canApply = true,
   onAccept,
   onClose,
 }: {
@@ -98,6 +104,8 @@ export function RevisionModal({
   postId?: number | null;
   itemId?: number | null;
   revisionId?: number | null;
+  currentText?: string;
+  canApply?: boolean;
   onAccept: (text: string) => void;
   onClose: () => void;
 }) {
@@ -107,18 +115,37 @@ export function RevisionModal({
   const [feedback, setFeedback] = useState("");
   const [busy, setBusy] = useState<"check" | "revise" | "accept" | "reject" | null>("check");
   const [err, setErr] = useState<string | null>(null);
+  // Which AI revises (Claude in the cloud is quick; the local AI on this computer takes longer).
+  const [provider, setProvider] = useState<string | null>(null);
+  // A revision being written when the window closes is stopped on the server, so it doesn't turn up later as a
+  // suggestion nobody asked to wait for (and doesn't block the next "Revise").
+  const revising = useRef(false);
+  const cancelled = useRef(false);
+  useEffect(
+    () => () => {
+      if (revising.current) void api("/editor/revise/cancel", { body: {} }).catch(() => undefined);
+    },
+    [],
+  );
 
   useEffect(() => {
     let live = true;
     (async () => {
       try {
-        if (revisionId && (itemId || postId)) {
+        if (itemId || postId) {
           const r = await api<{ revisions: Revision[] }>("/editor/revisions", { query: itemId ? { item_id: itemId } : { post_id: postId! } });
-          const found = r.revisions.find((x) => x.id === revisionId && x.status === "pending");
+          // The suggestion asked for, or else one still waiting for this very text (asked for earlier, or by someone
+          // else), so "Revise" doesn't run into it.
+          const found = revisionId
+            ? r.revisions.find((x) => x.id === revisionId && x.status === "pending")
+            : r.revisions.find((x) => x.status === "pending" && sameText(x.before_text, text));
           if (live && found) setRev(found);
         }
-        const c = await api<{ results: RuleResult[] }>("/editor/check", { body: { text } });
-        if (live) setChecked(c.results);
+        const c = await api<{ results: RuleResult[]; provider?: string | null }>("/editor/check", { body: { text } });
+        if (live) {
+          setChecked(c.results);
+          setProvider(c.provider ?? null);
+        }
       } catch (e) {
         if (live) setErr((e as Error).message);
       } finally {
@@ -130,12 +157,13 @@ export function RevisionModal({
     };
   }, [text, itemId, postId, revisionId]);
 
-  // A batch post's caption only changes when a revision is accepted, so "Revise again" starts from the caption
-  // itself (with your feedback); otherwise accepting would fail because the caption isn't the earlier suggestion.
-  // In the post editor the accepted text goes into the form, so building on the last suggestion is fine there.
+  // "Revise again" starts from the current text (with your feedback), not the last suggestion: accepting only works
+  // for a suggestion made from the text that's there now.
   async function doRevise(from: string) {
     setBusy("revise");
     setErr(null);
+    revising.current = true;
+    cancelled.current = false;
     try {
       // Asking again replaces the current suggestion: reject it first so it doesn't linger as pending. Once it's
       // rejected it's gone from the screen too, so a failed request below never leaves an Accept that can't work.
@@ -148,10 +176,21 @@ export function RevisionModal({
       setRev(r.revision);
       setFeedback("");
     } catch (e) {
-      setErr((e as Error).message);
+      if (cancelled.current) setErr(null);
+      else if (e instanceof ApiError && e.status === 409 && /being written/i.test(e.message)) {
+        // An earlier request (from a window closed too soon, or another tab) is still running: stop it, so the next try works.
+        await api("/editor/revise/cancel", { body: {} }).catch(() => undefined);
+        setErr("An earlier revision was still being written. It's stopped now: press Revise again.");
+      } else setErr((e as Error).message);
     } finally {
+      revising.current = false;
       setBusy(null);
     }
+  }
+
+  async function cancelRevise() {
+    cancelled.current = true;
+    await api("/editor/revise/cancel", { body: {} }).catch(() => undefined);
   }
 
   async function decide(accepted: boolean) {
@@ -159,7 +198,7 @@ export function RevisionModal({
     setBusy(accepted ? "accept" : "reject");
     setErr(null);
     try {
-      await api(`/editor/revisions/${rev.id}/decide`, { body: { accepted } });
+      await api(`/editor/revisions/${rev.id}/decide`, { body: accepted && currentText !== undefined ? { accepted, currentText } : { accepted } });
       if (accepted) {
         onAccept(rev.after_text);
         toast.ok("Revision accepted", itemId ? "The caption was updated." : "It's in the post text now. Save to keep it.");
@@ -182,14 +221,20 @@ export function RevisionModal({
       title="Editor Bot"
       onClose={onClose}
       actions={
-        rev ? (
+        busy === "revise" ? (
+          <Button variant="quiet" onClick={() => void cancelRevise()}>
+            Cancel
+          </Button>
+        ) : rev ? (
           <>
             <Button variant="quiet" loading={busy === "reject"} disabled={!!busy} onClick={() => void decide(false)}>
               Reject
             </Button>
-            <Button variant="primary" icon="check" loading={busy === "accept"} disabled={!!busy} onClick={() => void decide(true)}>
-              Accept revision
-            </Button>
+            {canApply && (
+              <Button variant="primary" icon="check" loading={busy === "accept"} disabled={!!busy} onClick={() => void decide(true)}>
+                Accept revision
+              </Button>
+            )}
           </>
         ) : (
           <Button variant="quiet" onClick={onClose}>
@@ -203,7 +248,7 @@ export function RevisionModal({
           <BotFace bot="editor" mood={busy === "revise" ? "focus" : rev ? "happy" : "determined"} size={54} />
           <p className="grow mt0 mb0">
             {busy === "revise"
-              ? "Revising to your standards… this takes about 20 seconds on this computer."
+              ? `Revising to your standards… ${provider === "anthropic" ? "this usually takes a few seconds." : provider === "ollama" ? "this takes about 20 seconds on this computer." : "this can take a little while."}`
               : rev
                 ? "Here's my revision. Changes are highlighted: green is new, red is removed."
                 : sb.total && sb.ok === sb.total
@@ -212,6 +257,7 @@ export function RevisionModal({
           </p>
         </div>
         {err && <Alert tone="bad">{err}</Alert>}
+        {rev && !canApply && <Alert tone="warn">This post can't be edited right now, so the revision can't be put in it. You can reject it, or come back when the post can be edited.</Alert>}
 
         {rev ? (
           <>
@@ -253,7 +299,7 @@ export function RevisionModal({
           maxLength={600}
         />
         <div>
-          <Button icon="spark" variant={rev ? "soft" : "primary"} loading={busy === "revise"} disabled={!!busy || !text.trim()} onClick={() => void doRevise(rev && !itemId ? rev.after_text : text)}>
+          <Button icon="spark" variant={rev ? "soft" : "primary"} loading={busy === "revise"} disabled={!!busy || !text.trim() || !canApply} onClick={() => void doRevise(text)}>
             {rev ? "Revise again" : "Revise to my standards"}
           </Button>
         </div>

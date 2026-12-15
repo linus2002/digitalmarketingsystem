@@ -123,7 +123,7 @@ export function PlatformStats({ days, reloadKey }: { days: string; reloadKey: nu
         <div className="table-wrap mt24">
           <div className="toolbar">
             <h2 className="section">Best posts on every platform</h2>
-            <span className="sub">Likes, comments, shares and saves, last {days} days</span>
+            <span className="sub">Ranked by likes, comments, shares and saves added up, last {days} days</span>
           </div>
           <div className="table-scroll">
             <table>
@@ -135,6 +135,7 @@ export function PlatformStats({ days, reloadKey }: { days: string; reloadKey: nu
                   <th className="num">Likes</th>
                   <th className="num">Comments</th>
                   <th className="num">Shares</th>
+                  <th className="num">Saves</th>
                 </tr>
               </thead>
               <tbody>
@@ -160,6 +161,7 @@ export function PlatformStats({ days, reloadKey }: { days: string; reloadKey: nu
                     <td className="num">{cell(p.likes)}</td>
                     <td className="num">{cell(p.comments)}</td>
                     <td className="num">{cell(p.shares)}</td>
+                    <td className="num">{cell(p.saves)}</td>
                   </tr>
                 ))}
               </tbody>

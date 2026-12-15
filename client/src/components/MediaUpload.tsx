@@ -80,6 +80,7 @@ export function MediaUpload({
   disabled,
   label = "Image or video",
   videoNote,
+  onSubtitlesDirty,
 }: {
   value: UploadedMedia | null;
   onChange: (m: UploadedMedia | null) => void;
@@ -87,6 +88,8 @@ export function MediaUpload({
   label?: string;
   /** Shown above a video's cover and subtitles, e.g. that changing them sends the post back for approval. */
   videoNote?: string | null;
+  /** Told whether subtitle lines are being corrected and not saved yet (so the page can ask before leaving). */
+  onSubtitlesDirty?: (dirty: boolean) => void;
 }) {
   const input = useRef<HTMLInputElement>(null);
   const [pct, setPct] = useState<number | null>(null);
@@ -162,7 +165,7 @@ export function MediaUpload({
           {/* Keyed by the video so a new video gets a fresh cover panel (no frames or scan left over from the last one). */}
           {value.kind === "video" && videoNote && !disabled && <p className="note mt0" style={{ color: "var(--warn-ink)" }}>{videoNote}</p>}
           {value.kind === "video" && <VideoCover key={`cover-${value.id}`} videoId={value.id} videoName={value.name} autoRun={freshId === value.id} disabled={disabled} />}
-          {value.kind === "video" && <VideoSubtitles key={`subs-${value.id}`} videoId={value.id} disabled={disabled} />}
+          {value.kind === "video" && <VideoSubtitles key={`subs-${value.id}`} videoId={value.id} disabled={disabled} onDirty={onSubtitlesDirty} />}
         </div>
         {error && <span className="media-err">{error}</span>}
         {picker}

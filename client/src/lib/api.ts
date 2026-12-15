@@ -27,6 +27,16 @@ function setOffline(v: boolean) {
 }
 export const serverOffline = () => offline;
 
+/**
+ * The signed-in person's role as the app last loaded it (set by lib/auth). The server sends the role it sees with
+ * every signed-in answer (X-User-Role); when the two differ, an administrator changed it meanwhile, and "role-changed"
+ * tells lib/auth to reload what this person may do.
+ */
+let knownRole: string | null = null;
+export function setKnownRole(role: string | null) {
+  knownRole = role;
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function once<T>(url: string, path: string, opts: { method?: string; body?: unknown }): Promise<T> {
@@ -50,9 +60,16 @@ async function once<T>(url: string, path: string, opts: { method?: string; body?
     throw new ApiError(0, OFFLINE_MESSAGE);
   }
   setOffline(false);
+  const role = res.headers.get("X-User-Role");
+  if (role && knownRole && role !== knownRole) {
+    knownRole = role;
+    window.dispatchEvent(new Event("role-changed"));
+  }
   const data = json ? await res.json().catch(() => null) : null;
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("session-expired"));
+    // Not allowed: the role may have changed since the app loaded it (lib/auth checks, at most now and then).
+    if (res.status === 403 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("permission-denied"));
     throw new ApiError(res.status, data?.error ?? `Something went wrong on the server (error ${res.status}). Try again in a moment.`, data?.details);
   }
   return data as T;
@@ -127,7 +144,7 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
   useEffect(() => {
     void reload();
   }, [reload]);
-  // Back online: reload straight away instead of waiting for the next retry.
+  // Back online, or signed in again after the session ended: reload straight away what couldn't be loaded.
   const errorRef = useRef(error);
   errorRef.current = error;
   useEffect(() => {
@@ -138,8 +155,10 @@ export function useLoad<T>(fn: () => Promise<T>, deps: unknown[] = []) {
       }
     };
     window.addEventListener("server-online", on);
+    window.addEventListener("signed-in-again", on);
     return () => {
       window.removeEventListener("server-online", on);
+      window.removeEventListener("signed-in-again", on);
       if (retryTimer.current) window.clearTimeout(retryTimer.current);
     };
   }, [reload]);

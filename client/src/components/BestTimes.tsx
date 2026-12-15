@@ -68,8 +68,19 @@ export function SuggestedTimes({ onPick, selected, disabled }: { onPick: (bizInp
 
 /** Heatmap of days × times of day, for Analytics. */
 export function BestTimesBoard() {
-  const { data, error } = useBestTimes();
-  if (error) return null;
+  const { data, error, reload } = useBestTimes();
+  if (error && !data)
+    return (
+      <div className="board">
+        <h2 className="section">Best time to post</h2>
+        <p className="muted small">
+          The best times couldn't be worked out just now.{" "}
+          <button type="button" className="btn btn-quiet btn-sm" onClick={() => void reload()}>
+            Try again
+          </button>
+        </p>
+      </div>
+    );
   if (!data) return <div className="board"><p className="muted small">Working out the best times to post…</p></div>;
   const max = Math.max(...data.grid.map((c) => c.score));
   const min = Math.min(...data.grid.map((c) => c.score));

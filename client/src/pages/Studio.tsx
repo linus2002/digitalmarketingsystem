@@ -193,9 +193,10 @@ export function StudioPage() {
       const end = new Date(Date.parse(`${start}T00:00:00Z`) + (item.weeks ?? 2) * 7 * 86400_000).toISOString().slice(0, 10);
       const r = await api<{ campaign: { id: number } }>("/campaigns", {
         body: {
-          name: item.name ?? resultInput.topic,
-          objective: item.objective ?? null,
-          description: campaignText(item, false),
+          // Cut to what a campaign can hold (at a word), so a long AI idea doesn't fail to save.
+          name: clip(item.name || resultInput.topic || "New campaign", 150),
+          objective: item.objective ? clip(item.objective, 300) : null,
+          description: clip(campaignText(item, false), 3000),
           start_date: start,
           end_date: end,
         },
@@ -495,13 +496,7 @@ function AddToBatch({ item, input, onClose, onLeave }: { item: Item; input: Inpu
       toast.ok("Added to the batch", "The bot writes its caption when the batch runs.");
       onClose();
       onLeave();
-      // Open the batch it went into (the AI bots page opens the batch it remembers).
-      try {
-        localStorage.setItem("bots.batch", String(id));
-      } catch {
-        /* private browsing: the page picks a batch itself */
-      }
-      nav("/bots");
+      nav(`/bots?batch=${id}`);
     } catch (e) {
       toast.err("Couldn't add it to the batch", (e as Error).message);
     } finally {
@@ -541,4 +536,13 @@ function AddToBatch({ item, input, onClose, onLeave }: { item: Item; input: Inpu
       </div>
     </Modal>
   );
+}
+
+/** Shortens text to at most `max` characters, at the last whole word, with "…" when anything was cut. */
+function clip(text: string, max: number): string {
+  const t = text.trim();
+  if (t.length <= max) return t;
+  const cut = t.slice(0, max - 1);
+  const space = cut.lastIndexOf(" ");
+  return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,;:.\-–]+$/, "")}…`;
 }

@@ -55,6 +55,13 @@ function NotFound() {
   );
 }
 
+/** /login while signed in: home, unless this is the way out while signing out (then nothing, for a moment). */
+function SignedInLogin() {
+  const loc = useLocation();
+  if ((loc.state as { signingOut?: boolean } | null)?.signingOut) return null;
+  return <Navigate to="/" replace />;
+}
+
 /** Shows the page only to roles that have `perm` (or any of `anyOf`). Pages set their own tab title through PageHead. */
 function Guard({ perm, anyOf, children }: { perm?: string; anyOf?: string[]; children: ReactNode }) {
   const { can } = useAuth();
@@ -71,6 +78,8 @@ function SessionExpiredDialog() {
   const [error, setError] = useState<string | null>(null);
   const [fieldErr, setFieldErr] = useState<{ email?: string; password?: string }>({});
   const [busy, setBusy] = useState(false);
+  /** "Sign out" asks first here: whatever wasn't saved on the page behind goes with it. */
+  const [confirmOut, setConfirmOut] = useState(false);
 
   async function submit(e?: FormEvent) {
     e?.preventDefault();
@@ -92,19 +101,36 @@ function SessionExpiredDialog() {
 
   return (
     <Modal
-      title="Your session ended, sign in again"
+      title={confirmOut ? "Sign out without saving?" : "Your session ended, sign in again"}
       onClose={() => undefined}
+      // Answered with its own buttons only: no X, and Escape or a click outside does nothing.
+      dismissible={false}
+      onTop
       actions={
-        <>
-          <Button variant="quiet" onClick={() => void logout()}>
-            Sign out
-          </Button>
-          <Button variant="primary" type="submit" form="relogin-form" loading={busy}>
-            Sign in
-          </Button>
-        </>
+        confirmOut ? (
+          <>
+            <Button variant="quiet" onClick={() => setConfirmOut(false)}>
+              Back
+            </Button>
+            <Button variant="danger" onClick={() => void logout({ confirmed: true })}>
+              Sign out
+            </Button>
+          </>
+        ) : (
+          <>
+            <Button variant="quiet" onClick={() => setConfirmOut(true)}>
+              Sign out
+            </Button>
+            <Button variant="primary" type="submit" form="relogin-form" loading={busy}>
+              Sign in
+            </Button>
+          </>
+        )
       }
     >
+      {confirmOut ? (
+        <p style={{ margin: 0 }}>Anything on this page that isn't saved yet will be lost. To keep it, go back and sign in instead.</p>
+      ) : (
       <form id="relogin-form" className="stackv" onSubmit={submit} noValidate>
         <p className="muted" style={{ margin: 0 }}>
           For your security you were signed out. Sign in to carry on: this page and anything you typed stay as they are. Anything you were saving when this
@@ -122,6 +148,7 @@ function SessionExpiredDialog() {
           autoFocus
         />
       </form>
+      )}
     </Modal>
   );
 }
@@ -189,7 +216,7 @@ export function App() {
         <Route path="settings" element={<Guard anyOf={["settings.manage", "settings.brand", "posts.compliance_signoff"]}>{page(<SettingsPage />)}</Guard>} />
         <Route path="users" element={<Guard perm="users.manage"><UsersPage /></Guard>} />
         <Route path="account" element={<AccountPage />} />
-        <Route path="login" element={<Navigate to="/" replace />} />
+        <Route path="login" element={<SignedInLogin />} />
         <Route path="*" element={<NotFound />} />
       </Route>
     </Routes>
@@ -230,7 +257,8 @@ function FirstPasswordPage() {
         <PasswordForm currentLabel="Password you signed in with" autoFocus onDone={() => void refresh()} />
         {/* Lined up with the form's button, on the left. */}
         <div className="row">
-          <Button variant="quiet" icon="logout" onClick={() => void logout()}>
+          {/* Nothing else on screen can be saved meanwhile (the page behind, if any, can't be reached), so straight out. */}
+          <Button variant="quiet" icon="logout" onClick={() => void logout({ confirmed: true })}>
             Sign out
           </Button>
         </div>

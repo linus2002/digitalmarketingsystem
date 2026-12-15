@@ -92,10 +92,13 @@ export function soonTodayPh() {
   return `${String(Math.floor(mins / 60)).padStart(2, "0")}:${String(mins % 60).padStart(2, "0")}`;
 }
 
-/** e.g. "Mon 24 Nov, 9:00 AM" in Philippine time. */
+/** e.g. "Mon 24 Nov, 9:00 AM" in Philippine time; with the year ("Mon 5 Jan 2027, 9:00 AM") when it isn't this year. */
 export function fmtBiz(v: string | null | undefined, withWeekday = true) {
   if (!v) return "—";
-  return fmtPh(new Date(v), { ...(withWeekday ? { weekday: "short" } : {}), day: "numeric", month: "short", hour: "numeric", minute: "2-digit" }, BUSINESS_TZ);
+  const d = new Date(v);
+  if (Number.isNaN(d.getTime())) return "—";
+  const otherYear = new Date(d.getTime() + PH_MS).getUTCFullYear() !== new Date(Date.now() + PH_MS).getUTCFullYear();
+  return fmtPh(d, { ...(withWeekday ? { weekday: "short" } : {}), day: "numeric", month: "short", ...(otherYear ? { year: "numeric" } : {}), hour: "numeric", minute: "2-digit" }, BUSINESS_TZ);
 }
 
 export const initials = (name: string | null | undefined) =>

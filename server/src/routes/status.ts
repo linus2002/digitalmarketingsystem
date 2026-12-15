@@ -97,8 +97,12 @@ statusRouter.get("/badges", async (req, res) => {
   }
 
   // The pharmaceutical team: posts whose wording waits on their sign-off.
-  // Not counted twice: a post already counted as waiting for this person's approval isn't added again here.
-  const signoff = userCan(req, "posts.compliance_signoff") ? (await signoffQueue(u.id)).filter((id) => !reviewIds.includes(id)).length : 0;
+  // The same posts the sign-off list (/posts?for=signoff) shows, so "N need your sign-off" matches it, held (failed)
+  // posts included. A post can also be counted under approval: the two badges open two different lists.
+  const signoffIds = userCan(req, "posts.compliance_signoff") ? await signoffQueue(u.id) : [];
+  const signoff = signoffIds.length;
+  // For one combined number (the Posts menu badge): sign-offs not already counted as waiting for this person's approval.
+  const signoffExtra = signoffIds.filter((id) => !reviewIds.includes(id)).length;
 
-  res.json({ review, leads, comments, signoff });
+  res.json({ review, leads, comments, signoff, signoffExtra });
 });

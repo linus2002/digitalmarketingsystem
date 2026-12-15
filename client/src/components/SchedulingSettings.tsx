@@ -26,6 +26,38 @@ const toForm = (s: SchedulingSettings): Form => ({
 });
 const num = (v: string) => (v.trim() === "" ? NaN : Number(v));
 
+type NumKey = "maxPerDayPerPlatform" | "repeatDays" | "reminderHours" | "holdHours" | "awarenessLeadDays";
+/** The same limits the server checks (routes/schedule.ts), said in plain words. */
+const LIMITS: Record<NumKey, { min: number; max: number; unit: string }> = {
+  maxPerDayPerPlatform: { min: 0, max: 20, unit: "posts" },
+  repeatDays: { min: 0, max: 60, unit: "days" },
+  reminderHours: { min: 1, max: 336, unit: "hours (two weeks)" },
+  holdHours: { min: 0, max: 72, unit: "hours" },
+  awarenessLeadDays: { min: 0, max: 90, unit: "days" },
+};
+const MAX_PRODUCTS = 300;
+const MAX_QUEUE_TIMES = 42;
+
+/** What's wrong with each field, if anything. */
+function problems(f: Form) {
+  const out: Partial<Record<NumKey | "products" | "queueSlots", string>> = {};
+  for (const k of Object.keys(LIMITS) as NumKey[]) {
+    const v = num(f[k]);
+    const l = LIMITS[k];
+    if (Number.isNaN(v)) out[k] = "Enter a number.";
+    else if (v < l.min || v > l.max) out[k] = l.min === 0 ? `Use 0 to ${l.max} ${l.unit}.` : `Use ${l.min} to ${l.max} ${l.unit}.`;
+  }
+  if (!out.holdHours && !out.reminderHours && num(f.holdHours) >= num(f.reminderHours)) out.holdHours = "Has to be fewer hours than the reminder.";
+  const products = f.products.split("\n").map((x) => x.trim()).filter(Boolean);
+  const tooShort = products.filter((x) => x.length < 2);
+  const tooLong = products.filter((x) => x.length > 80);
+  if (tooShort.length) out.products = `Each needs at least 2 letters: ${tooShort.slice(0, 3).map((x) => `"${x}"`).join(", ")}.`;
+  else if (tooLong.length) out.products = `Keep each to 80 characters (${tooLong.length} ${tooLong.length === 1 ? "is" : "are"} longer).`;
+  else if (new Set(products).size > MAX_PRODUCTS) out.products = `Up to ${MAX_PRODUCTS} products (there are ${new Set(products).size}).`;
+  if (f.queueSlots.length > MAX_QUEUE_TIMES) out.queueSlots = `Up to ${MAX_QUEUE_TIMES} queue times a week.`;
+  return out;
+}
+
 /** Settings → Scheduling: the posting queue, limits, approval deadlines and calendar reminders. */
 export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   const toast = useToast();
@@ -48,13 +80,14 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
   if (!f) return <Skeleton />;
 
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setF({ ...f, [k]: v });
-  const field = (k: "maxPerDayPerPlatform" | "repeatDays" | "reminderHours" | "holdHours" | "awarenessLeadDays") => ({
+  const errs = problems(f);
+  const field = (k: NumKey) => ({
     value: f[k],
     onChange: (e: { target: { value: string } }) => set(k, e.target.value.replace(/[^\d]/g, "")),
     inputMode: "numeric" as const,
+    error: errs[k] ?? null,
   });
-  const hoursErr = num(f.holdHours) >= num(f.reminderHours) ? "Has to be fewer hours than the reminder." : null;
-  const bad = ["maxPerDayPerPlatform", "repeatDays", "reminderHours", "holdHours", "awarenessLeadDays"].some((k) => Number.isNaN(num(f[k as keyof Form] as string))) || !!hoursErr;
+  const bad = Object.keys(errs).length > 0;
   const slots = [...f.queueSlots].sort((a, b) => a.dow - b.dow || a.time.localeCompare(b.time));
 
   async function save() {
@@ -66,7 +99,7 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
           queueSlots: f!.queueSlots,
           autoQueue: f!.autoQueue,
           showPaydays: f!.showPaydays,
-          products: f!.products.split("\n").map((s) => s.trim()).filter((s) => s.length >= 2),
+          products: [...new Set(f!.products.split("\n").map((s) => s.trim()).filter((s) => s.length >= 2))],
           maxPerDayPerPlatform: num(f!.maxPerDayPerPlatform),
           repeatDays: num(f!.repeatDays),
           reminderHours: num(f!.reminderHours),
@@ -79,7 +112,18 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
       setSaved(JSON.stringify(v));
       toast.ok("Scheduling settings saved");
     } catch (e) {
-      toast.err("Couldn't save", (e as Error).message);
+      // A server message names the field ("reminderHours: …"): say it in words.
+      const label: Record<string, string> = {
+        maxPerDayPerPlatform: "Posts a day on one platform",
+        repeatDays: "Days between posts about the same product",
+        reminderHours: "Remind this many hours before",
+        holdHours: "Report as late this many hours before",
+        awarenessLeadDays: "Warn about awareness dates",
+        products: "Products and medicines",
+        queueSlots: "Queue times",
+      };
+      const msg = (e as Error).message.replace(/^(\w+)(\.\d+)?:\s*/, (m, k: string) => (label[k] ? `${label[k]}: ` : m));
+      toast.err("Couldn't save", msg);
     } finally {
       setBusy(false);
     }
@@ -127,6 +171,7 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
             Add time
           </Button>
         </div>
+        {errs.queueSlots && <Alert tone="warn">{errs.queueSlots}</Alert>}
         <Switch label="Queue a post when it's approved without a time" checked={f.autoQueue} onChange={(v) => set("autoQueue", v)} />
       </section>
 
@@ -145,6 +190,7 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
           rows={4}
           value={f.products}
           onChange={(e) => set("products", e.target.value)}
+          error={errs.products ?? null}
           hint="One per line. A post naming one warns if another post names it within the days above."
         />
       </section>
@@ -159,7 +205,6 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
           <TextField
             label="Report as late this many hours before"
             {...field("holdHours")}
-            error={hoursErr}
             hint="The author and approvers are told it won't go out on time. An unapproved post is never published."
           />
         </div>
@@ -178,7 +223,7 @@ export function SchedulingTab({ onDirty }: { onDirty: (dirty: boolean) => void }
       </section>
 
       <div className="row" style={{ justifyContent: "flex-end" }}>
-        {dirty && <span className="note mt0">Unsaved changes</span>}
+        {dirty && <span className="note mt0">{bad ? "Fix the fields marked above to save" : "Unsaved changes"}</span>}
         <Button variant="primary" loading={busy} disabled={!dirty || bad} onClick={save}>
           Save scheduling settings
         </Button>

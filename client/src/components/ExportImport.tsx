@@ -177,6 +177,8 @@ export function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: 
       wide
       title="Import posts from Excel"
       onClose={onClose}
+      // Once imported there's nothing left to lose: closing doesn't ask "Discard?" because a file was chosen.
+      guardInput={!result}
       actions={
         result ? (
           <Button variant="primary" onClick={onClose}>
@@ -215,7 +217,11 @@ export function ImportModal({ onClose, onDone }: { onClose: () => void; onDone: 
             <Alert tone={result.errors.length ? "warn" : "good"} title={`${result.created.length} imported${result.errors.length ? `, ${result.errors.length} not imported` : ""}`}>
               {result.created.length > 0 && (
                 <>
-                  Find them under <Link to="/posts?status=drafts">Posts → Drafts</Link>.{" "}
+                  Find them under{" "}
+                  <Link to="/posts?status=drafts" onClick={onClose}>
+                    Posts → Drafts
+                  </Link>
+                  .{" "}
                 </>
               )}
             </Alert>

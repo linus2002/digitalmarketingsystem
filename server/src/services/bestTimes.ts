@@ -1,4 +1,5 @@
 import { q } from "../lib/db.js";
+import { eventsBetween } from "./schedule.js";
 
 // Best time to post: when the Page's own posts got the most engagement, by day of the week and time of day
 // (Philippine time). Posts are compared by engagement rate (reactions, comments and shares per person reached) when
@@ -91,20 +92,29 @@ export async function bestTimes(opts: { days?: number; suggest?: number } = {}) 
 }
 
 /**
- * The next few good times to post (in the coming week), skipping times within an hour of a post that's already
- * planned. Sooner slots win a close call, so the list isn't all next week.
+ * The next few good times to post (in the coming week), skipping no-post dates and times within an hour of a post
+ * that's already planned (each platform's own time included). Sooner slots win a close call, so the list isn't all
+ * next week.
  */
 async function nextSlots(grid: Cell[], count: number) {
   const now = Date.now();
-  const planned = await q<{ at: Date }>(
-    `SELECT scheduled_at AS at FROM posts WHERE scheduled_at BETWEEN now() - interval '1 hour' AND now() + interval '9 days'
-     AND status IN ('in_review','approved','scheduled','publishing')`,
-  );
-  const clash = (t: number) => planned.some((p) => Math.abs(new Date(p.at).getTime() - t) < 60 * 60_000);
   const todayPh = new Date(now + PH_MS);
+  const dayOf = (d: number) => new Date(Date.UTC(todayPh.getUTCFullYear(), todayPh.getUTCMonth(), todayPh.getUTCDate() + d));
+  const [planned, events] = await Promise.all([
+    q<{ at: Date }>(
+      `SELECT COALESCE(t.scheduled_at, p.scheduled_at) AS at FROM posts p LEFT JOIN post_targets t ON t.post_id = p.id AND t.status = 'pending'
+       WHERE COALESCE(t.scheduled_at, p.scheduled_at) BETWEEN now() - interval '1 hour' AND now() + interval '9 days'
+         AND p.status IN ('in_review','approved','scheduled','publishing')`,
+    ),
+    eventsBetween(dayOf(0).toISOString().slice(0, 10), dayOf(7).toISOString().slice(0, 10), { builtIn: false }),
+  ]);
+  const noPost = events.filter((e) => e.kind === "blackout");
+  const clash = (t: number) => planned.some((p) => Math.abs(new Date(p.at).getTime() - t) < 60 * 60_000);
   const candidates: { at: number; score: number; lift: number }[] = [];
   for (let d = 0; d < 8; d++) {
-    const day = new Date(Date.UTC(todayPh.getUTCFullYear(), todayPh.getUTCMonth(), todayPh.getUTCDate() + d));
+    const day = dayOf(d);
+    const key = day.toISOString().slice(0, 10);
+    if (noPost.some((e) => key >= e.start && key <= e.end)) continue;
     const dow = day.getUTCDay();
     for (const c of grid.filter((g) => g.dow === dow)) {
       const at = Date.UTC(day.getUTCFullYear(), day.getUTCMonth(), day.getUTCDate(), c.hour) - PH_MS;

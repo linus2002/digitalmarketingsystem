@@ -4,8 +4,7 @@ import { z } from "zod";
 import { one, q } from "../lib/db.js";
 import { badRequest, intParam, notFound, parse } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
-import { bumpTokenVersion, requirePerm, SESSION_COOKIE, sessionCookieOptions, signSession } from "../middleware/auth.js";
-import type { Role } from "../auth/permissions.js";
+import { bumpTokenVersion, requirePerm } from "../middleware/auth.js";
 import { ROLE_LABELS, ROLES } from "../auth/permissions.js";
 import { passwordRule } from "./auth.js";
 
@@ -49,6 +48,9 @@ usersRouter.patch("/:id", requirePerm("users.manage"), async (req, res) => {
     req.body,
   );
   if (id === req.user!.id && (b.role && b.role !== "admin" || b.is_active === false)) throw badRequest("You can't remove your own admin access or turn off your own account.");
+  // Your own password changes only with your current one (Your account), so a session left open can't be used to take
+  // over the account here.
+  if (id === req.user!.id && b.password) throw badRequest("Change your own password in Your account (it asks for your current one).");
   const existing = await one("SELECT id FROM users WHERE id=$1", [id]);
   if (!existing) throw notFound("User");
   await q(
@@ -60,15 +62,8 @@ usersRouter.patch("/:id", requirePerm("users.manage"), async (req, res) => {
        updated_at=now() WHERE id=$1`,
     [id, b.name ?? null, b.role ?? null, b.is_active ?? null, b.password ? await bcrypt.hash(b.password, 12) : null, id !== req.user!.id],
   );
-  // A password reset or turning the account off signs the person out everywhere.
-  if (b.password || b.is_active === false) {
-    const tv = await bumpTokenVersion(id);
-    if (id === req.user!.id) {
-      // An admin resetting their own password stays signed in here.
-      const name = b.name ?? req.user!.name;
-      res.cookie(SESSION_COOKIE, signSession({ ...req.user!, name, role: (b.role ?? req.user!.role) as Role }, tv), sessionCookieOptions());
-    }
-  }
+  // A password reset or turning the account off signs the person out everywhere (never your own: refused above).
+  if (b.password || b.is_active === false) await bumpTokenVersion(id);
   await audit(req, "user.updated", "user", id, { role: b.role, is_active: b.is_active, passwordReset: !!b.password, nameChanged: b.name !== undefined });
   res.json({ ok: true });
 });

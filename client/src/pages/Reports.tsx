@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { bizToday, BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtCompact, fmtNum, SOURCE_LABEL } from "../lib/format";
 import { BarChart } from "../components/Chart";
@@ -10,7 +9,7 @@ import { Icon } from "../components/Icons";
 interface Summary {
   from: string;
   to: string;
-  totals: { published: number; failed: number; reach: number; impressions: number; engagement: number; shares: number; comments: number };
+  totals: { published: number; failed: number; partly?: number; reach: number; impressions: number; engagement: number; shares: number; comments: number };
   attempts: { ok: number; retried: number; errors: number };
   weekly: { week: string; posts: number; reach: number; engagement: number }[];
   campaigns: { id: number; name: string; status: string; published: number; failed: number; reach: number; impressions: number; reactions: number; comments: number; shares: number; clicks: number; link_clicks: number; inquiries: number }[];
@@ -33,11 +32,29 @@ const phDay = (n: number) => {
   return d.toISOString().slice(0, 10);
 };
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+const shortDay = (x: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(`${x}T00:00:00Z`));
+/** The day n days after a YYYY-MM-DD day. */
+const addDays = (x: string, n: number) => new Date(Date.parse(`${x}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
 
 export function ReportsPage() {
-  // Starts on the same period as Analytics (the last 28 days, today included).
-  const [from, setFrom] = useState(() => phDay(-27));
-  const [to, setTo] = useState(() => bizToday());
+  // Starts on the same period as Analytics (the last 28 days, today included). The dates live in the address
+  // (?from=…&to=…), so going back from a post or campaign returns to the same period.
+  const [params, setParams] = useSearchParams();
+  const location = useLocation();
+  const from = params.get("from") ?? phDay(-27);
+  const to = params.get("to") ?? bizToday();
+  const setRange = (f: string, t: string) =>
+    setParams(
+      (cur) => {
+        const next = new URLSearchParams(cur);
+        next.set("from", f);
+        next.set("to", t);
+        return next;
+      },
+      { replace: true },
+    );
+  const setFrom = (f: string) => setRange(f, to);
+  const setTo = (t: string) => setRange(from, t);
   const rangeErr = isDay(from) && isDay(to) && from > to ? "The start date can't be after the end date." : null;
   // Empty or invalid fields fall back to the server's defaults (last 30 days, up to today).
   const query = { from: isDay(from) ? from : undefined, to: isDay(to) ? to : undefined };
@@ -50,13 +67,17 @@ export function ReportsPage() {
   const preset = to === bizToday() ? (["7", "28", "90"] as const).find((n) => from === phDay(-(Number(n) - 1))) : undefined;
   const pickPreset = (n: string) => {
     if (n === "custom") return;
-    setFrom(phDay(-(Number(n) - 1)));
-    setTo(bizToday());
+    setRange(phDay(-(Number(n) - 1)), bizToday());
   };
   const csvQs = new URLSearchParams(Object.entries(query).filter((e): e is [string, string] => !!e[1])).toString();
 
   const total = (data?.attempts.ok ?? 0) + (data?.attempts.errors ?? 0);
-  const successRate = total ? (data!.attempts.ok / total) * 100 : 100;
+  // No attempts: nothing to rate (not "100%").
+  const successRate = total ? (data!.attempts.ok / total) * 100 : null;
+  // Weeks start on Monday; the first and last bars may only hold part of a week (the days inside the period).
+  const weekly = data?.weekly ?? [];
+  const partFirst = !!weekly.length && weekly[0].week < (data?.from ?? "");
+  const partLast = !!weekly.length && addDays(weekly[weekly.length - 1].week, 6) > (data?.to ?? "");
 
   return (
     <>
@@ -104,21 +125,43 @@ export function ReportsPage() {
       {data && (
         <>
           <div className="grid g4">
-            <KpiCard strong title="Posts published" sub="In this period" value={data.totals.published} note={data.totals.failed ? `${data.totals.failed} still failed` : "None still failed"} />
+            <KpiCard
+              strong
+              title="Posts published"
+              sub="On at least one platform, in this period"
+              value={data.totals.published}
+              note={
+                data.totals.failed
+                  ? `${data.totals.failed} failed${data.totals.partly ? ` (${data.totals.partly} of them went out on some platforms)` : ""}`
+                  : "None failed"
+              }
+            />
             <KpiCard title="Reach" sub="Added up across posts" value={fmtCompact(data.totals.reach)} />
             <KpiCard title="Engagement" sub="Reactions, comments, shares" value={fmtCompact(data.totals.engagement)} note={data.totals.reach ? `${((data.totals.engagement / data.totals.reach) * 100).toFixed(1)}% of reach` : undefined} />
-            <KpiCard
-              title="Publishing success"
-              sub={`${data.attempts.retried} retries needed`}
-              value={`${Math.round(successRate)}%`}
-              ring={successRate}
-              note={`${data.attempts.ok} attempts worked · ${data.attempts.errors} attempts failed (a later retry may have worked)`}
-            />
+            {successRate == null ? (
+              <KpiCard title="Publishing success" sub="Nothing was published in this period" value="—" />
+            ) : (
+              <KpiCard
+                title="Publishing success"
+                sub={`${data.attempts.retried} retries needed`}
+                value={`${Math.round(successRate)}%`}
+                ring={successRate}
+                note={`${data.attempts.ok} attempts worked · ${data.attempts.errors} attempts failed (a later retry may have worked)`}
+              />
+            )}
           </div>
           <div className="grid g2 mt24">
             <div className="board">
               <h2 className="section" style={{ marginBottom: 12 }}>Reach by week</h2>
-              <BarChart data={data.weekly.map((w) => ({ x: w.week, y: w.reach }))} label="Reach by week" />
+              <BarChart data={weekly.map((w) => ({ x: w.week, y: w.reach }))} label="Reach by week" xLabel="Week" xName={(x) => `Week of ${shortDay(x)}`} />
+              {weekly.length > 0 && (
+                <p className="note mb0">
+                  Each bar is a week starting on Monday, labelled by that Monday.
+                  {partFirst || partLast
+                    ? ` The ${partFirst && partLast ? "first and last weeks are" : partFirst ? "first week is" : "last week is"} only partly in this period, so ${partFirst && partLast ? "they count" : "it counts"} fewer days.`
+                    : ""}
+                </p>
+              )}
             </div>
             <div className="board">
               <h2 className="section" style={{ marginBottom: 12 }}>Inquiries received</h2>
@@ -138,7 +181,7 @@ export function ReportsPage() {
               )}
             </div>
           </div>
-          {links.data && <LinkClicks r={links.data} />}
+          {links.data && <LinkClicks r={links.data} back={`/reports${location.search}`} />}
           {/* The link-click section failed on its own: say so instead of the section just being missing. */}
           {!links.data && links.error && !rangeErr && (
             <div className="mt24">
@@ -200,7 +243,7 @@ export function ReportsPage() {
 }
 
 /** Clicks on the tracked links in published posts, and the website inquiries they brought in. */
-function LinkClicks({ r }: { r: LinkReport }) {
+function LinkClicks({ r, back }: { r: LinkReport; back: string }) {
   const t = r.totals;
   return (
     <>
@@ -217,7 +260,7 @@ function LinkClicks({ r }: { r: LinkReport }) {
       )}
       <div className="grid g4">
         <KpiCard strong title="Clicks" sub="People who opened a link" value={fmtCompact(t.clicks)} />
-        <KpiCard title="People" sub="Unique visitors a day" value={fmtCompact(t.visitors)} />
+        <KpiCard title="Visitors" sub="Counted once per day: someone who clicks on 3 days counts 3 times" value={fmtCompact(t.visitors)} />
         <KpiCard title="Inquiries" sub="From the website form" value={fmtNum(t.inquiries)} note={t.clicks ? `${((t.inquiries / t.clicks) * 100).toFixed(1)}% of clicks` : undefined} />
         <KpiCard title="Links clicked" sub="Different tracked links" value={fmtNum(t.links)} />
       </div>
@@ -234,7 +277,7 @@ function LinkClicks({ r }: { r: LinkReport }) {
                 <div key={p.platform} style={{ display: "contents" }}>
                   <dt>{PLATFORM_NAME[p.platform] ?? p.platform}</dt>
                   <dd>
-                    <b>{fmtNum(p.clicks)}</b> <span className="sub">· {fmtNum(p.visitors)} people</span>
+                    <b>{fmtNum(p.clicks)}</b> <span className="sub">· {fmtNum(p.visitors)} visitors (once per day)</span>
                   </dd>
                 </div>
               ))}
@@ -255,7 +298,7 @@ function LinkClicks({ r }: { r: LinkReport }) {
                 <tr>
                   <th>Post</th>
                   <th className="num">Clicks</th>
-                  <th className="num">People</th>
+                  <th className="num" title="Counted once per day: someone who clicks on 3 days counts 3 times">Visitors</th>
                   <th className="num" title="Clicks per person reached on Facebook">Click rate</th>
                   <th className="num">Inquiries</th>
                 </tr>
@@ -264,7 +307,7 @@ function LinkClicks({ r }: { r: LinkReport }) {
                 {r.posts.map((p) => (
                   <tr key={p.id}>
                     <td>
-                      <Link className="name" to={`/posts/${p.id}`} state={{ from: { to: `/reports${window.location.search}`, label: "Reports" } }}>
+                      <Link className="name" to={`/posts/${p.id}`} state={{ from: { to: back, label: "Reports" } }}>
                         {p.title}
                       </Link>
                       {p.campaign_name && <span className="sub">{p.campaign_name}</span>}

@@ -9,7 +9,7 @@ import { fillTemplate, getConsent } from "../lib/settings.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
 import { aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { CATEGORY_LABELS, INQUIRY_CATEGORIES, redactContactData } from "../services/guardrails.js";
-import { addActivity, autoAssign, deliver, isChatLead, isOptedOut, leadRef, messengerWindow, reclassifyLead, stripContact, templateVars } from "../services/leads.js";
+import { addActivity, assignNewInquiry, classifyInBackground, deliver, isChatLead, isOptedOut, leadRef, messengerWindow, reclassifyLead, stripContact, stripName, templateVars } from "../services/leads.js";
 import { anonymizeLead } from "../services/retention.js";
 import { aiAllowedForInquiries, chatJson } from "../services/ai.js";
 
@@ -78,14 +78,7 @@ const canReveal = (req: Request, lead: Row) => userCan(req, "leads.view_all") ||
 const maskText = (t: string) => redactContactData(t, { email: (v) => maskEmail(v) ?? "•••", phone: (v) => maskPhone(v) ?? "•••" });
 
 /** Hides the person's name (full, and each part of it) inside free text. Sent replies have {{name}} already filled in. */
-function maskNameIn(t: string, name: string | null): string {
-  if (!name) return t;
-  const parts = [name.trim(), ...name.split(/\s+/)].filter((x) => x.length >= 2).sort((a, b) => b.length - a.length);
-  if (!parts.length) return t;
-  const alts = parts.map((x) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
-  const re = new RegExp(String.raw`(?<![\p{L}\p{N}])(?:` + alts + String.raw`)(?![\p{L}\p{N}])`, "giu");
-  return t.replace(re, "•••");
-}
+const maskNameIn = (t: string, name: string | null): string => stripName(t, name, "•••");
 
 /** A message as this viewer may see it. Without reveal, contact details and the person's name are hidden in both directions. */
 function messageBody(m: Row, reveal: boolean, name: string | null): { body: string | null; masked: boolean } {
@@ -144,55 +137,81 @@ function summarise(l: Row, reveal: boolean) {
 
 const INT4_MAX = 2_147_483_647;
 
+const VIEWS = ["all", "review", "mine", "waiting", "unassigned", "followups", "closed"] as const;
+type View = (typeof VIEWS)[number];
+
+/** The rows each tab shows. The tab counts use the same conditions, so a count always matches its list. */
+function viewConds(view: View, req: Request, p: P): string[] {
+  switch (view) {
+    case "review":
+      return ["(l.needs_review OR EXISTS (SELECT 1 FROM lead_messages m WHERE m.lead_id=l.id AND m.status='pending_review'))", "l.status <> 'closed'", "l.anonymized_at IS NULL"];
+    case "mine":
+      return [`l.assigned_to = ${p(req.user!.id)}`, "l.status NOT IN ('closed','opted_out')"];
+    // "waiting": your open inquiries where the customer wrote last (the same rows the menu badge counts for agents).
+    case "waiting":
+      return [
+        `l.assigned_to = ${p(req.user!.id)}`,
+        "l.status IN ('new','in_progress')",
+        "(l.last_outbound_at IS NULL OR (l.last_inbound_at IS NOT NULL AND l.last_inbound_at > l.last_outbound_at))",
+      ];
+    case "unassigned":
+      return ["l.assigned_to IS NULL", "l.status NOT IN ('closed','opted_out')"];
+    case "followups":
+      return ["l.follow_up_at IS NOT NULL AND l.follow_up_at < now() + interval '1 day'", "l.status NOT IN ('closed','opted_out')"];
+    case "closed":
+      return ["l.status IN ('closed','opted_out')"];
+    default:
+      return ["l.anonymized_at IS NULL", "l.status NOT IN ('closed','opted_out')"];
+  }
+}
+
+/** The search box: medicine, country or reference number. % and _ are taken literally. */
+function searchConds(f: { q?: string; category?: string }, p: P, withCategory = true): string[] {
+  const out: string[] = [];
+  if (withCategory && f.category) out.push(`l.category = ${p(f.category)}`);
+  if (f.q) {
+    const term = p(`%${f.q.replace(/[\\%_]/g, "\\$&")}%`);
+    const digits = f.q.match(/(\d+)\s*$/)?.[1];
+    // Only treat the number as an inquiry id if it fits the id column (a long number would overflow it).
+    const ref = digits && digits.length <= 10 && Number(digits) <= INT4_MAX ? Number(digits) : null;
+    out.push(`(l.medicine_name ILIKE ${term} OR l.destination_country ILIKE ${term}${ref ? ` OR l.id = ${p(ref)}` : ""})`);
+  }
+  return out;
+}
+
+const PAGE = 300;
+
 leadsRouter.get("/", requirePerm("leads.view"), async (req, res) => {
   const f = parse(
     z.object({
-      view: z.enum(["all", "review", "mine", "waiting", "unassigned", "followups", "closed"]).default("all"),
+      view: z.enum(VIEWS).default("all"),
       category: z.string().max(60).optional(),
       q: z.string().max(100).optional(),
       /** One person's inquiries (for people who see every inquiry, e.g. before turning someone's account off). */
       owner: z.coerce.number().int().positive().optional(),
+      /** "Show more" asks for the next page by raising the limit. */
+      limit: z.coerce.number().int().min(1).max(3000).default(PAGE),
     }),
     req.query,
   );
   const { list, p } = paramList();
-  const where = [scopeSql(req, p)];
-  if (f.view === "review")
-    where.push("(l.needs_review OR EXISTS (SELECT 1 FROM lead_messages m WHERE m.lead_id=l.id AND m.status='pending_review'))", "l.status <> 'closed'", "l.anonymized_at IS NULL");
-  if (f.view === "mine") where.push(`l.assigned_to = ${p(req.user!.id)}`, "l.status NOT IN ('closed','opted_out')");
-  // "waiting": your open inquiries where the customer wrote last (the same rows the menu badge counts for agents).
-  if (f.view === "waiting")
-    where.push(
-      `l.assigned_to = ${p(req.user!.id)}`,
-      "l.status IN ('new','in_progress')",
-      "(l.last_outbound_at IS NULL OR (l.last_inbound_at IS NOT NULL AND l.last_inbound_at > l.last_outbound_at))",
-    );
-  if (f.view === "unassigned") where.push("l.assigned_to IS NULL", "l.status NOT IN ('closed','opted_out')");
-  if (f.view === "followups") where.push("l.follow_up_at IS NOT NULL AND l.follow_up_at < now() + interval '1 day'", "l.status NOT IN ('closed','opted_out')");
-  if (f.view === "closed") where.push("l.status IN ('closed','opted_out')");
-  if (f.view === "all") where.push("l.anonymized_at IS NULL", "l.status NOT IN ('closed','opted_out')");
-  if (f.category) where.push(`l.category = ${p(f.category)}`);
+  const where = [scopeSql(req, p), ...viewConds(f.view, req, p), ...searchConds(f, p)];
   if (f.owner && userCan(req, "leads.view_all")) where.push(`l.assigned_to = ${p(f.owner)}`);
-  if (f.q) {
-    const term = p(`%${f.q}%`);
-    const digits = f.q.match(/(\d+)\s*$/)?.[1];
-    // Only treat the number as an inquiry id if it fits the id column (a long number would overflow it).
-    const ref = digits && digits.length <= 10 && Number(digits) <= INT4_MAX ? Number(digits) : null;
-    where.push(`(l.medicine_name ILIKE ${term} OR l.destination_country ILIKE ${term}${ref ? ` OR l.id = ${p(ref)}` : ""})`);
-  }
   const rows = await q(
-    `SELECT l.*, u.name AS assigned_name,
+    `SELECT l.*, u.name AS assigned_name, count(*) OVER ()::int AS total_rows,
        (SELECT count(*) FROM lead_messages m WHERE m.lead_id=l.id AND m.status='pending_review')::int AS pending_reviews
      FROM leads l LEFT JOIN users u ON u.id=l.assigned_to
      WHERE ${where.join(" AND ")}
      ORDER BY l.needs_review DESC, CASE l.priority WHEN 'urgent' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END, l.last_activity_at DESC
-     LIMIT 300`,
+     LIMIT ${p(f.limit)}`,
     list,
   );
-  res.json({ leads: rows.map((r) => summarise(r, false)) });
+  const total = rows[0]?.total_rows ?? 0;
+  res.json({ leads: rows.map((r) => summarise(r, false)), total, more: total > rows.length });
 });
 
 leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
+  const f = parse(z.object({ view: z.enum(VIEWS).default("all"), category: z.string().max(60).optional(), q: z.string().max(100).optional() }), req.query);
   const a = paramList();
   const [stats] = await q(
     `SELECT count(*) FILTER (WHERE status IN ('new','in_progress','waiting_customer'))::int AS open,
@@ -200,18 +219,26 @@ leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
             -- Same rows as the list views they link to (filter=review, filter=followups), so the numbers match.
             count(*) FILTER (WHERE (needs_review OR EXISTS (SELECT 1 FROM lead_messages m WHERE m.lead_id=l.id AND m.status='pending_review'))
                              AND status <> 'closed' AND anonymized_at IS NULL)::int AS needs_review,
-            count(*) FILTER (WHERE assigned_to IS NULL AND status IN ('new','in_progress','waiting_customer'))::int AS unassigned,
+            -- Same rows as the Unassigned tab (which includes a deletion request still waiting for consent).
+            count(*) FILTER (WHERE assigned_to IS NULL AND status NOT IN ('closed','opted_out'))::int AS unassigned,
             count(*) FILTER (WHERE follow_up_at IS NOT NULL AND follow_up_at < now() + interval '1 day' AND status NOT IN ('closed','opted_out'))::int AS followups,
             count(*) FILTER (WHERE follow_up_at < now() AND status NOT IN ('closed','opted_out'))::int AS overdue,
             count(*) FILTER (WHERE created_at > now() - interval '7 days' AND consent_given)::int AS this_week
      FROM leads l WHERE ${scopeSql(req, a.p)}`,
     a.list,
   );
+  // The category chips count the tab being shown, with the search applied (not the category itself: the chips are
+  // how it's chosen).
   const b = paramList();
   const byCategory = await q(
-    `SELECT category, count(*)::int AS n FROM leads l WHERE ${scopeSql(req, b.p)} AND status IN ('new','in_progress','waiting_customer') GROUP BY category ORDER BY n DESC`,
+    `SELECT category, count(*)::int AS n FROM leads l
+     WHERE ${[scopeSql(req, b.p), ...viewConds(f.view, req, b.p), ...searchConds(f, b.p, false)].join(" AND ")} GROUP BY category ORDER BY n DESC`,
     b.list,
   );
+  // Tab counts with the category and search applied, from the same conditions as each tab's list.
+  const t = paramList();
+  const tabSql = VIEWS.map((v) => `count(*) FILTER (WHERE ${viewConds(v, req, t.p).join(" AND ")})::int AS "${v}"`).join(", ");
+  const [tabs] = await q<Record<View, number>>(`SELECT ${tabSql} FROM leads l WHERE ${[scopeSql(req, t.p), ...searchConds(f, t.p)].join(" AND ")}`, t.list);
   const c = paramList();
   const [pending] = await q(
     `SELECT count(*)::int AS n FROM lead_messages m JOIN leads l ON l.id=m.lead_id WHERE m.status='pending_review' AND ${scopeSql(req, c.p)}`,
@@ -228,6 +255,7 @@ leadsRouter.get("/stats", requirePerm("leads.view"), async (req, res) => {
   );
   res.json({
     stats: { ...stats, pending_replies: pending?.n ?? 0, mine: own?.mine ?? 0, waiting: own?.waiting ?? 0 },
+    tabs,
     byCategory: byCategory.map((r) => ({ ...r, label: CATEGORY_LABELS[r.category as keyof typeof CATEGORY_LABELS] ?? r.category })),
     categories: INQUIRY_CATEGORIES.map((c) => ({ value: c, label: CATEGORY_LABELS[c] })),
   });
@@ -401,6 +429,20 @@ leadsRouter.post("/:id/messages/:mid/approve", requirePerm("leads.review"), asyn
   const lead = await loadLead(req, id);
   if (lead.anonymized_at) throw conflict("This inquiry's personal data has been removed, so its replies can't be sent.");
   const b = parse(z.object({ body: z.string().trim().min(1).max(2000).optional() }), req.body ?? {});
+  if (b.body !== undefined) {
+    // An edit must start from the real text. Without contact details shown, the draft is masked (the name and any
+    // email or phone become •••), and approving that would send the masked words to the customer.
+    if (/•••|\[Contact details hidden\]/.test(b.body))
+      throw new HttpError(422, "This reply still has hidden details (•••) in it. Show the contact details, open Edit again and change it from there.");
+    if (!canReveal(req, lead)) {
+      const draft = await one<{ body_enc: string | null; direction: string; contains_contact: boolean }>(
+        "SELECT body_enc, direction, contains_contact FROM lead_messages WHERE id=$1 AND lead_id=$2",
+        [mid, id],
+      );
+      if (draft && messageBody(draft, false, safeDecrypt(lead.name_enc)).masked)
+        throw forbidden("This reply has contact details you can't see, so it can't be edited here. Approve it as it is, or don't send it and say why.");
+    }
+  }
   // Claim the draft first, so a double click or two reviewers can't send it twice.
   const msg = await one(
     "UPDATE lead_messages SET status='sending', reviewed_by=$3, reviewed_at=now() WHERE id=$1 AND lead_id=$2 AND status='pending_review' RETURNING *",
@@ -454,6 +496,7 @@ leadsRouter.post("/:id/messages/:mid/reject", requirePerm("leads.review"), async
   ]);
   if (!r.length) throw conflict("This reply was already approved, sent or returned. Reload to see where it is.");
   await addActivity(id, "review", `Reply not approved: ${reason}`, req.user!.id);
+  await audit(req, "lead.reply_rejected", "lead", id, { messageId: mid });
   res.json({ ok: true });
 });
 
@@ -469,11 +512,13 @@ leadsRouter.post("/:id/suggest", requirePerm("leads.reply"), aiRateLimit(20, 15)
     "SELECT direction, body_enc FROM lead_messages WHERE lead_id=$1 AND NOT contains_contact ORDER BY created_at DESC LIMIT 6",
     [id],
   );
-  // No names, emails or phone numbers go to the AI: placeholders stay as placeholders.
+  // No names, emails or phone numbers go to the AI: placeholders stay as placeholders. Our sent replies had {{name}}
+  // filled in with the person's first name, so the name (each part of it) goes back to {{name}} everywhere.
   const vars: Record<string, string> = { ...templateVars(lead), name: "{{name}}" };
+  const personName = safeDecrypt(lead.name_enc);
   const convo = recent
     .reverse()
-    .map((m) => `${m.direction === "in" ? "Customer" : "Us"}: ${stripContact(safeDecrypt(m.body_enc) ?? "")}`)
+    .map((m) => `${m.direction === "in" ? "Customer" : "Us"}: ${stripName(stripContact(safeDecrypt(m.body_enc) ?? ""), personName)}`)
     .join("\n");
   const out = await chatJson<{ template_id?: number; reply?: string; needs_pharmacist?: boolean; reason?: string }>({
     system:
@@ -535,14 +580,16 @@ leadsRouter.post("/", requirePerm("leads.manage"), async (req, res) => {
     await addActivity(row!.id, "created", "Entered by staff (consent confirmed verbally)", req.user!.id, c);
     return row!.id as number;
   });
-  const cls = await reclassifyLead(id, true);
+  // Keyword rules now (instant); the slower AI sorting runs after the answer, so nobody waits for it.
+  const cls = await reclassifyLead(id, false);
   // An inquiry agent who enters it handles it (otherwise it could be assigned to someone else and vanish from their
   // view); the pharmaceutical team and admins get the usual automatic assignment.
   const selfAssign = !cls?.needsReview && !userCan(req, "leads.view_all") && STAFF_ROLES.includes(req.user!.role);
   if (selfAssign) {
     const done = await q("UPDATE leads SET assigned_to=$2 WHERE id=$1 AND assigned_to IS NULL RETURNING id", [id, req.user!.id]);
     if (done.length) await addActivity(id, "assign", `Assigned to ${req.user!.name}`, req.user!.id);
-  } else await autoAssign(id, !!cls?.needsReview);
+  } else await assignNewInquiry(id, !!cls?.needsReview);
+  classifyInBackground(id, { moveIfFlagged: !selfAssign });
   await audit(req, "lead.created", "lead", id);
   const after = await one<{ assigned_to: number | null }>("SELECT assigned_to FROM leads WHERE id=$1", [id]);
   // Tells the screen whether the person who entered it can open it (a review case goes to the pharmaceutical team).

@@ -186,10 +186,20 @@ studioRouter.post("/generate", requirePerm("content.generate"), aiRateLimit(12, 
       if (b.kind === "captions") {
         const caption = fitCaption(String(item.caption ?? ""));
         const tags = Array.isArray(item.hashtags) ? (item.hashtags as unknown[]).map(String) : [];
+        // The brand's always-on hashtags first (so they're never the ones cut), then the AI's; "#GetMeds", "GetMeds"
+        // and "#getmeds" count as one.
+        const seen = new Set<string>();
+        const hashtags: string[] = [];
+        for (const raw of [...brand.alwaysHashtags, ...tags]) {
+          const t = `#${String(raw).trim().replace(/^#+/, "").replace(/\s+/g, "")}`;
+          if (t === "#" || seen.has(t.toLowerCase())) continue;
+          seen.add(t.toLowerCase());
+          hashtags.push(t);
+        }
         return {
           ...item,
           caption,
-          hashtags: [...new Set([...tags, ...brand.alwaysHashtags])].map((t) => (t.startsWith("#") ? t : `#${t}`)).slice(0, 8),
+          hashtags: hashtags.slice(0, 8),
           suggestedDisclaimer: brand.requiredDisclaimer && !caption.includes(brand.requiredDisclaimer) ? brand.requiredDisclaimer : null,
           issues,
         };

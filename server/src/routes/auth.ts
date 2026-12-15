@@ -28,7 +28,16 @@ export function addrKey(ip: string | undefined): string {
 
 // Per IP address. These counters live in this process's memory (they reset on restart and aren't shared
 // between several app processes). Behind a reverse proxy set TRUST_PROXY=true, or every visitor shares the proxy's IP.
-const loginLimiter = rateLimit({ windowMs: 15 * 60_000, limit: 20, standardHeaders: true, legacyHeaders: false, message: tooMany, keyGenerator: (req) => addrKey(req.ip) });
+// Only failed sign-ins count: a whole office behind one address signing in each morning never reaches it.
+const loginLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: tooMany,
+  keyGenerator: (req) => addrKey(req.ip),
+  skipSuccessfulRequests: true,
+});
 
 // Per account and address: someone guessing at an account only slows themselves down, never the account's owner
 // signing in from their own computer.
@@ -135,11 +144,20 @@ authRouter.post("/login", loginLimiter, accountLimiter, accountCeiling, async (r
 });
 
 authRouter.post("/logout", async (req, res) => {
-  // Signing out ends this session everywhere it was copied, not just in this browser.
+  // Signing out ends this session (this token, wherever it was copied), not the person's sessions on other devices.
+  // A password change or an administrator turning the account off still ends them all (token_version).
   const payload = readSessionToken(req);
   if (payload?.sub) {
     const id = Number(payload.sub);
-    await q("UPDATE users SET token_version = token_version + 1 WHERE id=$1 AND token_version = $2", [id, Number(payload.tv ?? 0)]);
+    if (typeof payload.jti === "string" && payload.jti) {
+      const expires = typeof payload.exp === "number" ? new Date(payload.exp * 1000) : new Date(Date.now() + 24 * 3600_000);
+      await q("INSERT INTO revoked_sessions (jti, user_id, expires_at) VALUES ($1,$2,$3) ON CONFLICT (jti) DO NOTHING", [payload.jti, id, expires]);
+      // Tidy up: a revoked token past its own expiry can't be used anyway.
+      await q("DELETE FROM revoked_sessions WHERE expires_at < now()").catch(() => undefined);
+    } else {
+      // A token from before sessions had their own id: the only way to end it is to end all of them.
+      await q("UPDATE users SET token_version = token_version + 1 WHERE id=$1 AND token_version = $2", [id, Number(payload.tv ?? 0)]);
+    }
   }
   res.clearCookie(SESSION_COOKIE, { ...sessionCookieOptions(), maxAge: undefined });
   res.json({ ok: true });
@@ -156,10 +174,29 @@ export const passwordRule = z
   .max(200)
   .refine((v) => /[a-zA-Z]/.test(v) && /\d/.test(v), "Use letters and at least one number");
 
-authRouter.post("/change-password", authenticate, async (req, res) => {
+// Guessing the current password from a signed-in (perhaps borrowed) session: per person and address, like sign-in.
+const changePasswordLimiter = rateLimit({
+  windowMs: 15 * 60_000,
+  limit: 10,
+  standardHeaders: false,
+  legacyHeaders: false,
+  message: { error: "Too many tries. Wait 15 minutes and try again." },
+  keyGenerator: (req) => `pw:${req.user?.id ?? "-"}|${addrKey(req.ip)}`,
+  skipSuccessfulRequests: true,
+});
+
+authRouter.post("/change-password", authenticate, changePasswordLimiter, async (req, res) => {
   const body = parse(z.object({ current: z.string(), next: passwordRule }), req.body);
+  // Wrong current passwords lock changing it from here for a while, the same way wrong sign-ins do.
+  const key = `pw:${req.user!.id}|${addrKey(req.ip)}`;
+  if (lockedHere(key)) throw new HttpError(429, "Too many wrong passwords from here. Try again in a few minutes.");
   const user = await one("SELECT password_hash FROM users WHERE id=$1", [req.user!.id]);
-  if (!user || !(await bcrypt.compare(body.current, user.password_hash))) throw new HttpError(400, "Your current password isn't right.");
+  if (!user || !(await bcrypt.compare(body.current, user.password_hash))) {
+    failedHere(key);
+    await audit(req, "auth.password_change_failed", "user", req.user!.id);
+    throw new HttpError(400, "Your current password isn't right.");
+  }
+  lockouts.delete(key);
   if (body.next === body.current) throw new HttpError(400, "Choose a password you haven't been using.");
   await q("UPDATE users SET password_hash=$2, must_change_password=false, updated_at=now() WHERE id=$1", [req.user!.id, await bcrypt.hash(body.next, 12)]);
   // End every other session, then keep this one signed in with a fresh token.

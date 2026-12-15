@@ -59,12 +59,16 @@ function parseRange(query: unknown): { from: string; to: string } {
 const START = `(($1::date)::timestamp AT TIME ZONE 'Asia/Manila')`;
 const END = `((($2::date) + 1)::timestamp AT TIME ZONE 'Asia/Manila')`;
 const WHEN_OUT = `COALESCE(p.published_at, (SELECT min(t.published_at) FROM post_targets t WHERE t.post_id=p.id AND t.status='published'), CASE WHEN p.status='failed' THEN p.scheduled_at END)`;
+// One meaning everywhere (the cards and the campaign table): "published" went out on at least one platform (so a
+// partly published post counts); "failed" didn't go out everywhere; "partly" is both.
+const IS_PUBLISHED = `(p.status='published' OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published'))`;
+const IS_FAILED = `(p.status='failed')`;
 
 async function campaignRows(from: string, to: string) {
   return q(
     `SELECT c.id, c.name, c.status, c.start_date, c.end_date,
-       count(p.id) FILTER (WHERE p.status='published' OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published'))::int AS published,
-       count(p.id) FILTER (WHERE p.status='failed')::int AS failed,
+       count(p.id) FILTER (WHERE ${IS_PUBLISHED})::int AS published,
+       count(p.id) FILTER (WHERE ${IS_FAILED})::int AS failed,
        COALESCE(sum(f.reach),0)::int AS reach, COALESCE(sum(f.impressions),0)::int AS impressions,
        COALESCE(sum(f.reactions),0)::int AS reactions, COALESCE(sum(f.comments),0)::int AS comments,
        COALESCE(sum(f.shares),0)::int AS shares, COALESCE(sum(f.clicks),0)::int AS clicks,
@@ -85,13 +89,15 @@ async function campaignRows(from: string, to: string) {
 reportsRouter.get("/summary", requirePerm("reports.view"), async (req, res) => {
   const { from, to } = parseRange(req.query);
   const [totals] = await q(
-    `SELECT count(*) FILTER (WHERE p.status='published')::int AS published,
-            count(*) FILTER (WHERE p.status='failed')::int AS failed,
+    `SELECT count(*) FILTER (WHERE ${IS_PUBLISHED})::int AS published,
+            count(*) FILTER (WHERE ${IS_FAILED})::int AS failed,
+            count(*) FILTER (WHERE ${IS_PUBLISHED} AND ${IS_FAILED})::int AS partly,
             COALESCE(sum(f.reach),0)::int AS reach, COALESCE(sum(f.impressions),0)::int AS impressions,
             COALESCE(sum(f.reactions + f.comments + f.shares),0)::int AS engagement, COALESCE(sum(f.shares),0)::int AS shares,
             COALESCE(sum(f.comments),0)::int AS comments
      FROM posts p LEFT JOIN fb_page_posts f ON f.fb_post_id=p.fb_post_id
-     WHERE COALESCE(p.published_at, p.updated_at) >= ${START} AND COALESCE(p.published_at, p.updated_at) < ${END}`,
+     -- The same time as the campaign table: when it went out, or for one that failed, when it was due.
+     WHERE ${WHEN_OUT} >= ${START} AND ${WHEN_OUT} < ${END}`,
     [from, to],
   );
   const [attempts] = await q(
@@ -101,10 +107,10 @@ reportsRouter.get("/summary", requirePerm("reports.view"), async (req, res) => {
     [from, to],
   );
   const weekly = await q(
-    `SELECT to_char(date_trunc('week', p.published_at AT TIME ZONE 'Asia/Manila'), 'YYYY-MM-DD') AS week, count(*)::int AS posts,
+    `SELECT to_char(date_trunc('week', ${WHEN_OUT} AT TIME ZONE 'Asia/Manila'), 'YYYY-MM-DD') AS week, count(*)::int AS posts,
             COALESCE(sum(f.reach),0)::int AS reach, COALESCE(sum(f.reactions + f.comments + f.shares),0)::int AS engagement
      FROM posts p LEFT JOIN fb_page_posts f ON f.fb_post_id=p.fb_post_id
-     WHERE p.status='published' AND p.published_at >= ${START} AND p.published_at < ${END} GROUP BY 1 ORDER BY 1`,
+     WHERE ${IS_PUBLISHED} AND ${WHEN_OUT} >= ${START} AND ${WHEN_OUT} < ${END} GROUP BY 1 ORDER BY 1`,
     [from, to],
   );
   const leads = await q(

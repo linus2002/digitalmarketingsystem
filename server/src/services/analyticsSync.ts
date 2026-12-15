@@ -24,14 +24,22 @@ export async function exclusiveSync<T>(fn: () => Promise<T>): Promise<T | null> 
   }
 }
 
-export async function syncAnalytics(days = 28) {
+/** The longest period Analytics offers: the sync reads this much history, so a 90-day view isn't mostly empty. */
+export const ANALYTICS_DAYS = 90;
+/** Most posts read per sync (each needs its own insight requests, from the same Graph allowance publishing uses). */
+export const MAX_SYNCED_POSTS = 100;
+
+export async function syncAnalytics(days = ANALYTICS_DAYS) {
   const started = new Date();
   const metricErrors = new Map<string, string>();
   let postsSynced = 0;
   let pointsSaved = 0;
 
   try {
-    const posts = await listPagePosts(50);
+    const posts = await listPagePosts(50, { since: Math.floor(Date.now() / 1000) - days * 86400, max: MAX_SYNCED_POSTS });
+    // When the cap was reached, older posts in the period weren't read: the page says from when post figures count.
+    const capped = posts.length >= MAX_SYNCED_POSTS;
+    const postsFrom = posts.length ? posts.map((p) => p.created_time).sort()[0] : null;
     for (const p of posts) {
       const ins = await objectInsights(p.id, env.META_POST_METRICS, { period: "lifetime" });
       ins.errors.forEach((e) => metricErrors.set(`post:${e.metric}`, e.error));
@@ -88,6 +96,8 @@ export async function syncAnalytics(days = 28) {
       at: started.toISOString(),
       postsSynced,
       pointsSaved,
+      capped,
+      postsFrom,
       skippedMetrics: [...metricErrors.entries()].map(([metric, error]) => ({ metric, error })),
     };
     await setSetting("meta.lastSync", status, null);

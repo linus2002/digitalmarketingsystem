@@ -81,7 +81,15 @@ const stateOf = (it: Item) =>
             ? "missed"
             : it.post.status;
 const stateLabel = (it: Item) =>
-  it.kind === "bot" ? "Planned by bots" : it.kind === "slot" ? "Reserved slot" : stateOf(it) === "missed" ? "Planned time passed: won't go out" : (POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
+  it.kind === "bot"
+    ? "Planned by bots"
+    : it.kind === "slot"
+      ? "Reserved slot"
+      : stateOf(it) === "missed"
+        ? "Planned time passed: won't go out"
+        : stateOf(it) === "approved"
+          ? "Approved, not scheduled"
+          : (POST_STATUS[stateOf(it)]?.label ?? stateOf(it));
 /** A chip's status as an icon (alongside its colour): out, failed, scheduled, waiting for review, or a draft. */
 const chipIcon = (it: Item): IconName => {
   if (it.kind === "bot") return "spark";
@@ -145,10 +153,25 @@ function ItemLink({
       </span>
     );
   return (
-    <Link to={it.kind === "post" ? `/posts/${it.post.id}` : "/bots"} state={fromHere(loc.search)} className={className} title={title} aria-label={label} {...dragProps}>
+    <Link to={it.kind === "post" ? `/posts/${it.post.id}` : `/bots?batch=${it.bot.batch_id}`} state={fromHere(loc.search)} className={className} title={title} aria-label={label} {...dragProps}>
       {children}
     </Link>
   );
+}
+
+/** The most posts the calendar loads for one month or week (500 a request). */
+const MAX_POSTS = 2000;
+/** The posts in a range, a page at a time (up to MAX_POSTS); platform: only that platform's (asked of the server). */
+async function loadPosts(from: string, to: string, platform: PlatformKey | null): Promise<{ posts: P[]; hasMore: boolean }> {
+  const byId = new Map<number, P>();
+  let hasMore = false;
+  for (let offset = 0; offset < MAX_POSTS; offset += 500) {
+    const r = await api<{ posts: P[]; hasMore?: boolean }>("/posts", { query: { from, to, status: STATUSES, limit: 500, offset, dated: "1", sort: "oldest", ...(platform ? { platform } : {}) } });
+    for (const p of r.posts) byId.set(p.id, p);
+    hasMore = !!r.hasMore;
+    if (!hasMore) break;
+  }
+  return { posts: [...byId.values()], hasMore };
 }
 
 /** A real calendar date written YYYY-MM-DD (not "2027-02-31"). */
@@ -173,32 +196,51 @@ export function CalendarPage() {
   const [year, setYear] = useState(() => (/^\d{4}$/.test(params.get("y") ?? "") ? Number(params.get("y")) : Number(today.slice(0, 4))));
   const [only, setOnly] = useState<PlatformKey | null>(() => (PLATFORM_KEYS.includes(params.get("pf") as PlatformKey) ? (params.get("pf") as PlatformKey) : null));
   // (Also when the address lost them: the sidebar link opens a bare /calendar while this view stays as it was.)
+  // Another view or period is a new step in the browser's history, so Back returns to the one before (the year view
+  // after opening a day from it). The platform filter and filling in a bare address replace the current step.
   useEffect(() => {
-    setParams(
-      (cur) => {
-        const n = new URLSearchParams(cur);
-        // ?date= is a one-off "open this day" (handled below); it never stays in the address.
-        n.delete("date");
-        n.set("v", view);
-        n.delete("m");
-        n.delete("w");
-        n.delete("y");
-        if (view === "month") n.set("m", `${month.y}-${String(month.m + 1).padStart(2, "0")}`);
-        if (view === "week") n.set("w", weekStart);
-        if (view === "year") n.set("y", String(year));
-        if (only) n.set("pf", only);
-        else n.delete("pf");
-        return n.toString() === cur.toString() ? cur : n;
-      },
-      { replace: true },
-    );
+    const cur = params;
+    const n = new URLSearchParams(cur);
+    // ?date= is a one-off "open this day" (handled below); it never stays in the address.
+    n.delete("date");
+    n.set("v", view);
+    n.delete("m");
+    n.delete("w");
+    n.delete("y");
+    if (view === "month") n.set("m", `${month.y}-${String(month.m + 1).padStart(2, "0")}`);
+    if (view === "week") n.set("w", weekStart);
+    if (view === "year") n.set("y", String(year));
+    if (only) n.set("pf", only);
+    else n.delete("pf");
+    if (n.toString() === cur.toString()) return;
+    const moved = cur.has("v") && !cur.has("date") && ["v", "m", "w", "y"].some((k) => cur.get(k) !== n.get(k));
+    setParams(n, { replace: !moved });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [view, month, weekStart, year, only, params.has("v")]);
   const [openDay, setOpenDay] = useState<string | null>(null);
+  // Back and Forward change the address: the view follows it.
+  const addressKey = ["v", "m", "w", "y", "pf"].map((k) => params.get(k) ?? "").join("|");
+  useEffect(() => {
+    const v = params.get("v") as View | null;
+    if (!v || !["month", "week", "year"].includes(v)) return;
+    if (v !== view) {
+      setView(v);
+      setOpenDay(null);
+    }
+    const m = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(params.get("m") ?? "");
+    if (v === "month" && m && (Number(m[1]) !== month.y || Number(m[2]) - 1 !== month.m)) setMonth({ y: Number(m[1]), m: Number(m[2]) - 1 });
+    const w = params.get("w");
+    if (v === "week" && realDay(w) && mondayOf(w) !== weekStart) setWeekStart(mondayOf(w));
+    const y = params.get("y");
+    if (v === "year" && /^\d{4}$/.test(y ?? "") && Number(y) !== year) setYear(Number(y));
+    const pf = PLATFORM_KEYS.includes(params.get("pf") as PlatformKey) ? (params.get("pf") as PlatformKey) : null;
+    if (pf !== only) setOnly(pf);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [addressKey]);
   const [openSlot, setOpenSlot] = useState<Slot | null>(null);
   const [panel, setPanel] = useState<null | "dates" | "series" | "queue">(null);
-  /** A drop on a no-post date, waiting for "schedule anyway". */
-  const [blocked, setBlocked] = useState<{ id: number; day: string; title: string; event: CalEvent } | null>(null);
+  /** A drop (or an Undo) onto a no-post date, waiting for "schedule anyway". time: an Undo's exact time back. */
+  const [blocked, setBlocked] = useState<{ id: number; day: string; title: string; event: CalEvent; time?: string; isUndo?: boolean } | null>(null);
   const [dragging, setDragging] = useState(false);
   const [dropDay, setDropDay] = useState<string | null>(null);
   const [moving, setMoving] = useState(false);
@@ -231,10 +273,18 @@ export function CalendarPage() {
   const rangeFrom = phMidnight(days[0]);
   const rangeTo = phMidnight(addDays(days[days.length - 1], 1));
 
-  const { data, error, loading, reload } = useLoad(
-    () => api<{ posts: P[]; hasMore?: boolean }>("/posts", { query: { from: rangeFrom, to: rangeTo, status: STATUSES, limit: 500 } }),
-    [rangeFrom, rangeTo],
-  );
+  // Every post in the range (up to MAX_POSTS). When there are more than that and a platform is picked, that platform's
+  // posts are asked for on their own, so the filtered view is complete.
+  const base = useLoad(() => loadPosts(rangeFrom, rangeTo, null), [rangeFrom, rangeTo]);
+  const serverFilter = only && base.data?.hasMore ? only : null;
+  const filtered = useLoad(() => (serverFilter ? loadPosts(rangeFrom, rangeTo, serverFilter) : Promise.resolve(null)), [rangeFrom, rangeTo, serverFilter]);
+  const data = (serverFilter && filtered.data) || base.data;
+  const error = base.error ?? (serverFilter ? filtered.error : null);
+  const loading = base.loading || (!!serverFilter && filtered.loading);
+  const reload = () => {
+    void base.reload();
+    if (serverFilter) void filtered.reload();
+  };
   // Times the bots planned but haven't handed off yet. Optional: the page works without it.
   const bots = useLoad(
     () =>
@@ -245,14 +295,12 @@ export function CalendarPage() {
     [rangeFrom, rangeTo],
   );
   // Reserved slots and the calendar's dates (awareness days, holidays, no-post dates) for the days on screen.
-  const slots = useLoad(() => api<{ slots: Slot[] }>("/schedule/slots", { query: { from: rangeFrom, to: rangeTo } }).catch(() => ({ slots: [] as Slot[] })), [rangeFrom, rangeTo]);
-  const events = useLoad(
-    () => api<{ events: CalEvent[] }>("/schedule/events", { query: { from: days[0], to: days[days.length - 1] } }).catch(() => ({ events: [] as CalEvent[] })),
-    [days[0], days[days.length - 1]],
-  );
+  // A failure is shown with Retry (below): without the dates, no-post days would silently lose their marking.
+  const slots = useLoad(() => api<{ slots: Slot[] }>("/schedule/slots", { query: { from: rangeFrom, to: rangeTo } }), [rangeFrom, rangeTo]);
+  const events = useLoad(() => api<{ events: CalEvent[] }>("/schedule/events", { query: { from: days[0], to: days[days.length - 1] } }), [days[0], days[days.length - 1]]);
   const reloadAll = () => {
     setVersion((v) => v + 1);
-    void reload();
+    reload();
     void slots.reload();
     void events.reload();
   };
@@ -308,14 +356,15 @@ export function CalendarPage() {
       return view === "week" ? d >= days[0] && d <= days[6] : d.startsWith(monthPrefix);
     };
     const c: Record<string, number> = { all: 0 };
-    for (const p of data?.posts ?? []) {
+    // From the list of every platform (not the one asked for a single platform), so the other cards keep their counts.
+    for (const p of base.data?.posts ?? []) {
       const when = p.published_at ?? p.scheduled_at;
       if (!when || !inView(when)) continue;
       c.all++;
       for (const pf of platformsOf(p)) c[pf] = (c[pf] ?? 0) + 1;
     }
     return c;
-  }, [data, view, days, monthPrefix]);
+  }, [base.data, view, days, monthPrefix]);
 
   const shift = (n: number) =>
     view === "year"
@@ -393,31 +442,25 @@ export function CalendarPage() {
     if (undo) toast.undo(`Moved "${title}"`, undo);
     else if (!notes.length) toast.ok(`Moved "${title}"`);
   };
-  async function movePost(id: number, day: string, override = false, isUndo = false) {
+  async function movePost(id: number, day: string, override = false, isUndo = false, time?: string) {
     if (moving) return void toast.info("One move at a time", "Wait for the last move to finish, then try again.");
     const p = data?.posts.find((x) => x.id === id);
     const was = p?.scheduled_at ?? null;
+    const title = p?.title ?? blocked?.title ?? "the post";
     setMoving(true);
     try {
-      const r = await api<{ check?: ScheduleCheck }>(`/posts/${id}/move`, { body: { day, override } });
-      const undo =
-        !isUndo && was
-          ? () =>
-              // Back to where it was: allowed there before, so allowed again (for someone who may allow it).
-              void api(`/posts/${id}/move`, { body: { day: phDayOf(was), time: new Date(new Date(was).getTime() + PH_MS).toISOString().slice(11, 16), override: can("posts.approve") } })
-                .then(() => {
-                  toast.ok("Moved back");
-                  reloadAll();
-                })
-                .catch((e) => toast.err("Couldn't move it back", (e as Error).message))
-          : undefined;
-      warnAfterMove(p?.title ?? "the post", day, r.check, undo, override);
+      const r = await api<{ check?: ScheduleCheck }>(`/posts/${id}/move`, { body: { day, override, ...(time ? { time } : {}) } });
+      // Back to the day and time it had. Never allowed onto a no-post date on its own: if that day is one now, the
+      // same question as a drop is asked.
+      const undo = !isUndo && was ? () => void movePost(id, phDayOf(was), false, true, new Date(new Date(was).getTime() + PH_MS).toISOString().slice(11, 16)) : undefined;
+      if (isUndo) toast.ok("Moved back");
+      else warnAfterMove(title, day, r.check, undo, override);
       setBlocked(null);
       reloadAll();
     } catch (e) {
       const ev = blackoutOf(e);
-      if (ev) setBlocked({ id, day, title: p?.title ?? "This post", event: ev });
-      else toast.err("Couldn't move it", (e as Error).message);
+      if (ev) setBlocked({ id, day, title, event: ev, time, isUndo });
+      else toast.err(isUndo ? "Couldn't move it back" : "Couldn't move it", (e as Error).message);
     } finally {
       setMoving(false);
     }
@@ -591,8 +634,25 @@ export function CalendarPage() {
       {error && <LoadError error={error} retry={reload} />}
       {bots.error && <p className="note mt0">Bot-planned times couldn't be loaded ({bots.error}).</p>}
       {data?.hasMore && (
-        <Alert tone="warn" title="Only the first 500 posts are shown">
-          There are more in this {view === "week" ? "week" : "month"}. Filter by platform, or use the week view, to see the rest.
+        <Alert tone="warn" title={`Only ${MAX_POSTS.toLocaleString("en")} posts are shown`}>
+          There are more in this {view === "week" ? "week" : "month"}
+          {serverFilter ? ` on ${PLATFORM[serverFilter].label}` : ""}. {serverFilter ? "Use the week view" : "Pick a platform, or use the week view,"} to see the rest.
+        </Alert>
+      )}
+      {(slots.error || events.error) && (
+        <Alert tone="warn" title="Some of the calendar couldn't be loaded">
+          {events.error ? "No-post dates, awareness days and holidays" : "Reserved slots"}
+          {slots.error && events.error ? " and reserved slots" : ""} may be missing from the calendar, so a no-post day may not be marked.{" "}
+          <button
+            type="button"
+            className="btn btn-quiet btn-sm"
+            onClick={() => {
+              if (slots.error) void slots.reload();
+              if (events.error) void events.reload();
+            }}
+          >
+            Try again
+          </button>
         </Alert>
       )}
 
@@ -670,10 +730,10 @@ export function CalendarPage() {
         </div>
         <ul className="pcal-key" aria-label="Colour key">
           <li className="key-lab">Key:</li>
-          {["in_review", "scheduled", "published", "failed"].map((s) => (
+          {["in_review", "approved", "scheduled", "published", "failed"].map((s) => (
             <li key={s} className={`k-${s}`}>
               <i aria-hidden="true" />
-              {POST_STATUS[s].label}
+              {s === "approved" ? "Approved, not scheduled" : POST_STATUS[s].label}
             </li>
           ))}
           <li className="k-missed">
@@ -899,10 +959,10 @@ export function CalendarPage() {
           actions={
             <>
               <Button variant="quiet" onClick={() => setBlocked(null)}>
-                Keep it where it was
+                {blocked.isUndo ? "Leave it where it is" : "Keep it where it was"}
               </Button>
               {can("posts.approve") && (
-                <Button variant="danger" loading={moving} onClick={() => void movePost(blocked.id, blocked.day, true)}>
+                <Button variant="danger" loading={moving} onClick={() => void movePost(blocked.id, blocked.day, true, blocked.isUndo, blocked.time)}>
                   Move it anyway
                 </Button>
               )}

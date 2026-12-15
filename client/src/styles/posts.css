@@ -70,6 +70,8 @@
 .pcal-key .key-lab { font-weight: 500; color: var(--ink-2); }
 .pcal-key .k-in_review { --tint: #eef0f3; --tint-ink: #9aa0a6; }
 .pcal-key .k-scheduled { --tint: var(--info-bg); --tint-ink: var(--info); }
+.pcal-key .k-approved { --tint: #f1ebfb; --tint-ink: #7c4fc9; }
+:root[data-theme="dark"] .pcal-key .k-approved { --tint: #2c2540; --tint-ink: #c4a8f0; }
 .pcal-key .k-published { --tint: var(--good-bg); --tint-ink: var(--good); }
 .pcal-key .k-failed { --tint: var(--bad-bg); --tint-ink: var(--bad); }
 .pcal-key .k-bot i { background: var(--canvas); box-shadow: none; border: 1.5px dashed var(--outline); }
@@ -77,7 +79,10 @@
 
 /* Status tints shared by chips and week cards */
 .pcal-chip, .pcal-card, .pcal-row { --tint: var(--soft); --tint-ink: var(--ink-2); --tint-edge: transparent; }
-:is(.pcal-chip, .pcal-card, .pcal-row):is(.s-scheduled, .s-publishing, .s-approved) { --tint: var(--info-bg); --tint-ink: var(--info); }
+:is(.pcal-chip, .pcal-card, .pcal-row):is(.s-scheduled, .s-publishing) { --tint: var(--info-bg); --tint-ink: var(--info); }
+/* Approved but not scheduled yet: its own colour (purple), so it doesn't look lined up to go out like a scheduled post. */
+:is(.pcal-chip, .pcal-card, .pcal-row).s-approved { --tint: #f1ebfb; --tint-ink: #6b3fb5; }
+:root[data-theme="dark"] :is(.pcal-chip, .pcal-card, .pcal-row).s-approved { --tint: #2c2540; --tint-ink: #c4a8f0; }
 :is(.pcal-chip, .pcal-card, .pcal-row).s-published { --tint: var(--good-bg); --tint-ink: var(--good); }
 :is(.pcal-chip, .pcal-card, .pcal-row):is(.s-failed, .s-changes_requested) { --tint: var(--bad-bg); --tint-ink: var(--bad); }
 /* In review: a neutral light gray, like Google Drive's grid tiles (not yellow). */
@@ -198,6 +203,7 @@ button.pcal-chip, button.pcal-card, button.pcal-row { font: inherit; text-align:
 .cal-up-day b { font-size: 13px; font-weight: 500; }
 .cal-up-day small { font-size: 11.5px; color: var(--ink-3); }
 .cal-dates li .cal-ev { font-size: 12px; padding: 2px 10px; flex: none; }
+.cal-held { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 4px; }
 
 /* Year view: twelve small months */
 .cal-year { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }

@@ -17,6 +17,8 @@ interface Dash {
   /** The pharmaceutical team: posts whose wording waits on their sign-off. */
   signoffPosts?: { id: number; title: string; updated_at: string }[];
   signoffTotal?: number;
+  /** Everything in the sign-off list (some may already be listed above as waiting for approval). */
+  signoffAll?: number;
   attentionLeadsTotal?: number;
   engagement?: { reach: number; engagement: number; posts: number };
   trends?: { at: string; topics: { rank: number; label: string; category: string; mentions: number }[] } | null;
@@ -41,7 +43,7 @@ function GettingStarted() {
   const steps: { text: string; to: string; link: string }[] = [];
   if (can("posts.edit")) steps.push({ text: "Write a post, or plan one on the calendar, then press Send for review. Another person approves it before it goes out.", to: "/posts/new", link: "New post" });
   if (can("posts.approve")) steps.push({ text: "Posts waiting for your approval are counted next to Posts in the menu. You can't approve your own.", to: "/posts?status=in_review&for=me", link: "Waiting for you" });
-  if (can("posts.compliance_signoff")) steps.push({ text: "Posts the compliance check blocks wait for your sign-off. The number next to Posts in the menu counts them.", to: "/posts?status=review&for=signoff", link: "Needs your sign-off" });
+  if (can("posts.compliance_signoff")) steps.push({ text: "Posts the compliance check blocks wait for your sign-off. The number next to Posts in the menu counts them.", to: "/posts?for=signoff", link: "Needs your sign-off" });
   if (can("leads.view") && !can("leads.view_all"))
     steps.push({ text: "Take an inquiry from Unassigned (open it and press Take this inquiry), then reply. Only an inquiry's owner can answer it.", to: "/leads?filter=unassigned", link: "Unassigned inquiries" });
   if (can("leads.review"))
@@ -364,7 +366,7 @@ export function HomePage() {
                       <p className="note small">
                         {signoffMore > 0 && (
                           <>
-                            <Link to="/posts?status=review&for=signoff">See all {data.signoffTotal} waiting for your sign-off</Link>
+                            <Link to="/posts?for=signoff">See all {data.signoffAll ?? data.signoffTotal} waiting for your sign-off</Link>
                             {(postsMore > 0 || leadsMore > 0) && " · "}
                           </>
                         )}

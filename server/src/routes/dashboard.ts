@@ -39,6 +39,8 @@ dashboardRouter.get("/", async (req, res) => {
       const fresh = ids.filter((id) => !shown.has(id));
       out.signoffPosts = fresh.length ? await q("SELECT id, title, updated_at FROM posts WHERE id = ANY($1::int[]) ORDER BY updated_at DESC LIMIT 6", [fresh]) : [];
       out.signoffTotal = fresh.length;
+      // Everything in the sign-off list (/posts?for=signoff), for "See all N" links that open it.
+      out.signoffAll = ids.length;
     }
   }
   if (userCan(req, "analytics.view")) {
@@ -66,7 +68,9 @@ dashboardRouter.get("/", async (req, res) => {
        FROM leads WHERE ${scope}`,
       [all, uid],
     );
-    const leadWhere = `WHERE ${scope} AND status IN ('new','in_progress','waiting_customer')
+    // "Waiting on you" is the person's own inquiries (everything, for people who see all of them): not the unassigned
+    // ones an agent could claim, so the count matches the list Home links to (Inquiries, "Mine").
+    const leadWhere = `WHERE ($1 OR assigned_to=$2) AND status IN ('new','in_progress','waiting_customer')
          AND (needs_review OR follow_up_at < now() + interval '4 hours')`;
     out.attentionLeads = await q(
       `SELECT id, medicine_name, destination_country, category, needs_review, follow_up_at, status FROM leads

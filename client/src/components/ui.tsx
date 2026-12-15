@@ -474,10 +474,10 @@ export function Empty({ title, children, action, art = "tray" }: { title: string
     return (
       <div className="empty">
         <svg width="120" height="92" viewBox="0 0 120 92" aria-hidden="true">
-          <ellipse cx="60" cy="84" rx="44" ry="5" fill="#d9e6fd" />
-          <path d="M24 50l10-28h52l10 28v22a6 6 0 0 1-6 6H30a6 6 0 0 1-6-6z" fill="#fff" stroke="#1f5fd6" strokeWidth="2" strokeLinejoin="round" />
-          <path d="M24 50h22l4 8h20l4-8h22" fill="none" stroke="#1f5fd6" strokeWidth="2" strokeLinejoin="round" />
-          <path d="M48 34h24M52 42h16" stroke="#1f5fd6" strokeWidth="2" strokeLinecap="round" />
+          <ellipse cx="60" cy="84" rx="44" ry="5" fill="var(--blue-soft-2)" />
+          <path d="M24 50l10-28h52l10 28v22a6 6 0 0 1-6 6H30a6 6 0 0 1-6-6z" fill="var(--canvas)" stroke="var(--blue)" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M24 50h22l4 8h20l4-8h22" fill="none" stroke="var(--blue)" strokeWidth="2" strokeLinejoin="round" />
+          <path d="M48 34h24M52 42h16" stroke="var(--blue)" strokeWidth="2" strokeLinecap="round" />
         </svg>
         <h3>{title}</h3>
         {children && <p>{children}</p>}
@@ -488,11 +488,11 @@ export function Empty({ title, children, action, art = "tray" }: { title: string
     return (
       <div className="empty">
         <svg width="120" height="92" viewBox="0 0 120 92" aria-hidden="true">
-          <ellipse cx="60" cy="84" rx="44" ry="5" fill="#d9e6fd" />
-          <circle cx="54" cy="42" r="24" fill="#fff" stroke="#1f5fd6" strokeWidth="2" />
-          <path d="M71 59l16 16" stroke="#1f5fd6" strokeWidth="5" strokeLinecap="round" />
-          <path d="M46 36c2-6 14-6 15 0 1 5-7 6-7 11" fill="none" stroke="#1f5fd6" strokeWidth="2.5" strokeLinecap="round" />
-          <circle cx="54" cy="53" r="2" fill="#1f5fd6" />
+          <ellipse cx="60" cy="84" rx="44" ry="5" fill="var(--blue-soft-2)" />
+          <circle cx="54" cy="42" r="24" fill="var(--canvas)" stroke="var(--blue)" strokeWidth="2" />
+          <path d="M71 59l16 16" stroke="var(--blue)" strokeWidth="5" strokeLinecap="round" />
+          <path d="M46 36c2-6 14-6 15 0 1 5-7 6-7 11" fill="none" stroke="var(--blue)" strokeWidth="2.5" strokeLinecap="round" />
+          <circle cx="54" cy="53" r="2" fill="var(--blue)" />
         </svg>
         <h3>{title}</h3>
         {children && <p>{children}</p>}
@@ -502,11 +502,11 @@ export function Empty({ title, children, action, art = "tray" }: { title: string
   return (
     <div className="empty">
       <svg width="120" height="92" viewBox="0 0 120 92" aria-hidden="true">
-        <ellipse cx="60" cy="84" rx="44" ry="5" fill="#d9e6fd" />
-        <rect x="26" y="18" width="68" height="60" rx="8" fill="#fff" stroke="#1f5fd6" strokeWidth="2" />
-        <path d="M26 32h68" stroke="#1f5fd6" strokeWidth="2" />
-        <path d="M40 12v12M80 12v12" stroke="#1f5fd6" strokeWidth="2" strokeLinecap="round" />
-        <circle cx="60" cy="54" r="11" fill="#1f5fd6" />
+        <ellipse cx="60" cy="84" rx="44" ry="5" fill="var(--blue-soft-2)" />
+        <rect x="26" y="18" width="68" height="60" rx="8" fill="var(--canvas)" stroke="var(--blue)" strokeWidth="2" />
+        <path d="M26 32h68" stroke="var(--blue)" strokeWidth="2" />
+        <path d="M40 12v12M80 12v12" stroke="var(--blue)" strokeWidth="2" strokeLinecap="round" />
+        <circle cx="60" cy="54" r="11" fill="var(--blue)" />
         <path d="M60 49v10M55 54h10" stroke="#fff" strokeWidth="2" strokeLinecap="round" />
         <circle cx="38" cy="25" r="2.5" fill="#d93a32" />
         <circle cx="46" cy="25" r="2.5" fill="#f2b01e" />
@@ -652,6 +652,8 @@ export function Modal({
   actions,
   wide,
   guardInput = true,
+  dismissible = true,
+  onTop = false,
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -660,6 +662,10 @@ export function Modal({
   wide?: boolean;
   /** Ask before Escape, the X or a click outside throws away something typed in the dialog. */
   guardInput?: boolean;
+  /** false: a dialog that has to be answered with its own buttons (no X; Escape and clicks outside do nothing). */
+  dismissible?: boolean;
+  /** Above everything else, the full-screen overlays included (e.g. "sign in again"). */
+  onTop?: boolean;
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
@@ -669,6 +675,7 @@ export function Modal({
   guardRef.current = guardInput;
   const closeRef = useRef(onClose);
   closeRef.current = () => {
+    if (!dismissible) return;
     if (guardRef.current && typed.current && !window.confirm("Discard what you've typed in this window?")) return;
     onClose();
   };
@@ -724,7 +731,7 @@ export function Modal({
   }, [id]);
 
   return (
-    <div className="backdrop" onMouseDown={(e) => e.target === e.currentTarget && closeRef.current()}>
+    <div className={`backdrop${onTop ? " on-top" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && closeRef.current()}>
       <div
         ref={ref}
         tabIndex={-1}
@@ -737,9 +744,11 @@ export function Modal({
       >
         <div className="spread modal-head" style={{ marginBottom: 12 }}>
           <h3 id={id}>{title}</h3>
-          <button type="button" className="btn btn-icon" aria-label="Close" onClick={() => closeRef.current()}>
-            <Icon name="x" />
-          </button>
+          {dismissible && (
+            <button type="button" className="btn btn-icon" aria-label="Close" onClick={() => closeRef.current()}>
+              <Icon name="x" />
+            </button>
+          )}
         </div>
         <div className="modal-body">{children}</div>
         {actions && <div className="actions">{actions}</div>}

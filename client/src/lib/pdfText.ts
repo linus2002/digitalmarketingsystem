@@ -13,7 +13,11 @@ interface Piece {
 /** Most PDFs of captions are a few pages; beyond this the Style Bot can't use the text anyway. */
 const MAX_PAGES = 60;
 
-export async function pdfText(file: File): Promise<string> {
+/**
+ * `onNote` hears anything the person should know about the reading, e.g. that a long PDF was only partly read.
+ * Show it to them (a toast); otherwise pages past the limit are left out without anyone knowing.
+ */
+export async function pdfText(file: File, opts: { onNote?: (note: string) => void } = {}): Promise<string> {
   const [pdfjs, worker] = await Promise.all([import("pdfjs-dist"), import("pdfjs-dist/build/pdf.worker.min.mjs?url")]);
   pdfjs.GlobalWorkerOptions.workerSrc = worker.default;
 
@@ -26,6 +30,8 @@ export async function pdfText(file: File): Promise<string> {
     throw new Error("This isn't a PDF the browser can read. Save it again as a PDF, or as Word or .txt.");
   }
 
+  if (doc.numPages > MAX_PAGES)
+    opts.onNote?.(`Only the first ${MAX_PAGES} pages of ${doc.numPages} were read. Split the PDF to use the rest.`);
   const lines: string[] = [];
   try {
     for (let n = 1; n <= Math.min(doc.numPages, MAX_PAGES); n++) {

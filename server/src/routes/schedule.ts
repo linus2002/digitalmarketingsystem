@@ -54,17 +54,42 @@ function requireEventRights(req: Parameters<typeof userCan>[0], kind: string) {
   if (kind === "blackout" && !userCan(req, "posts.approve")) throw forbidden("Only people who can approve posts can set no-post dates.");
 }
 
+const YEARLY_MAX = "A yearly date can last up to 60 days.";
+const tooLongForYearly = (e: { yearly: boolean; start_day: string; end_day: string }) => e.yearly && Date.parse(e.end_day) - Date.parse(e.start_day) > 60 * 86_400_000;
+
+/**
+ * Posts with a time on the days a no-post date covers (in the next 12 months), so whoever adds it sees straight away
+ * which posts it will hold. Each platform's own time counts.
+ */
+async function postsOnNoPostDate(eventId: number) {
+  const today = phToday();
+  const ranges = (await eventsBetween(today, addDays(today, 365), { builtIn: false })).filter((e) => e.id === eventId && e.kind === "blackout");
+  if (!ranges.length) return [];
+  return q<{ id: number; title: string; status: string; at: string }>(
+    `SELECT id, title, status, at FROM (
+       SELECT DISTINCT ON (p.id) p.id, p.title, p.status, COALESCE(t.scheduled_at, p.scheduled_at) AS at
+       FROM posts p LEFT JOIN post_targets t ON t.post_id = p.id AND t.status = 'pending'
+       WHERE p.status IN ('draft','changes_requested','in_review','approved','scheduled')
+         AND COALESCE(t.scheduled_at, p.scheduled_at) > now()
+         AND EXISTS (SELECT 1 FROM unnest($1::date[], $2::date[]) r(s, e)
+                     WHERE (COALESCE(t.scheduled_at, p.scheduled_at) AT TIME ZONE 'Asia/Manila')::date BETWEEN r.s AND r.e)
+       ORDER BY p.id, at
+     ) x ORDER BY at LIMIT 50`,
+    [ranges.map((r) => r.start), ranges.map((r) => r.end)],
+  );
+}
+
 scheduleRouter.post("/events", requirePerm("campaigns.manage"), async (req, res) => {
   const b = parse(eventBody, req.body);
   if (b.end_day < b.start_day) throw badRequest("end_day: The end can't be before the start.");
-  if (b.yearly && Date.parse(b.end_day) - Date.parse(b.start_day) > 60 * 86_400_000) throw badRequest("A yearly date can last up to 60 days.");
+  if (tooLongForYearly(b)) throw badRequest(YEARLY_MAX);
   requireEventRights(req, b.kind);
   const row = await one(
     "INSERT INTO calendar_events (title, kind, start_day, end_day, yearly, note, created_by) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING *",
     [b.title, b.kind, b.start_day, b.end_day, b.yearly, b.note ?? null, req.user!.id],
   );
   await audit(req, "calendar.event_added", "calendar_event", row!.id, { title: b.title, kind: b.kind, start: b.start_day, end: b.end_day });
-  res.status(201).json({ event: row });
+  res.status(201).json({ event: row, affected: b.kind === "blackout" ? await postsOnNoPostDate(row!.id) : [] });
 });
 
 scheduleRouter.patch("/events/:id", requirePerm("campaigns.manage"), async (req, res) => {
@@ -74,6 +99,7 @@ scheduleRouter.patch("/events/:id", requirePerm("campaigns.manage"), async (req,
   const b = parse(patchOf(eventBody), req.body);
   const next = { ...cur, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined)) };
   if (next.end_day < next.start_day) throw badRequest("end_day: The end can't be before the start.");
+  if (tooLongForYearly(next as { yearly: boolean; start_day: string; end_day: string })) throw badRequest(YEARLY_MAX);
   requireEventRights(req, cur.kind);
   requireEventRights(req, next.kind);
   const row = await one(
@@ -81,7 +107,7 @@ scheduleRouter.patch("/events/:id", requirePerm("campaigns.manage"), async (req,
     [id, next.title, next.kind, next.start_day, next.end_day, next.yearly, next.note ?? null],
   );
   await audit(req, "calendar.event_changed", "calendar_event", id, b);
-  res.json({ event: row });
+  res.json({ event: row, affected: next.kind === "blackout" ? await postsOnNoPostDate(id) : [] });
 });
 
 scheduleRouter.delete("/events/:id", requirePerm("campaigns.manage"), async (req, res) => {
@@ -105,7 +131,7 @@ scheduleRouter.post("/events/holy-week", requirePerm("posts.approve"), async (re
     [`Holy Week ${year}`, hw.start, hw.end, "No posts during Holy Week.", req.user!.id],
   );
   await audit(req, "calendar.event_added", "calendar_event", row!.id, { title: row!.title, kind: "blackout" });
-  res.status(201).json({ event: row });
+  res.status(201).json({ event: row, affected: await postsOnNoPostDate(row!.id) });
 });
 
 /** Awareness and team dates in the next `days`, with what's planned for each (the calendar's "Coming up"). */
@@ -132,7 +158,7 @@ scheduleRouter.get("/year", requirePerm("posts.view"), async (req, res) => {
     ),
     q<{ d: string; n: number }>(
       `SELECT to_char(at AT TIME ZONE 'Asia/Manila', 'YYYY-MM-DD') AS d, count(*)::int AS n FROM plan_slots
-       WHERE post_id IS NULL AND at >= (($1::date)::timestamp AT TIME ZONE 'Asia/Manila') AND at < ((($2::date) + 1)::timestamp AT TIME ZONE 'Asia/Manila')
+       WHERE post_id IS NULL AND at > now() AND at >= (($1::date)::timestamp AT TIME ZONE 'Asia/Manila') AND at < ((($2::date) + 1)::timestamp AT TIME ZONE 'Asia/Manila')
        GROUP BY 1`,
       [from, to],
     ),
@@ -165,7 +191,8 @@ const SLOT_SQL = `SELECT s.*, c.name AS campaign_name, ps.name AS series_name, p
 
 scheduleRouter.get("/slots", requirePerm("posts.view"), async (req, res) => {
   const f = parse(z.object({ from: z.string().datetime({ offset: true }), to: z.string().datetime({ offset: true }) }), req.query);
-  res.json({ slots: await q(`${SLOT_SQL} WHERE s.post_id IS NULL AND s.at >= $1 AND s.at < $2 ORDER BY s.at`, [f.from, f.to]) });
+  // Open slots whose time has passed are left out: nothing can be written for them any more.
+  res.json({ slots: await q(`${SLOT_SQL} WHERE s.post_id IS NULL AND s.at > now() AND s.at >= $1 AND s.at < $2 ORDER BY s.at`, [f.from, f.to]) });
 });
 
 scheduleRouter.get("/slots/:id", requirePerm("posts.view"), async (req, res) => {
@@ -193,7 +220,9 @@ scheduleRouter.patch("/slots/:id", requirePerm("posts.edit"), async (req, res) =
   const b = parse(patchOf(slotBody), req.body);
   if (b.at && new Date(b.at).getTime() < Date.now() - 60_000) throw badRequest("Pick a time in the future.");
   const row = await one(
-    `UPDATE plan_slots SET at=COALESCE($2, at), topic=COALESCE($3, topic), note=CASE WHEN $4 THEN $5 ELSE note END,
+    // A series slot moved by hand remembers the time the series made it for, so the series doesn't put it back.
+    `UPDATE plan_slots SET series_at=CASE WHEN series_id IS NOT NULL AND $2::timestamptz IS NOT NULL AND $2::timestamptz <> at THEN COALESCE(series_at, at) ELSE series_at END,
+       at=COALESCE($2, at), topic=COALESCE($3, topic), note=CASE WHEN $4 THEN $5 ELSE note END,
        platforms=COALESCE($6, platforms), campaign_id=CASE WHEN $7 THEN $8::int ELSE campaign_id END WHERE id=$1 RETURNING *`,
     [id, b.at ?? null, b.topic ?? null, "note" in b, b.note ?? null, b.platforms ?? null, "campaign_id" in b, b.campaign_id ?? null],
   );
@@ -202,8 +231,14 @@ scheduleRouter.patch("/slots/:id", requirePerm("posts.edit"), async (req, res) =
 
 scheduleRouter.delete("/slots/:id", requirePerm("posts.edit"), async (req, res) => {
   const id = intParam(req.params.id);
-  const rows = await q("DELETE FROM plan_slots WHERE id=$1 RETURNING topic", [id]);
+  const rows = await q<{ topic: string; series_id: number | null; series_time: string }>(
+    "DELETE FROM plan_slots WHERE id=$1 RETURNING topic, series_id, COALESCE(series_at, at) AS series_time",
+    [id],
+  );
   if (!rows.length) throw notFound("That slot");
+  // A series slot removed by hand stays removed when the series is changed.
+  if (rows[0].series_id)
+    await q("INSERT INTO plan_slot_skips (series_id, at) VALUES ($1,$2) ON CONFLICT DO NOTHING", [rows[0].series_id, rows[0].series_time]);
   await audit(req, "calendar.slot_removed", "plan_slot", id, { topic: rows[0].topic });
   res.json({ ok: true });
 });
@@ -248,24 +283,50 @@ scheduleRouter.post("/series", requirePerm("campaigns.manage"), async (req, res)
   res.status(201).json({ series: row });
 });
 
-/** Changing when a series runs replaces its open future slots; slots with a post written stay. */
+/**
+ * Changing when a series runs (days, time, how often, start or end) redoes its open future slots; slots with a post
+ * written, and slots someone moved, stay. Other changes (name, topic, platforms, campaign) are copied onto the open
+ * slots in place, so moved slots stay where they are and removed ones don't come back. Stopping removes its open
+ * future slots. The series row is locked throughout, so the background job can't make slots for it at the same time.
+ */
 scheduleRouter.patch("/series/:id", requirePerm("campaigns.manage"), async (req, res) => {
   const id = intParam(req.params.id);
-  const cur = await one("SELECT * FROM post_series WHERE id=$1", [id]);
-  if (!cur) throw notFound("That series");
   const b = parse(patchOf(seriesBody), req.body);
-  const n = { ...cur, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined)) };
-  if (n.end_day && n.end_day < n.start_day) throw badRequest("end_day: The end can't be before the start.");
   await tx(async (c) => {
+    const cur = await one("SELECT * FROM post_series WHERE id=$1 FOR UPDATE", [id], c);
+    if (!cur) throw notFound("That series");
+    const n = { ...cur, ...Object.fromEntries(Object.entries(b).filter(([, v]) => v !== undefined)) };
+    if (n.end_day && n.end_day < n.start_day) throw badRequest("end_day: The end can't be before the start.");
+    const weekdays = [...new Set(n.weekdays as number[])].sort();
+    const timing =
+      JSON.stringify(weekdays) !== JSON.stringify([...(cur.weekdays as number[])].sort()) ||
+      n.time_of_day !== cur.time_of_day ||
+      n.every_weeks !== cur.every_weeks ||
+      n.start_day !== cur.start_day ||
+      (n.end_day ?? null) !== (cur.end_day ?? null);
+    const stopped = cur.active && !n.active;
+    const started = !cur.active && n.active;
     await q(
       `UPDATE post_series SET name=$2, topic=$3, message=$4, hashtags=$5, platforms=$6, weekdays=$7, time_of_day=$8, every_weeks=$9,
-         start_day=$10, end_day=$11, campaign_id=$12, active=$13, generated_until=NULL, updated_at=now() WHERE id=$1`,
-      [id, n.name, n.topic, n.message, n.hashtags, n.platforms, [...new Set(n.weekdays as number[])].sort(), n.time_of_day, n.every_weeks, n.start_day, n.end_day ?? null, n.campaign_id ?? null, n.active],
+         start_day=$10, end_day=$11, campaign_id=$12, active=$13, generated_until=CASE WHEN $14 THEN NULL ELSE generated_until END, updated_at=now() WHERE id=$1`,
+      [id, n.name, n.topic, n.message, n.hashtags, n.platforms, weekdays, n.time_of_day, n.every_weeks, n.start_day, n.end_day ?? null, n.campaign_id ?? null, n.active, timing || started],
       c,
     );
-    await q("DELETE FROM plan_slots WHERE series_id=$1 AND post_id IS NULL AND at > now()", [id], c);
+    if (stopped) await q("DELETE FROM plan_slots WHERE series_id=$1 AND post_id IS NULL AND at > now()", [id], c);
+    else if (timing) await q("DELETE FROM plan_slots WHERE series_id=$1 AND post_id IS NULL AND at > now() AND series_at IS NULL", [id], c);
+    // What the slots show, where it's still the series' own (a slot someone renamed keeps its name).
+    if (!stopped)
+      await q(
+        `UPDATE plan_slots SET topic = CASE WHEN topic = $2 THEN $3 ELSE topic END,
+           note = CASE WHEN note IS NOT DISTINCT FROM $4 THEN $5 ELSE note END,
+           platforms = CASE WHEN platforms = $6::text[] THEN $7::text[] ELSE platforms END,
+           campaign_id = CASE WHEN campaign_id IS NOT DISTINCT FROM $8::int THEN $9::int ELSE campaign_id END
+         WHERE series_id=$1 AND post_id IS NULL AND at > now()`,
+        [id, cur.name, n.name, cur.topic, n.topic, cur.platforms, n.platforms, cur.campaign_id, n.campaign_id ?? null],
+        c,
+      );
+    if (n.active && (timing || started)) await generateSeriesSlots(id, c);
   });
-  if (n.active) await generateSeriesSlots(id);
   await audit(req, "calendar.series_changed", "post_series", id, b);
   res.json({ series: await one("SELECT * FROM post_series WHERE id=$1", [id]) });
 });
@@ -351,7 +412,9 @@ scheduleRouter.post("/resume", requirePerm("posts.schedule"), async (req, res) =
   let held = 0;
   if (overdue === "hold") {
     const rows = await q<{ id: number }>(
-      `UPDATE posts SET status='approved', next_attempt_at=NULL, last_error='Held after publishing was paused. Schedule it again.', updated_at=now()
+      // The approval-deadline notices start again from a clean slate once it gets a new time (and skip it while held).
+      `UPDATE posts SET status='approved', next_attempt_at=NULL, last_error='Held after publishing was paused. Schedule it again.',
+         deadline_reminded_at=NULL, deadline_missed_at=NULL, updated_at=now()
        WHERE status='scheduled' AND next_attempt_at <= now() RETURNING id`,
     );
     held = rows.length;

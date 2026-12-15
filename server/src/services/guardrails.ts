@@ -124,12 +124,20 @@ const FDA = /\bfda[- ]approved\b/i;
 const DRUG = /\b[a-z]{4,}(?:mab|nib|ciclib|parib|platin|taxel|rubicin|lisib|leucel)\b/gi;
 
 /**
- * Checks post wording against the brand rules and the usual rules for advertising medicines to the public.
- * Pass everything that gets published (title, caption with hashtags). `brandDisclaimer: false` skips the
- * brand-disclaimer check, for callers that report it themselves.
+ * The words as a reader sees them: **bold** markers taken off, styled Unicode letters (𝗯𝗼𝗹𝗱, 𝘪𝘵𝘢𝘭𝘪𝘤, ｆｕｌｌｗｉｄｔｈ,
+ * as bold text is published) folded back to plain ones, and invisible characters removed. So neither bold text nor
+ * pasted fancy letters can hide a word from the compliance check, or keep a disclaimer from counting.
  */
+export function plainText(text: string): string {
+  return text
+    .normalize("NFKC")
+    .replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, "")
+    .replace(/\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*/g, "$1");
+}
+
 /** The topic disclaimers this text needs (its topic is mentioned), whether or not the text already carries them. */
 export function topicDisclaimersFor(text: string, brand: ComplianceBrand): { topic: string; text: string }[] {
+  text = plainText(text);
   const out: { topic: string; text: string }[] = [];
   for (const d of brand.topicDisclaimers ?? []) {
     const topic = d.when.map((w) => found(text, w)).find(Boolean);
@@ -138,7 +146,13 @@ export function topicDisclaimersFor(text: string, brand: ComplianceBrand): { top
   return out;
 }
 
+/**
+ * Checks post wording against the brand rules and the usual rules for advertising medicines to the public.
+ * Pass everything that gets published (title, caption with hashtags). `brandDisclaimer: false` skips the
+ * brand-disclaimer check, for callers that report it themselves. Checked on the plain words (see plainText).
+ */
 export function checkCompliance(text: string, brand: ComplianceBrand, opts: { brandDisclaimer?: boolean } = {}): ComplianceIssue[] {
+  text = plainText(text);
   const out: ComplianceIssue[] = [];
   const push = (i: ComplianceIssue) => {
     // The same words caught by two rules (a banned phrase that is also a claim): keep the first, the stricter one.
@@ -205,10 +219,10 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
   const t = norm(text);
   for (const d of brand.topicDisclaimers ?? []) {
     const topic = d.when.map((w) => found(text, w)).find(Boolean);
-    if (topic && d.text.trim() && !t.includes(norm(d.text)))
+    if (topic && d.text.trim() && !t.includes(norm(plainText(d.text))))
       push({ rule: "topic_disclaimer", level: "block", match: topic, text: `Mentions "${topic}", so it must carry: "${d.text.trim()}"`, add: d.text.trim() });
   }
-  if (opts.brandDisclaimer !== false && brand.requiredDisclaimer.trim() && !t.includes(norm(brand.requiredDisclaimer)))
+  if (opts.brandDisclaimer !== false && brand.requiredDisclaimer.trim() && !t.includes(norm(plainText(brand.requiredDisclaimer))))
     push({ rule: "disclaimer", level: "warn", text: "The brand disclaimer isn't in this post.", add: brand.requiredDisclaimer.trim() });
 
   return out.sort((a, b) => (a.level === b.level ? 0 : a.level === "block" ? -1 : 1));

@@ -304,7 +304,11 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
   const [error, setError] = useState<string | null>(null);
   const [editing, setEditing] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
+  const [editError, setEditError] = useState<string | null>(null);
   const now = Date.now();
+  // A note being changed in place, with text that differs from what's saved.
+  const editingNote = editing !== null ? store.notes.find((n) => n.id === editing) : undefined;
+  const editDirty = !!editingNote && editText.trim() !== editingNote.text;
   const open = store.notes.filter((n) => !n.done);
   const done = store.notes.filter((n) => n.done);
   const list = view === "open" ? open : done;
@@ -400,8 +404,9 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
   }
 
   return (
-    // Notes save as soon as they're added or ticked, so only ask before closing when the new-note box has unsaved text.
-    <Modal title="My notes" onClose={onClose} wide guardInput={text.trim() !== ""}>
+    // Notes save as soon as they're added or ticked, so only ask before closing when there's unsaved text: in the
+    // new-note box, or in a note being changed.
+    <Modal title="My notes" onClose={onClose} wide guardInput={text.trim() !== "" || editDirty}>
       <p className="muted mt0">Your own to-do list: only you can see it.</p>
       <form
         className="notes-add"
@@ -450,17 +455,47 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
                       style={{ gap: 6 }}
                       onSubmit={(e) => {
                         e.preventDefault();
-                        if (editText.trim()) void update(n.id, { text: editText.trim() });
+                        if (!editText.trim()) {
+                          setEditError("Write something, or delete the note with the bin button.");
+                          return;
+                        }
+                        if (editText.trim() !== n.text) void update(n.id, { text: editText.trim() });
                         setEditing(null);
+                        setEditError(null);
                       }}
                     >
-                      <input className="input" style={{ height: 36 }} value={editText} onChange={(e) => setEditText(e.target.value)} aria-label="Edit note" autoFocus />
+                      <input
+                        className="input"
+                        style={{ height: 36 }}
+                        value={editText}
+                        onChange={(e) => {
+                          setEditText(e.target.value);
+                          setEditError(null);
+                        }}
+                        onKeyDown={(e) => {
+                          // Escape here stops changing the note (keeping it as it was), not the whole window.
+                          if (e.key === "Escape") {
+                            e.nativeEvent.stopPropagation();
+                            setEditing(null);
+                            setEditError(null);
+                          }
+                        }}
+                        aria-label="Edit note"
+                        aria-invalid={!!editError || undefined}
+                        aria-describedby={editError ? `note-edit-err-${n.id}` : undefined}
+                        autoFocus
+                      />
                       <Button size="sm" variant="soft" type="submit">
                         Save
                       </Button>
                     </form>
                   ) : (
                     <span className="note-text">{n.text}</span>
+                  )}
+                  {editing === n.id && editError && (
+                    <span className="note-meta" style={{ color: "var(--bad)" }} id={`note-edit-err-${n.id}`} role="alert">
+                      {editError}
+                    </span>
                   )}
                   <span className={`note-meta ${overdue ? "overdue" : ""}`}>
                     {n.done ? `Done ${ago(n.done_at)}` : n.due_at ? `${overdue ? "Overdue · " : "Due "}${fmtBiz(n.due_at)}` : `Added ${ago(n.created_at)}`}
@@ -473,6 +508,7 @@ function NotesModal({ store, onClose }: { store: ReturnType<typeof useNotes>; on
                     onClick={() => {
                       setEditing(n.id);
                       setEditText(n.text);
+                      setEditError(null);
                     }}
                   />
                 )}

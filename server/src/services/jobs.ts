@@ -15,6 +15,7 @@ import { schedulingTick } from "./schedule.js";
 import { processWebhookInbox } from "../routes/webhooks.js";
 import { isRefreshing, isSummarising, refreshTrends } from "./trends.js";
 import { one, q } from "../lib/db.js";
+import { assignWaitingInquiries } from "./leads.js";
 
 const timers: NodeJS.Timeout[] = [];
 // One-off startup runs, kept so stopJobs can cancel them if the app shuts down early.
@@ -106,6 +107,8 @@ export function startJobs() {
   timers.push(setInterval(safe("comments", maybeSyncComments), 10 * 60_000));
   later(safe("comments", maybeSyncComments), 40_000);
   timers.push(setInterval(safe("stuck replies", releaseStuckReplies), 5 * 60_000));
+  // Website and staff-entered inquiries that never got an owner (a restart, or nobody active at the time).
+  timers.push(setInterval(safe("inquiry assignment", assignWaitingInquiries), 5 * 60_000));
   // Messenger and comment deliveries the server didn't finish (it restarted mid-way): handled again.
   timers.push(setInterval(safe("webhook inbox", processWebhookInbox), 60_000));
   later(safe("stuck replies", releaseStuckReplies), 25_000);

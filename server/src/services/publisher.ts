@@ -81,17 +81,25 @@ async function coverFor(video: Row): Promise<PublishMedia["cover"]> {
   };
 }
 
-/** The carousel's other images (uploaded, in order). Missing ones are skipped. */
+/**
+ * The carousel's other images (uploaded, in order). One that's missing fails it: what was approved was the whole
+ * carousel, so it never goes out with images left out.
+ */
 export async function galleryFor(post: Row): Promise<PublishMedia[]> {
   const ids: number[] = post.extra_media_ids ?? [];
   if (!ids.length) return [];
   const out: PublishMedia[] = [];
-  for (const id of ids) {
+  for (const [n, id] of ids.entries()) {
     const m = await mediaFor({ media_id: id }).catch(() => null);
-    if (m?.kind === "image") out.push(m);
+    if (m?.kind !== "image")
+      throw new PlatformError(`Image ${n + 2} of the ${ids.length + 1} in the carousel is missing, so it wasn't posted with images left out. Upload it again or take it off the post, then try again.`);
+    out.push(m);
   }
   return out;
 }
+
+/** Platforms that post the carousel's other images (an Instagram Story shows the first image only). */
+const usesGallery = (platform: PlatformId, post: Row) => platform === "facebook" || (platform === "instagram" && post.ig_format !== "story");
 
 /** The post's image or video, read at most once however many platforms need the bytes. */
 export async function mediaFor(post: Row): Promise<PublishMedia | null> {
@@ -161,7 +169,8 @@ export async function publishOne(post: Row) {
   // newly restricted), or its subtitles came in late. Not sent then: it waits, failed, for a sign-off or a fix.
   const comp = await complianceOf(post);
   if (!comp.cleared) {
-    const why = comp.pending && !comp.blocking ? comp.pendingText! : comp.issues.filter((i) => i.level === "block").map((i) => i.text).slice(0, 2).join(" ");
+    // Only the problems no sign-off covers (a new one since the sign-off, say).
+    const why = comp.pending && !comp.open ? comp.pendingText! : comp.issues.filter((i) => i.level === "block" && !i.signedOff).map((i) => i.text).slice(0, 2).join(" ");
     await q(
       "UPDATE posts SET status='failed', next_attempt_at=NULL, last_error=$2, updated_at=now() WHERE id=$1 AND status='publishing'",
       [post.id, `Held back before publishing: the compliance check blocks it now. ${why} Fix the wording or ask the pharmaceutical team to sign it off, then press Try again.`.slice(0, 1000)],
@@ -174,7 +183,7 @@ export async function publishOne(post: Row) {
       link: `/posts/${post.id}`,
     });
     // Wording that needs a sign-off: the pharmaceutical team is told too (it's in their queue, as held back).
-    if (comp.blocking > 0 && !comp.signoff?.valid)
+    if (comp.open > 0)
       await notify(await usersWithPerm("posts.compliance_signoff", [post.created_by]), {
         kind: "post.compliance",
         level: "warn",
@@ -198,12 +207,17 @@ export async function publishOne(post: Row) {
   let media: PublishMedia | null = null;
   let gallery: PublishMedia[] = [];
   let mediaError: unknown = null;
+  let galleryError: unknown = null;
   try {
     media = await mediaFor(post);
-    if (media?.kind === "image") gallery = await galleryFor(post);
   } catch (err) {
     mediaError = err;
   }
+  if (media?.kind === "image")
+    gallery = await galleryFor(post).catch((err) => {
+      galleryError = err;
+      return [];
+    });
 
   // 1. Each platform on its own: one failing never stops or repeats the others.
   for (const t of targets) {
@@ -240,6 +254,7 @@ export async function publishOne(post: Row) {
     let result: { id: string; url?: string | null; raw?: unknown };
     try {
       if (mediaError) throw mediaError;
+      if (galleryError && usesGallery(t.platform, post)) throw galleryError;
       // This platform's own caption, when the post has one (Post editor → "A different caption for each platform").
       const own = (post.captions as Record<string, string> | null)?.[t.platform]?.trim();
       const text = own ? toFacebookText(own) : baseText;
@@ -382,8 +397,9 @@ async function postingActivity(level: "good" | "bad", message: string) {
 async function holdBlackoutPosts() {
   const blackout = await blackoutOn(phDayOf(Date.now()));
   if (!blackout) return;
+  // Its people are told below, so the approval-deadline check doesn't also send "won't go out on time" for it.
   const held = await q<{ id: number; title: string; created_by: number | null; approved_by: number | null }>(
-    `UPDATE posts SET status='approved', next_attempt_at=NULL, last_error=$1, updated_at=now()
+    `UPDATE posts SET status='approved', next_attempt_at=NULL, last_error=$1, deadline_reminded_at=now(), deadline_missed_at=now(), updated_at=now()
      WHERE status='scheduled' AND NOT (blackout_ok AND blackout_ok_day = (now() AT TIME ZONE 'Asia/Manila')::date)
        AND next_attempt_at <= now() RETURNING id, title, created_by, approved_by`,
     [`Held: today is a no-post date (${blackout.title}). Schedule it again for another day.`],
