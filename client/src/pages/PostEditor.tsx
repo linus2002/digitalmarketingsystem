@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
+import type { ReopenedPost } from "../lib/reopened";
 import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fmtNum, fromBizInput, POST_STATUS, soonTodayPh, toBizInput } from "../lib/format";
@@ -435,6 +436,8 @@ export function PostEditorPage() {
   dirtyRef.current = dirty;
   /** The version the form was loaded from: sent with each save, so a colleague's newer save is never overwritten. */
   const baseAt = useRef<string | null>(null);
+  /** The exact version our own video change gave this post (it went back to draft): taken in as ours when it arrives. */
+  const expectAt = useRef<string | null>(null);
   /** Subtitle lines being corrected and not saved yet (they have their own Save button). */
   const [subsDirty, setSubsDirty] = useState(false);
   const subsDirtyRef = useRef(subsDirty);
@@ -455,6 +458,10 @@ export function PostEditorPage() {
       baseAt.current = post.updated_at;
       setForm(formFrom(post));
       setSchedAt(futureBizInput(post.scheduled_at));
+    } else if (expectAt.current && sameTime(post.updated_at, expectAt.current)) {
+      expectAt.current = null;
+      setLoadedKey(postKey);
+      baseAt.current = post.updated_at;
     } else if (Date.now() - ownChange.current < 15_000) {
       ownChange.current = 0;
       setLoadedKey(postKey);
@@ -474,17 +481,21 @@ export function PostEditorPage() {
   // A video change (cover, subtitles) sent posts back to draft: show this post's new status straight away.
   useEffect(() => {
     if (isNew) return;
-    const onReopened = () => {
-      ownChange.current = Date.now();
+    // Only this post's own new version counts as ours, and only if it was made from the version the form is based on:
+    // a colleague's save in between must still be reported, never taken in under unsaved edits.
+    const onReopened = (e: Event) => {
+      const mine = ((e as CustomEvent<ReopenedPost[] | undefined>).detail ?? []).find((p) => String(p.id) === id);
+      if (mine && baseAt.current && sameTime(mine.before, baseAt.current)) expectAt.current = mine.after;
       void detail.reload();
     };
-    // Also after this page's own video changes (cover, subtitles, listening again): the post's version they produce is
-    // ours, not a colleague's.
+    // A video change that sent nothing back (cover, subtitles, transcript): just shown again. Not counted as ours: the
+    // version that arrives may be a colleague's save, which must still be reported, never taken in under unsaved edits.
+    const onMediaChanged = () => void detail.reload();
     window.addEventListener("posts-reopened", onReopened);
-    window.addEventListener("post-media-changed", onReopened);
+    window.addEventListener("post-media-changed", onMediaChanged);
     return () => {
       window.removeEventListener("posts-reopened", onReopened);
-      window.removeEventListener("post-media-changed", onReopened);
+      window.removeEventListener("post-media-changed", onMediaChanged);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isNew]);
@@ -581,8 +592,14 @@ export function PostEditorPage() {
     ...(!isNew && baseAt.current ? { updated_at: baseAt.current } : {}),
   });
 
-  /** Runs an action; resolves true on success. The form is only marked saved when `saved` is set. */
-  async function run(label: string, fn: () => Promise<unknown>, okMsg?: string, opts: { saved?: boolean; reload?: boolean } = {}): Promise<boolean> {
+  /** The version shown on the page: a sign-off or approval is for that wording, and refused if the post changed since. */
+  const shownAt = () => baseAt.current ?? post?.updated_at ?? "";
+
+  /**
+   * Runs an action; resolves true on success. The form is only marked saved when `saved` is set. `seen`: the action
+   * was for the version shown (shownAt), so a refusal because the post changed just reloads it (nothing typed to keep).
+   */
+  async function run(label: string, fn: () => Promise<unknown>, okMsg?: string, opts: { saved?: boolean; reload?: boolean; seen?: boolean } = {}): Promise<boolean> {
     setBusy(label);
     const sent = formRef.current;
     try {
@@ -594,7 +611,10 @@ export function PostEditorPage() {
       if (opts.reload !== false) await detail.reload();
       return true;
     } catch (e) {
-      if (isStale(e)) keepStale();
+      if (isStale(e)) {
+        if (opts.seen) void detail.reload();
+        else keepStale();
+      }
       toast.err("That didn't work", (e as Error).message);
       return false;
     } finally {
@@ -901,7 +921,7 @@ export function PostEditorPage() {
                               loading={busy === "signoff"}
                               disabled={signoffNote.trim().length < 5 || dirty}
                               onClick={async () => {
-                                if (await run("signoff", () => api(`/posts/${id}/compliance-signoff`, { body: { note: signoffNote.trim() } }), "Wording signed off")) {
+                                if (await run("signoff", () => api(`/posts/${id}/compliance-signoff`, { body: { note: signoffNote.trim(), seen: shownAt() } }), "Wording signed off", { seen: true })) {
                                   setSignoffOpen(false);
                                   setSignoffNote("");
                                 }
@@ -953,7 +973,7 @@ export function PostEditorPage() {
                           variant="primary"
                           loading={busy === "approve"}
                           disabled={dirty || !schedIso || complianceBlocked}
-                          onClick={() => void run("approve", () => api(`/posts/${id}/approve`, { body: { scheduleAt: schedIso, override: allowBlackout } }), "Approved and scheduled")}
+                          onClick={() => void run("approve", () => api(`/posts/${id}/approve`, { body: { scheduleAt: schedIso, override: allowBlackout, seen: shownAt() } }), "Approved and scheduled", { seen: true })}
                         >
                           Approve and schedule
                         </Button>
@@ -964,12 +984,12 @@ export function PostEditorPage() {
                         disabled={dirty || complianceBlocked}
                         onClick={() =>
                           void run("approve-only", async () => {
-                            const r = await api<{ queuedAt?: string | null; queueNote?: string | null }>(`/posts/${id}/approve`, { body: {} });
+                            const r = await api<{ queuedAt?: string | null; queueNote?: string | null }>(`/posts/${id}/approve`, { body: { seen: shownAt() } });
                             if (r.queuedAt) toast.ok("Approved and queued", `It goes out ${fmtBiz(r.queuedAt)} (${BUSINESS_TZ_LABEL}).`);
                             // Approved all the same: a note, not an error.
                             else if (r.queueNote) toast.info("Approved", r.queueNote);
                             else toast.ok("Approved", "Schedule it when you're ready.");
-                          })
+                          }, undefined, { seen: true })
                         }
                       >
                         {/* Says what happens: with automatic queueing on, approving also puts it in the queue. */}
@@ -1232,7 +1252,7 @@ export function PostEditorPage() {
               </button>
             </Alert>
           )}
-          {stale && !serverChanged && <StaleCopy stale={stale} onDone={() => setStale(null)} />}
+          {stale && !serverChanged && <StaleCopy stale={stale} now={form} campaigns={campaigns.data?.campaigns ?? []} onDone={() => setStale(null)} />}
           {post && RESETS_APPROVAL.includes(status) && dirty && contentChanged && (
             <Alert tone="warn" title="Saving will send this post back for approval">
               {status === "in_review" ? "It's being reviewed as it was." : "It was approved as it was."} Any change to the title, text, hashtags, image, video or link needs approval again.
@@ -1927,9 +1947,10 @@ function ComplianceCheck({ issues, onAdd, serverBlocks }: { issues: ComplianceIs
 
 /**
  * What this person had typed when their save was refused (someone else saved first): every field they can copy back
- * into the post (title, text, hashtags, link, each platform's caption), and the media they had picked, as a note.
+ * into the post (title, text, hashtags, link, each platform's caption), and the media they had picked, as a note. So
+ * are the choices they had made that differ from the post now (`now`): platforms, planned time, campaign, Instagram format.
  */
-function StaleCopy({ stale, onDone }: { stale: Form; onDone: () => void }) {
+function StaleCopy({ stale, now, campaigns, onDone }: { stale: Form; now: Form; campaigns: { id: number; name: string }[]; onDone: () => void }) {
   const toast = useToast();
   const copy = (text: string) =>
     void navigator.clipboard.writeText(text).then(
@@ -1949,6 +1970,14 @@ function StaleCopy({ stale, onDone }: { stale: Form; onDone: () => void }) {
     stale.image_url.trim() ? `Image link: ${stale.image_url.trim()}` : "",
     stale.video_url.trim() ? `Video link: ${stale.video_url.trim()}` : "",
   ].filter(Boolean);
+  const plannedAt = fromBizInput(stale.planned);
+  const campaign = campaigns.find((c) => String(c.id) === stale.campaign_id)?.name ?? (stale.campaign_id ? `campaign ${stale.campaign_id}` : "");
+  const choices = [
+    [...stale.platforms].sort().join() !== [...now.platforms].sort().join() ? `platforms: ${stale.platforms.map((p) => PLATFORM[p].label).join(", ")}` : "",
+    stale.planned !== now.planned ? `planned time: ${plannedAt ? fmtBiz(plannedAt) : "none"}` : "",
+    stale.campaign_id !== now.campaign_id ? `campaign: ${campaign || "none"}` : "",
+    stale.ig_format !== now.ig_format && stale.platforms.includes("instagram") ? `Instagram: ${stale.ig_format === "story" ? "Story" : "feed post"}` : "",
+  ].filter(Boolean);
   return (
     <div className="board stackv" style={{ gap: 8 }}>
       <p className="muted mt0">Your changes (not saved). Copy what you need into the post above.</p>
@@ -1963,6 +1992,7 @@ function StaleCopy({ stale, onDone }: { stale: Form; onDone: () => void }) {
         </div>
       ))}
       {media.length > 0 && <p className="note mt0">Media you had picked: {media.join(", ")}. Pick it again above if you still want it.</p>}
+      {choices.length > 0 && <p className="note mt0">You had also picked {choices.join("; ")}. Set them again above if you still want them.</p>}
       <div className="row" style={{ gap: 8 }}>
         <Button size="sm" variant="quiet" onClick={onDone}>
           Done
@@ -1970,4 +2000,9 @@ function StaleCopy({ stale, onDone }: { stale: Form; onDone: () => void }) {
       </div>
     </div>
   );
+}
+
+/** Two saved versions of a post are the same (the database keeps microseconds, the page milliseconds). */
+function sameTime(a: string, b: string) {
+  return Math.abs(new Date(a).getTime() - new Date(b).getTime()) <= 2;
 }

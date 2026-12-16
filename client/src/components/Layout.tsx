@@ -598,6 +598,8 @@ export function Layout() {
 
 const SCROLL_STORE = "scroll-positions";
 const SCROLL_KEEP = 50;
+/** react-router's key for an entry loaded fresh by the browser: shared by all of them, so never stored. */
+const FRESH_KEY = "default";
 
 function readScrolls(): Record<string, number> {
   try {
@@ -616,7 +618,14 @@ function readScrolls(): Record<string, number> {
  * clicks or types themselves. A new page (a link) still starts at the top (the effect in Layout).
  */
 function useScrollMemory(key: string, navType: string) {
-  const positions = useRef<Record<string, number>>(readScrolls());
+  // Read once (lazy init, not on every render). react-router gives every entry the browser loaded fresh (a bookmark, a
+  // link from an email, a reload of such an entry) the same key "default", so that key is never taken from storage
+  // or saved there: it's only remembered for this visit, or every fresh load would jump to some other page's position.
+  const [positions] = useState(() => {
+    const all = readScrolls();
+    delete all[FRESH_KEY];
+    return { current: all };
+  });
   const keyRef = useRef(key);
   // Updated before the browser can fire a scroll event for the new page (e.g. a shorter page clamping the position),
   // so that can't overwrite where the person was on the page they left.
@@ -634,8 +643,10 @@ function useScrollMemory(key: string, navType: string) {
       const keys = Object.keys(all);
       // Only the most recent entries: older ones are dropped.
       for (const k of keys.slice(0, Math.max(0, keys.length - SCROLL_KEEP))) delete all[k];
+      const kept = { ...all };
+      delete kept[FRESH_KEY];
       try {
-        sessionStorage.setItem(SCROLL_STORE, JSON.stringify(all));
+        sessionStorage.setItem(SCROLL_STORE, JSON.stringify(kept));
       } catch {
         // Storage full or blocked: positions are still kept for this visit.
       }

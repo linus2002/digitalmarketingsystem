@@ -323,16 +323,25 @@ export async function clearStaleRuns(batchId?: number) {
  * their slots are freed at once (instead of after STALE_SECONDS, which kept the person from starting AI work anywhere
  * and made "cancel it first" do nothing). Runs from before this was recorded (no host) are cleared too. Runs held by
  * another live process or another machine are left to the normal heartbeat check.
+ * Only runs with no heartbeat for 60 seconds are cleared (a live run beats every 20): in a rolling deploy, or containers
+ * that share a hostname and PID 1, a run with "our" host and pid can still be alive in the other process. Runs that beat
+ * recently are looked at once more a minute later.
  */
-export async function clearDeadRunsAtBoot(): Promise<number> {
+export async function clearDeadRunsAtBoot(again = true): Promise<number> {
   const cleared = await tx(async (c) => {
-    const rows = await q<{ id: number; run_state: StoredRun }>("SELECT id, run_state FROM bot_batches WHERE run_state IS NOT NULL FOR UPDATE", [], c);
-    const dead = rows.filter(({ run_state: r }) => !r.host || (r.host === RUN_HOST && (!r.pid || r.pid === process.pid || !processAlive(r.pid))));
+    const rows = await q<{ id: number; run_state: StoredRun; quiet: boolean }>(
+      "SELECT id, run_state, (run_heartbeat_at IS NULL OR run_heartbeat_at < now() - interval '60 seconds') AS quiet FROM bot_batches WHERE run_state IS NOT NULL FOR UPDATE",
+      [],
+      c,
+    );
+    const dead = rows.filter(({ run_state: r, quiet }) => quiet && (!r.host || (r.host === RUN_HOST && (!r.pid || r.pid === process.pid || !processAlive(r.pid)))));
     if (dead.length) await q("UPDATE bot_batches SET run_state=NULL, run_cancel=false WHERE id = ANY($1::int[])", [dead.map((r) => r.id)], c);
-    return dead;
+    return { dead, waiting: rows.length - dead.length };
   });
-  for (const r of cleared) await logStopped(r.id, r.run_state);
-  return cleared.length;
+  for (const r of cleared.dead) await logStopped(r.id, r.run_state);
+  // This process's own runs keep beating, so the second look never clears them.
+  if (again && cleared.waiting) setTimeout(() => void clearDeadRunsAtBoot(false).catch(() => undefined), 65_000).unref?.();
+  return cleared.dead.length;
 }
 
 export async function runState(batchId: number): Promise<RunState | null> {
@@ -583,29 +592,60 @@ export const withoutNews = (text: string) => text.replace(/<<<NEWS>>>[\s\S]*?(?:
 // Health authorities a post may point people to: any government site (".gov", ".gov.ph", "fda.gov.ph", "doh.gov.ph")
 // and the WHO.
 const TRUSTED_HOST = /(?:^|\.)(?:gov(?:\.[a-z]{2})?|who\.int)$/;
-/** The brand's own web addresses, from its name: "GetMeds" gives getmeds.ph, getmeds.com, getmeds.com.ph and so on. */
-function isBrandHost(host: string, brandName: string): boolean {
-  const slug = brandName.toLowerCase().replace(/[^a-z\d]/g, "");
-  if (slug.length < 3) return false;
-  return new RegExp(`(?:^|\\.)${slug}\\.(?:com|ph|net|org|shop|store|online|app|co|io)(?:\\.ph)?$`).test(host);
-}
 /** All the brand settings a person wrote (its guidelines may give its website, number or a source to cite). */
 export const brandSource = (brand: BrandSettings) =>
   [brand.name, ...brand.doList, brand.voice, brand.audience, brand.requiredDisclaimer, ...brand.topicDisclaimers.map((t) => t.text)].filter(Boolean).join("\n");
-const normContact = (v: string) => {
-  const t = v.replace(/[.,!?;:'")\]]+$/, "").toLowerCase();
-  // Phone numbers compare by their digits; links without the https:// and www. part.
+const trimEnd = (v: string) => v.replace(/[.,!?;:'")\]]+$/, "");
+/** A contact as compared: lower case; links without the https:// and www. part; phone numbers by their digits. */
+export const normContact = (v: string) => {
+  const t = trimEnd(v).toLowerCase();
   return /[a-z@]/.test(t) ? t.replace(/^https?:\/\//, "").replace(/^www\./, "").replace(/\/$/, "") : t.replace(/\D/g, "");
 };
-function contactsIn(text: string): string[] {
-  const found: string[] = [];
-  const keep = (v: string) => (found.push(v), " ");
-  // Emails first (and taken out), so "hello@getmeds.ph" isn't also read as the link "getmeds.ph".
-  const rest = redactContactData(text, { email: keep, phone: keep });
-  for (const m of rest.match(LINK_IN_TEXT) ?? []) found.push(m);
-  return [...new Set(found.map((v) => v.replace(/[.,!?;:'")\]]+$/, "")))]
+/** The real host of a link: no path, no "name@" in front ("https://getmeds.ph@evil.com" goes to evil.com), no port. */
+function hostOf(link: string): string {
+  const authority = link.toLowerCase().replace(/^[a-z][a-z\d+.-]*:\/\//, "").split(/[/?#\\]/)[0];
+  return authority.slice(authority.lastIndexOf("@") + 1).replace(/:\d*$/, "").replace(/^www\./, "").replace(/\.$/, "");
+}
+interface Contact {
+  /** As written in the text. */
+  v: string;
+  /** As compared (normContact). */
+  n: string;
+  kind: "link" | "email" | "phone";
+  /** A link's host, or an email's domain. */
+  host: string;
+}
+function contactsIn(text: string): Contact[] {
+  const found: Contact[] = [];
+  const add = (v: string, kind: Contact["kind"]) => {
+    v = trimEnd(v);
     // A run of digits like "2024-2025" is a year range, not a phone number.
-    .filter((v) => !/^(19|20)\d\d\s*[-–/]?\s*(19|20)\d\d$/.test(v.trim()));
+    if (kind === "phone" && /^(19|20)\d\d\s*[-–/]?\s*(19|20)\d\d$/.test(v.trim())) return;
+    const host = kind === "link" ? hostOf(v) : kind === "email" ? (v.split("@")[1] ?? "").toLowerCase() : "";
+    found.push({ v, n: normContact(v), kind, host });
+  };
+  const email = (m: string) => {
+    const v = m.replace(/^mailto:/i, "");
+    // "https://evil.com/x@getmeds.ph" is a link to evil.com, not an email at getmeds.ph: left for the link check.
+    if (/[/:?#\\]/.test(v.split("@")[0])) return m;
+    add(v, "email");
+    return " ";
+  };
+  // Emails first (and taken out), so "hello@getmeds.ph" isn't also read as the link "getmeds.ph".
+  const rest = redactContactData(text, { email, phone: (m) => (add(m, "phone"), " ") });
+  for (const m of rest.match(LINK_IN_TEXT) ?? []) add(m, "link");
+  const seen = new Set<string>();
+  return found.filter((c) => c.n && !seen.has(c.v) && !!seen.add(c.v));
+}
+/** Whether the source text has this contact whole, not inside a longer one ("getmeds.co" in "getmeds.com.ph"). */
+function wholeIn(source: string, n: string): boolean {
+  if (!n) return false;
+  const esc = n.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  if (/^\d+$/.test(n)) return new RegExp(`(?<!\\d)${esc}(?!\\d)`).test(source);
+  // A site named alone may be followed by a page ("getmeds.ph/promo"); a page may not run on into a longer one.
+  const after = n.includes("/") ? String.raw`(?![a-z\d_%+@-]|[./][^\s])` : String.raw`(?![a-z\d_%+@-]|\.[a-z\d])`;
+  // Not inside a longer name or after a path ("evil.com/getmeds.ph"); "https://" in front is fine.
+  return new RegExp(`(?<![a-z\\d._%+@-])(?<![^/]/)${esc}${after}`).test(source);
 }
 /** True for a phone number (digits only once normalised), false for a link or an email address. */
 export const isPhoneLike = (v: string) => !/[a-z@]/i.test(v);
@@ -618,32 +658,74 @@ export function unsourcedContacts(text: string, source: string, brandName = ""):
 }
 /**
  * Sorts the links, emails and phone numbers in a caption:
- * - unsourced: not in the notes, and not the brand's own site or a health authority's;
- * - checkPage: a page on a known site (the brand's, a health authority's, or one the notes name) that the notes don't
+ * - unsourced: not in the notes, and not a site the notes or brand settings give, or a health authority's;
+ * - lookalike: the unsourced ones that carry the brand's name ("getmeds.co", "getmeds-promo.com") without being an
+ *   address the notes or brand settings give: they look like the brand's own but may not be;
+ * - checkPage: a page on a known site (one the notes or brand settings give, or a health authority's) that they don't
  *   give exactly: the site is right, but someone should open the page to make sure it exists.
- * News-feed text should be taken out of the source first (withoutNews).
+ * The source is the notes (news-feed text taken out first: withoutNews) and the brand settings (brandSource): the
+ * brand's own sites are the ones its settings give, with or without "www.", and their subdomains.
  */
-export function reviewContacts(text: string, source: string, brandName = ""): { unsourced: string[]; checkPage: string[] } {
-  const sourced = contactsIn(source).map(normContact);
-  const known = new Set(sourced);
-  const knownHosts = new Set(sourced.filter((v) => !v.includes("@") && /[a-z]/.test(v)).map((v) => v.split(/[/?#]/)[0]));
-  const lower = source.toLowerCase();
+export function reviewContacts(text: string, source: string, brandName = ""): { unsourced: string[]; checkPage: string[]; lookalike: string[] } {
+  const sourced = contactsIn(source);
+  const known = new Set(sourced.map((c) => c.n));
+  const knownHosts = new Set(sourced.filter((c) => c.kind === "link").map((c) => c.host));
+  const mailHosts = new Set(sourced.filter((c) => c.kind === "email").map((c) => c.host));
+  // "www." dropped where it starts a link, as normContact does, so "www.getmeds.ph" in the notes gives "getmeds.ph".
+  const lower = source.toLowerCase().replace(/(^|[^a-z\d.-])www\./g, "$1");
+  const slug = brandName.toLowerCase().replace(/[^a-z\d]/g, "");
+  const brandish = (h: string) => slug.length >= 3 && h.replace(/[^a-z\d]/g, "").includes(slug);
+  // A subdomain of a known brand site ("shop.getmeds.ph") is the brand's too.
+  const ownHost = (h: string) => knownHosts.has(h) || [...knownHosts].some((k) => brandish(k) && h.endsWith(`.${k}`));
   const unsourced: string[] = [];
   const checkPage: string[] = [];
-  for (const v of contactsIn(text)) {
-    const n = normContact(v);
-    if (known.has(n) || lower.includes(n)) continue;
-    const isLink = !n.includes("@") && /[a-z]/.test(n);
-    const host = isLink ? n.split(/[/?#]/)[0] : "";
-    if (isLink && (knownHosts.has(host) || TRUSTED_HOST.test(host) || isBrandHost(host, brandName))) {
-      if (n !== host) checkPage.push(v);
+  const lookalike: string[] = [];
+  for (const c of contactsIn(text)) {
+    if (known.has(c.n) || wholeIn(lower, c.n)) continue;
+    if (c.kind === "link" && c.host && (ownHost(c.host) || TRUSTED_HOST.test(c.host))) {
+      if (c.n !== c.host) checkPage.push(c.v);
       continue;
     }
     // An email at the brand's own domain is the brand's, but the mailbox itself may be made up: someone checks it.
-    if (n.includes("@") && isBrandHost(n.split("@")[1] ?? "", brandName)) checkPage.push(v);
-    else unsourced.push(v);
+    if (c.kind === "email" && brandish(c.host) && (ownHost(c.host) || mailHosts.has(c.host))) {
+      checkPage.push(c.v);
+      continue;
+    }
+    unsourced.push(c.v);
+    if (c.kind !== "phone" && brandish(c.host)) lookalike.push(c.v);
   }
-  return { unsourced, checkPage };
+  return { unsourced, checkPage, lookalike };
+}
+/**
+ * The links, emails and phone numbers a person put in a caption (compared as normContact gives them): the ones in the
+ * new caption that weren't in the old one, plus the ones already theirs that are still there. The check warns about
+ * these instead of blocking; the rest came from the AI and still block.
+ */
+export function personContactsOf(next: string, prev: string, prevPerson: string[] = []): string[] {
+  const before = new Set(contactsIn(prev).map((c) => c.n));
+  const theirs = new Set(prevPerson);
+  return [...new Set(contactsIn(next).map((c) => c.n).filter((n) => !before.has(n) || theirs.has(n)))];
+}
+/** A person's contacts that are still in a caption the AI rewrote from theirs (an Editor Bot revision). */
+export function keptPersonContacts(text: string, item: { person_contacts?: unknown; caption_by_person?: unknown; caption?: unknown }): string[] {
+  const theirs = personContactsStored(item, String(item.caption ?? ""));
+  const now = new Set(contactsIn(text).map((c) => c.n));
+  return theirs.filter((n) => now.has(n));
+}
+/** What's stored about who typed a caption's contacts; captions saved before that was recorded: all or none. */
+function personContactsStored(item: { person_contacts?: unknown; caption_by_person?: unknown }, caption: string): string[] {
+  if (Array.isArray(item.person_contacts)) return item.person_contacts.map(String);
+  return item.caption_by_person ? contactsIn(caption).map((c) => c.n) : [];
+}
+/** The person_contacts to store when a person saves a new caption over the old one. */
+export function personContactsAfterEdit(next: string, item: { person_contacts?: unknown; caption_by_person?: unknown; caption?: unknown }): string[] {
+  const prev = String(item.caption ?? "");
+  return personContactsOf(next, prev, personContactsStored(item, prev));
+}
+/** Only contacts really in the caption (for values sent back by Undo). */
+export function contactsAlsoIn(text: string, list: string[]): string[] {
+  const now = new Set(contactsIn(text).map((c) => c.n));
+  return [...new Set(list.map(normContact).filter((n) => now.has(n)))];
 }
 
 export async function checkBatch(batchId: number, userId: number | null) {
@@ -692,20 +774,36 @@ export async function checkBatch(batchId: number, userId: number | null) {
       // Links and email addresses the AI made up block the hand-off; something that looks like a phone number is a
       // warning (a long number can also be a date or a code), so a reviewer still has to look at it. The brand's own
       // site, health authorities (fda.gov.ph, doh.gov.ph, who.int) and links in the notes are fine; a link copied from
-      // the news-feed part of the notes is not. A caption a person wrote or edited gets a warning instead of a block:
-      // they put the link there on purpose.
-      const { unsourced: contacts, checkPage } = reviewContacts(caption, `${withoutNews(brief)}\n${brandSource(brand)}`, brand.name);
-      const sure = contacts.filter((c) => !isPhoneLike(c));
+      // the news-feed part of the notes is not. A link or email a person typed into the caption gets a warning instead
+      // of a block (they put it there on purpose); ones the AI wrote still block, even after a person edited the rest.
+      // The title isn't a source: a news idea's title comes from a feed, and an empty one is filled in by the AI.
+      const linkSource = `${withoutNews(`${item.brief ?? ""}\n${item.transcript ?? ""}`)}\n${brandSource(brand)}`;
+      const { unsourced: contacts, checkPage, lookalike } = reviewContacts(caption, linkSource, brand.name);
+      const theirs = new Set(personContactsStored(item, caption));
+      const quote = (l: string[]) => l.map((c) => `"${c}"`).join(", ");
+      const sure = contacts.filter((c) => !isPhoneLike(c) && !lookalike.includes(c));
       const phones = contacts.filter(isPhoneLike);
-      if (sure.length)
-        issues.push(
-          item.caption_by_person
-            ? { level: "warn", text: `Has ${sure.map((c) => `"${c}"`).join(", ")}, which isn't in the notes. Open it to make sure it's right before this goes out.` }
-            : {
-                level: "bad",
-                text: `Has ${sure.map((c) => `"${c}"`).join(", ")}, which isn't in the notes. A person has to check every link and email address: take it out, or add it to the notes if it's right.`,
-              },
-        );
+      const typed = (c: string) => theirs.has(normContact(c));
+      const sureAi = sure.filter((c) => !typed(c));
+      const sureTyped = sure.filter(typed);
+      const likeAi = lookalike.filter((c) => !typed(c));
+      const likeTyped = lookalike.filter(typed);
+      if (sureAi.length)
+        issues.push({
+          level: "bad",
+          text: `Has ${quote(sureAi)}, which isn't in the notes. A person has to check every link and email address: take it out, or add it to the notes if it's right.`,
+        });
+      if (sureTyped.length) issues.push({ level: "warn", text: `Has ${quote(sureTyped)}, which isn't in the notes. Open it to make sure it's right before this goes out.` });
+      if (likeAi.length)
+        issues.push({
+          level: "bad",
+          text: `Has ${quote(likeAi)}, which looks like ${brand.name}'s address but isn't one the notes or brand settings give. Take it out, or add the real address to the notes or brand settings.`,
+        });
+      if (likeTyped.length)
+        issues.push({
+          level: "warn",
+          text: `Has ${quote(likeTyped)}, which looks like ${brand.name}'s address but isn't a known brand address. Make sure it really is the brand's before this goes out.`,
+        });
       if (checkPage.length)
         issues.push({ level: "warn", text: `Has ${checkPage.map((c) => `"${c}"`).join(", ")}. The site is right, but open it to make sure this exact page or address exists.` });
       if (phones.length)
@@ -789,7 +887,7 @@ function styleBlock(style: StyleProfile): string {
 }
 
 /** Problems with a caption the Caption Bot writes again for: off the brief, or well short of the Team rules. */
-function captionProblems(c: { caption: string; keywords: string[] }, brief: string, rules: CaptionRules, known = "", brandName = ""): string[] {
+function captionProblems(c: { caption: string; keywords: string[] }, brief: string, rules: CaptionRules, linkSource = "", brandName = ""): string[] {
   const out: string[] = [];
   const conditions = offBriefConditions(c.caption, brief);
   if (conditions.length) out.push(`It mentions ${conditions.join(", ")}, which the notes don't. This post isn't about that: take it out.`);
@@ -799,8 +897,7 @@ function captionProblems(c: { caption: string; keywords: string[] }, brief: stri
   if (n < rules.words * 0.7) out.push(`It's only ${n} words. Write about ${rules.words} words, using every detail in the notes.`);
   if (c.keywords.length < rules.keywordCount * 0.6)
     out.push(`It has only ${c.keywords.length} search keyword phrases. Work in and list ${rules.keywordCount}, all about this post's topic.`);
-  // A link from the news-feed part of the notes doesn't count as given: the AI is told never to copy those.
-  const contacts = unsourcedContacts(c.caption, `${withoutNews(brief)}\n${known}`, brandName);
+  const contacts = unsourcedContacts(c.caption, linkSource, brandName);
   if (contacts.length) out.push(`It has ${contacts.map((x) => `"${x}"`).join(", ")}, which isn't in the notes. Never make up links, phone numbers or email addresses: take it out.`);
   return out;
 }
@@ -883,8 +980,10 @@ export async function writeCaption(item: Row, opts: { rules?: CaptionRules; batc
   };
 
   let best = await attempt([], 0.75);
-  // The brand's own name and guidelines may give its website or number: those aren't made up.
-  const known = brandSource(brand);
+  // The brand's own name and guidelines may give its website or number: those aren't made up. A link from the
+  // news-feed part of the notes doesn't count as given (the AI is told never to copy those), and nor does the title
+  // (a news idea's title comes from a feed).
+  const known = `${withoutNews(`${notes}\n${transcript}`)}\n${brandSource(brand)}`;
   let problems = best.caption ? captionProblems(best, brief, rules, known, brand.name) : ["It was empty."];
   // One more try when the caption wandered off the brief or fell well short of the Team rules; keep the better one.
   if (problems.length && !opts.signal?.aborted) {
@@ -907,7 +1006,7 @@ async function captionOne(item: Row, rules: CaptionRules) {
     // A new caption makes the last check, and any Editor Bot suggestion made from the old one, out of date.
     await tx(async (db) => {
       const changed = await q(
-        `UPDATE bot_items SET title=$2, caption=$3, keywords=$4, hashtags=$5, caption_error=NULL, caption_by_person=false, issues='[]'::jsonb, updated_at=now()
+        `UPDATE bot_items SET title=$2, caption=$3, keywords=$4, hashtags=$5, caption_error=NULL, caption_by_person=false, person_contacts='[]'::jsonb, issues='[]'::jsonb, updated_at=now()
          WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
         [item.id, item.title?.trim() ? item.title : c.title, c.caption, c.keywords, c.hashtags],
         db,
@@ -1048,7 +1147,12 @@ async function editStep(batchId: number, userId: number, ctl: RunCtl) {
       if (!ok) stillShort++;
       if (s.autoRevise) {
         await tx(async (c) => {
-          const changed = await q("UPDATE bot_items SET caption=$2, caption_by_person=false, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND caption=$3 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id", [item.id, r.text, item.caption], c);
+          // AI text now, but links a person typed and the Editor Bot kept are still theirs.
+          const changed = await q(
+            "UPDATE bot_items SET caption=$2, caption_by_person=false, person_contacts=$4, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND caption=$3 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id",
+            [item.id, r.text, item.caption, JSON.stringify(keptPersonContacts(r.text, item))],
+            c,
+          );
           if (!changed.length) return;
           await q(
             "INSERT INTO content_revisions (bot_item_id, before_text, after_text, results_before, results_after, status, created_by, decided_at) VALUES ($1,$2,$3,$4,$5,'auto',$6,now())",

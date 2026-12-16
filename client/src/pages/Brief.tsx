@@ -52,7 +52,8 @@ interface BriefData {
   updated_at: string;
 }
 interface List {
-  briefs: { id: number; day: string; headline: string; pending: number; updated_at?: string }[];
+  /** written_at: when it was last written (marking a step or deciding an idea doesn't change it). */
+  briefs: { id: number; day: string; headline: string; pending: number; updated_at?: string; written_at?: string | null }[];
   writing: string[];
   today: string;
   /** The last time writing today's brief failed, and why. */
@@ -86,7 +87,8 @@ export function BriefPage() {
   const [starting, setStarting] = useState(false);
   /**
    * Waiting for today's brief: done once it has been seen being written and then isn't any more. before: when today's
-   * brief was last saved before we asked (null = there wasn't one), so a failed rewrite isn't taken for the old one.
+   * brief was last written before we asked (null = there wasn't one), so a failed rewrite isn't taken for the old one.
+   * Deciding an idea or marking a step meanwhile doesn't count: only the write time is compared.
    */
   const [waiting, setWaiting] = useState<{ sawWriting: boolean; since: number; serverSince: string | null; before: string | null } | null>(null);
 
@@ -106,7 +108,11 @@ export function BriefPage() {
       return;
     }
     const row = list.data.briefs.find((b) => b.day === list.data!.today);
-    const fresh = row && (row.updated_at ?? null) !== waiting.before;
+    const writtenAt = row?.written_at ?? null;
+    // Written after the request reached the server (its own clock), or at least not the copy we had before.
+    const fresh =
+      !!writtenAt &&
+      (waiting.serverSince ? Date.parse(writtenAt) >= Date.parse(waiting.serverSince) - 1000 : writtenAt !== waiting.before);
     // Both times are the server's (this computer's clock may be off).
     const failed =
       list.data.failed && waiting.serverSince && Date.parse(list.data.failed.at) >= Date.parse(waiting.serverSince) - 1000 ? list.data.failed : null;
@@ -126,7 +132,7 @@ export function BriefPage() {
   async function writeNow() {
     setStarting(true);
     try {
-      const before = list.data?.briefs.find((x) => x.day === list.data?.today)?.updated_at ?? null;
+      const before = list.data?.briefs.find((x) => x.day === list.data?.today)?.written_at ?? null;
       const since = Date.now();
       const r = await api<{ since?: string }>("/briefs", { body: {} });
       setWaiting({ sawWriting: false, since, serverSince: r?.since ?? null, before });

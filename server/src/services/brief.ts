@@ -5,7 +5,7 @@ import { errMsg, log } from "../lib/logger.js";
 import { getBrand } from "../lib/settings.js";
 import { aiStatus, chatJson } from "./ai.js";
 import { activity, DEFAULT_SCHEDULE, runState, startRun } from "./bots.js";
-import { dayNumber, isBusy, noPostDays, plannedDays, totals, withDbLock, type Totals } from "./digest.js";
+import { dayNumber, isBusy, lockedDays, noPostDays, plannedDays, totals, withDbLock, type Totals } from "./digest.js";
 import { notify, usersWithPerm } from "./notifications.js";
 import { getScheduling, upcomingEvents } from "./schedule.js";
 
@@ -364,12 +364,18 @@ async function aiBrief(s: BriefStats, actions: BriefAction[]): Promise<BriefSumm
 
 const modelName = () => (env.AI_PROVIDER === "anthropic" ? `Claude (${env.CLAUDE_MODEL})` : `Ollama (${env.OLLAMA_MODEL})`);
 const running = new Set<string>();
-export const writingDays = () => [...running];
 /** The last time writing a day's brief failed, and why (cleared when it's written), so the page can say so. */
 const failures = new Map<string, { at: string; error: string }>();
 export const briefFailure = (day: string) => failures.get(day) ?? null;
 /** Any fixed number: the lock for writing a day's brief (the day as 20261215 is the second key). */
 const BRIEF_LOCK_KEY = 727_406;
+/**
+ * Days whose brief is being written by any server copy: this copy's, plus days whose database lock another copy holds
+ * (so the page waits for it, and doesn't show this copy's old failure meanwhile, whichever copy took the request).
+ */
+export async function writingDaysAll(): Promise<string[]> {
+  return [...new Set([...running, ...(await lockedDays(BRIEF_LOCK_KEY))])];
+}
 
 /**
  * Works out and writes the brief for a day and tells the team. Writing it again keeps the decisions already made
@@ -440,7 +446,8 @@ async function writeBrief(day: string, userId: number | null, opts: { notifyTeam
        ON CONFLICT (day) DO UPDATE SET stats=EXCLUDED.stats, summary=EXCLUDED.summary, actions=EXCLUDED.actions,
          written_by=EXCLUDED.written_by, ai_error=EXCLUDED.ai_error, updated_at=now()
        RETURNING id`,
-      [day, JSON.stringify(stats), JSON.stringify(summary), JSON.stringify(actions), writtenBy, aiError, userId],
+      // writtenAt: when it was last written (not when a step was marked), so the page can tell a fresh rewrite apart.
+      [day, JSON.stringify(stats), JSON.stringify({ ...summary, writtenAt: new Date().toISOString() }), JSON.stringify(actions), writtenBy, aiError, userId],
       c,
     );
   });

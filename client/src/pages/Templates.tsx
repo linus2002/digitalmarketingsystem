@@ -73,7 +73,7 @@ export function TemplatesPage() {
         return;
       }
       done = await act("save", () => api<{ needsApproval?: boolean }>(`/templates/${original.id}`, { method: "PATCH", body }), (r) =>
-        (r as { needsApproval?: boolean }).needsApproval ? "Saved: the new wording needs approval" : "Saved",
+        (r as { needsApproval?: boolean }).needsApproval ? "Saved: someone needs to approve it before it can be used" : "Saved",
       );
     } else {
       done = await act("save", () => api("/templates", { body: { name: edit.name, category: edit.category, body: edit.body } }), "Template created as a draft");
@@ -90,7 +90,7 @@ export function TemplatesPage() {
         title="Reply templates"
         sub={
           can("templates.manage")
-            ? "The only wording the assistant sends, and the starting point for team replies. Changing the wording returns a template to draft until someone else on the pharmaceutical team approves it."
+            ? "The only wording the assistant sends, and the starting point for team replies. Changing the wording or category returns a template to draft until someone else on the pharmaceutical team approves it."
             : "Approved wording to start your replies from. Copy one, paste it into your reply, then fill in the details."
         }
         actions={can("templates.manage") && <Button variant="primary" icon="plus" onClick={() => setEdit({ name: "", category: "general", body: "" })}>New template</Button>}

@@ -267,7 +267,15 @@ export function LeadDetailPage() {
       setSuggestNote(null);
     } catch (e) {
       // Moved to someone else meanwhile (e.g. to the pharmaceutical team): the typed words stay on the page to copy.
-      const moved = e instanceof ApiError && (e.status === 403 || e.status === 404);
+      // Only said when a fresh look confirms the owner changed; otherwise the server's own reason is shown.
+      let moved = false;
+      if (e instanceof ApiError && (e.status === 403 || e.status === 404)) {
+        const before = lead.assigned_to ?? null;
+        moved = await api<Detail>(`/leads/${lead.id}`).then(
+          (d) => (d.lead.assigned_to ?? null) !== before,
+          (e2) => e2 instanceof ApiError && (e2.status === 403 || e2.status === 404),
+        );
+      }
       toast.err("The reply wasn't sent", moved ? "This inquiry was moved to someone else. Your reply is kept on the page so you can copy it." : (e as Error).message);
     } finally {
       setBusy(null);

@@ -93,8 +93,11 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   // now, while the session is still open ("app-signing-out" comes before the sign-out request, which waits for these).
   useEffect(() => {
     const clear = (e: Event) => {
-      const waits = (e as CustomEvent<{ waits?: Promise<unknown>[] } | null>).detail?.waits;
+      const detail = (e as CustomEvent<{ waits?: Promise<unknown>[]; flushed?: number } | null>).detail;
+      const waits = detail?.waits;
       const steps = [...gone.current.values()];
+      // Told to lib/auth: if signing out then fails, the person learns these can't be undone any more.
+      if (detail && steps.length) detail.flushed = (detail.flushed ?? 0) + steps.length;
       timers.current.forEach((x) => window.clearTimeout(x.timer));
       timers.current.clear();
       gone.current.clear();

@@ -82,6 +82,10 @@ const maskNameIn = (t: string, name: string | null): string => stripName(t, name
 
 /** Text copied from a masked view: sending it would put ••• or the placeholder in front of the customer. */
 const hasMaskedText = (t: string) => /•••|\[Contact details hidden\]/.test(t);
+/** "[email removed]" / "[phone removed]": what the AI saw instead of contact details, and may echo in a suggestion. */
+const hasRemovedText = (t: string) => /\[(?:email|phone) removed\]/i.test(t);
+const REMOVED_MSG =
+  "This reply still has \"[email removed]\" or \"[phone removed]\" in it (the AI suggestion couldn't see contact details). Replace it with the real detail or reword it, so the customer doesn't get the placeholder.";
 
 /** A message as this viewer may see it. Without reveal, contact details and the person's name are hidden in both directions. */
 function messageBody(m: Row, reveal: boolean, name: string | null): { body: string | null; masked: boolean } {
@@ -414,6 +418,7 @@ leadsRouter.post("/:id/messages", requirePerm("leads.reply"), async (req, res) =
   if (isOptedOut(lead)) throw conflict("This person opted out of messages.");
   if (hasMaskedText(b.body))
     throw new HttpError(422, "This reply has hidden details (•••) in it. Show the contact details and type the real words, so the customer doesn't get the dots.");
+  if (hasRemovedText(b.body)) throw new HttpError(422, REMOVED_MSG);
 
   // Sensitive inquiries: a reply from someone outside the pharmaceutical team waits for their approval.
   // Placeholders ({{name}}, {{business}}…) are kept as typed and filled in when it's approved and sent.
@@ -447,7 +452,9 @@ leadsRouter.post("/:id/messages/:mid/approve", requirePerm("leads.review"), asyn
   // Approved as it is or edited, the text must not hold masked details: copied from a masked view, ••• or
   // "[Contact details hidden]" would go to the customer word for word.
   const draft = await one<{ body_enc: string | null }>("SELECT body_enc FROM lead_messages WHERE id=$1 AND lead_id=$2", [mid, id]);
-  if (hasMaskedText(b.body ?? safeDecrypt(draft?.body_enc ?? null) ?? ""))
+  const approving = b.body ?? safeDecrypt(draft?.body_enc ?? null) ?? "";
+  if (hasRemovedText(approving)) throw new HttpError(422, REMOVED_MSG);
+  if (hasMaskedText(approving))
     throw new HttpError(
       422,
       b.body !== undefined

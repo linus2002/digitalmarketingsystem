@@ -4,7 +4,7 @@ import { one, q, tx, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { fillTemplate, getConsent } from "../lib/settings.js";
 import { DELETE_REQUEST, HUMAN_REQUEST, NO, OPT_OUT, YES } from "./guardrails.js";
-import { addActivity, autoAssign, deliver, isOptedOut, reclassifyLead, systemText } from "./leads.js";
+import { addActivity, autoAssign, deliver, isOptedOut, reclassifyLead, routeFlaggedToPharma, systemText } from "./leads.js";
 
 // A deterministic, template-only assistant for Messenger and Instagram direct messages. It only answers people who
 // message the Page or its linked Instagram account,
@@ -230,7 +230,11 @@ async function answerInbound(ev: InboundEvent, text: string, stored: { lead: Row
       // The quick keyword check first (instant), so a medical question is flagged before anyone can answer it; the
       // slower AI check then refines it.
       await reclassifyLead(lead.id, false);
-      await reclassifyLead(lead.id, true);
+      const cls = await reclassifyLead(lead.id, true);
+      // Newly flagged for a pharmacist (not just "asked for a person"): it goes to the pharmaceutical team, or, if a
+      // manager assigned it by hand, the team and its owner are told a reply now needs approval.
+      if (!fresh.needs_review && cls?.reviewReasons.some((r) => r !== "Asked for a person"))
+        await routeFlaggedToPharma(lead.id).catch((err) => log.error("Routing a flagged inquiry failed", { leadId: lead.id, error: errMsg(err) }));
       if (fresh.status === "closed" || fresh.status === "waiting_customer") await setState(lead.id, { status: "in_progress", closed_at: null });
       if (HUMAN_REQUEST.test(text)) return void (await say(fresh, "bot.human"));
       const last = fresh.last_bot_ack_at ? new Date(fresh.last_bot_ack_at).getTime() : 0;

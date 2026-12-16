@@ -1,3 +1,4 @@
+import { useState } from "react";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { bizToday, BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtCompact, fmtNum, SOURCE_LABEL } from "../lib/format";
@@ -32,6 +33,8 @@ const phDay = (n: number) => {
   return d.toISOString().slice(0, 10);
 };
 const isDay = (v: string) => /^\d{4}-\d{2}-\d{2}$/.test(v);
+/** A date worth asking for: while a year is being typed the box briefly holds years like 0002 or 0202. */
+const usable = (v: string) => isDay(v) && v >= "2000-01-01" && v <= "2100-12-31";
 const shortDay = (x: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short" }).format(new Date(`${x}T00:00:00Z`));
 /** The day n days after a YYYY-MM-DD day. */
 const addDays = (x: string, n: number) => new Date(Date.parse(`${x}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10);
@@ -61,6 +64,10 @@ export function ReportsPage() {
     );
   const setFrom = (f: string) => setRange(f, isDay(rawTo) ? to : "");
   const setTo = (t: string) => setRange(isDay(rawFrom) ? from : "", t);
+  // What each box holds while it's being typed in or cleared (null: the address's date). Only a whole, usable date
+  // goes to the address; leaving the box with anything else shows the address's date (or the default) again.
+  const [draftFrom, setDraftFrom] = useState<string | null>(null);
+  const [draftTo, setDraftTo] = useState<string | null>(null);
   const rangeErr = from > to ? "The start date can't be after the end date." : null;
   // Always the dates shown, so the figures match the boxes whatever the server's own default is.
   const query = { from, to };
@@ -73,6 +80,8 @@ export function ReportsPage() {
   const preset = to === bizToday() ? (["7", "28", "90"] as const).find((n) => from === phDay(-(Number(n) - 1))) : undefined;
   const pickPreset = (n: string) => {
     if (n === "custom") return;
+    setDraftFrom(null);
+    setDraftTo(null);
     setRange(phDay(-(Number(n) - 1)), bizToday());
   };
   const csvQs = new URLSearchParams(Object.entries(query).filter((e): e is [string, string] => !!e[1])).toString();
@@ -112,8 +121,29 @@ export function ReportsPage() {
               ]}
             />
             </div>
-            <TextField label="From" type="date" value={from} max={to || undefined} onChange={(e) => setFrom(e.target.value)} error={rangeErr} />
-            <TextField label="To (included)" type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} />
+            <TextField
+              label="From"
+              type="date"
+              value={draftFrom ?? from}
+              max={to || undefined}
+              onChange={(e) => {
+                setDraftFrom(e.target.value);
+                if (usable(e.target.value)) setFrom(e.target.value);
+              }}
+              onBlur={() => setDraftFrom(null)}
+              error={rangeErr}
+            />
+            <TextField
+              label="To (included)"
+              type="date"
+              value={draftTo ?? to}
+              min={from || undefined}
+              onChange={(e) => {
+                setDraftTo(e.target.value);
+                if (usable(e.target.value)) setTo(e.target.value);
+              }}
+              onBlur={() => setDraftTo(null)}
+            />
             {rangeErr ? (
               <span className="btn btn-soft ctl-offset" style={{ opacity: 0.5, cursor: "not-allowed" }} aria-disabled="true">
                 <Icon name="download" />

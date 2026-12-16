@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, type Location } from "react-router-dom";
-import { api, ApiError, setKnownRole } from "./api";
+import { api, ApiError, setKnownRole, setKnownUser } from "./api";
 import { flushNoteDeletes, flushNotificationClears } from "./noteDeletes";
 import { Button, Modal } from "../components/ui";
 
@@ -25,6 +25,8 @@ const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
 /** Detail of the "app-signing-out" event: listeners (the toasts' Undo steps) add what they're still sending. */
 export interface SigningOutDetail {
   waits: Promise<unknown>[];
+  /** How many changes held back by Undo were made now (their Undo buttons are gone). */
+  flushed?: number;
 }
 
 export interface User {
@@ -67,13 +69,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   /** Ending the session right now (sending what's left, then signing out on the server). */
   const [ending, setEnding] = useState(false);
   /** Signing out on the server failed: the person is still signed in. `left`: the page they were on, already left. */
-  const [outFailed, setOutFailed] = useState<{ left: Location | null } | null>(null);
+  /** `flushed`: changes held back by Undo were made on the way, so they can't be undone any more. */
+  const [outFailed, setOutFailed] = useState<{ left: Location | null; flushed: boolean } | null>(null);
   const userRef = useRef<User | null>(null);
   userRef.current = user;
+  const expiredRef = useRef(sessionExpired);
+  expiredRef.current = sessionExpired;
   const navigate = useNavigate();
   const loc = useLocation();
   // What the server says this person may do is compared on every answer (lib/api).
   useEffect(() => setKnownRole(user?.role ?? null), [user?.role]);
+  // And whose session answers: someone else signing in in another tab shows on the next answer (lib/api).
+  useEffect(() => setKnownUser(user?.id ?? null), [user?.id]);
   // Signed out: the next pages may ask before leaving again.
   useEffect(() => {
     if (!user) leavingNow = false;
@@ -115,24 +122,27 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Sends what this session still owes (changes held back by Undo messages, deleted notes, cleared notifications),
    * then ends the session on the server. False when the server couldn't be reached (tried twice).
    */
-  const endSession = useCallback(async (): Promise<boolean> => {
-    const detail: SigningOutDetail = { waits: [] };
+  const endSession = useCallback(async (): Promise<{ ok: boolean; flushed: boolean }> => {
+    const detail: SigningOutDetail = { waits: [], flushed: 0 };
     // Messages with Undo go now, and the change each one held back is made, while this session can still make it.
     window.dispatchEvent(new CustomEvent<SigningOutDetail>("app-signing-out", { detail }));
     detail.waits.push(flushNoteDeletes(), flushNotificationClears());
     // Not forever: a hung request mustn't keep someone from signing out.
     await Promise.race([Promise.allSettled(detail.waits), wait(8000)]);
+    const flushed = (detail.flushed ?? 0) > 0;
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await api("/auth/logout", { method: "POST" });
-        return true;
+        return { ok: true, flushed };
       } catch (e) {
         // Already signed out on the server: that's what was wanted.
-        if (e instanceof ApiError && e.status === 401) return true;
+        if (e instanceof ApiError && e.status === 401) return { ok: true, flushed };
         if (attempt === 0) await wait(700);
       }
     }
-    return false;
+    // The server already said the session ended (the "sign in again" dialog): there's nothing left to end there, so
+    // signing out here is enough, even when the server can't be reached now.
+    return { ok: expiredRef.current, flushed };
   }, []);
 
   /**
@@ -146,9 +156,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       outRef.current = true;
       setEnding(true);
       try {
-        if (!(await endSession())) {
+        const ended = await endSession();
+        if (!ended.ok) {
           // Still signed in on the server (the cookie still works): don't pretend otherwise.
-          setOutFailed({ left });
+          setOutFailed({ left, flushed: ended.flushed });
           return;
         }
         // Signed out. Off the page first (it can't ask "Leave without saving?" now: the person already agreed, or it's
@@ -215,6 +226,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (outRef.current) return;
     try {
       const r = await api<{ user: User }>("/auth/me");
+      // Signed out (or signing out) while waiting: the answer is from before, so it mustn't bring the person back.
+      if (outRef.current || leavingNow || !userRef.current) return;
       const cur = userRef.current;
       // Someone else signed in (in another tab: the session is shared). Their account isn't shown on this person's
       // page: a fresh start at home, with nothing of the previous page carried over.
@@ -225,7 +238,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setUser(r.user);
     } catch (e) {
       // Signed out meanwhile: ask to sign in again over the page, as when any other request finds the session over.
-      if (e instanceof ApiError && e.status === 401 && userRef.current) setSessionExpired(true);
+      if (e instanceof ApiError && e.status === 401 && userRef.current && !outRef.current && !leavingNow) setSessionExpired(true);
     }
   }, []);
 
@@ -243,11 +256,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const onDenied = check(60_000);
     const onFocus = check(5 * 60_000);
     const onVisible = () => document.visibilityState === "visible" && onFocus();
+    // Someone else's session answered (they signed in in another tab): a fresh start at home, as in refresh. Not while
+    // this tab is signing out: its own sign-out sorts that out.
+    const onUser = () => {
+      if (userRef.current && !outRef.current && !leavingNow) reloadHome();
+    };
+    window.addEventListener("user-changed", onUser);
     window.addEventListener("role-changed", onRole);
     window.addEventListener("permission-denied", onDenied);
     window.addEventListener("focus", onFocus);
     document.addEventListener("visibilitychange", onVisible);
     return () => {
+      window.removeEventListener("user-changed", onUser);
       window.removeEventListener("role-changed", onRole);
       window.removeEventListener("permission-denied", onDenied);
       window.removeEventListener("focus", onFocus);
@@ -283,6 +303,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
             We couldn't reach the server, so you're still signed in on this computer. Check your connection and try again. If you're on a shared computer,
             don't leave until you've signed out.
           </p>
+          {outFailed.flushed && (
+            <p style={{ margin: "8px 0 0" }}>
+              Changes that were waiting with an Undo button were sent before signing out, so they can't be undone from here any more.
+            </p>
+          )}
         </Modal>
       )}
     </Ctx.Provider>

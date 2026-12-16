@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { reopenedNotice } from "../lib/reopened";
+import { reopenedNotice, type ReopenedPost } from "../lib/reopened";
 import { api } from "../lib/api";
 import { fmtTime, frameFile, scanVideo, videoSize, type Scan } from "../lib/thumbnailBot";
 import { Icon } from "./Icons";
@@ -37,8 +37,8 @@ export function VideoCover({ videoId, videoName, autoRun, disabled }: { videoId:
   useEffect(() => () => abort.current?.abort(), []);
 
   async function save(next: Cover) {
-    const r = await api<{ cover: Cover; reopened?: number }>(`/media/${videoId}/cover`, { method: "PUT", body: next });
-    reopenedNotice(toast, r.reopened);
+    const r = await api<{ cover: Cover; reopened?: number; reopenedPosts?: ReopenedPost[] }>(`/media/${videoId}/cover`, { method: "PUT", body: next });
+    reopenedNotice(toast, r.reopened, r.reopenedPosts);
     setCover(r.cover);
   }
 

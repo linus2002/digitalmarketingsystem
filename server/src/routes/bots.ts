@@ -18,11 +18,13 @@ import {
   checkBatch,
   clearStaleRuns,
   closePendingRevisions,
+  contactsAlsoIn,
   DEFAULT_SCHEDULE,
   getRules,
   getStyle,
   handOff,
   loadBatch,
+  personContactsAfterEdit,
   plannedItems,
   postOutcomes,
   runState,
@@ -317,20 +319,23 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
       time_locked: z.boolean().optional(),
       // Undo and similar: only change the post if its caption is still this one (else someone changed it meanwhile).
       expect_caption: z.string().max(5000).nullable().optional(),
-      // Undo of a Rewrite: the caption goes back to whoever wrote it before (a person, or the Caption Bot).
+      // Undo of a Rewrite: the caption goes back to whoever wrote it before (a person, or the Caption Bot), with the
+      // links and emails a person had typed into it (null: from before that was recorded).
       by_person: z.boolean().optional(),
+      person_contacts: z.array(z.string().max(500)).max(100).nullable().optional(),
     }),
     req.body,
   );
-  const { expect_caption: expect, by_person: byPerson, ...rest } = b;
-  const norm = (t: unknown) => String(t ?? "").trim();
-  const changedMsg = "Someone changed this caption since, so nothing was changed. Check the post and edit it by hand if you still need to.";
-  if (expect !== undefined && norm(expect) !== norm(item.caption)) throw conflict(changedMsg);
-  // An uploaded file replaces any link, and sets the media type from the file itself.
+  // An uploaded file replaces any link, and sets the media type from the file itself (before the fields to save are
+  // taken from the body).
   if (b.media_id) {
     b.media_type = await uploadedKind(b.media_id);
     b.media_url = null;
   }
+  const { expect_caption: expect, by_person: byPerson, person_contacts: personSent, ...rest } = b;
+  const norm = (t: unknown) => String(t ?? "").trim();
+  const changedMsg = "Someone changed this caption since, so nothing was changed. Check the post and edit it by hand if you still need to.";
+  if (expect !== undefined && norm(expect) !== norm(item.caption)) throw conflict(changedMsg);
   const set: string[] = [];
   const params: unknown[] = [id];
   for (const [k, v] of Object.entries(rest)) {
@@ -350,8 +355,14 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   // A new caption: an old "couldn't write it" message no longer applies, and Editor Bot suggestions made from the old
   // caption are closed (below), so the Editor step checks this one afresh.
   const captionChanged = b.caption !== undefined && (b.caption ?? "").trim() !== String(item.caption ?? "").trim();
-  // A caption a person typed: the batch check warns about its links instead of blocking them (they're on purpose).
-  if (captionChanged && b.caption?.trim()) set.push("caption_error=NULL", `caption_by_person=${byPerson === false ? "false" : "true"}`);
+  // A caption a person typed: the batch check warns about the links and emails they added instead of blocking them
+  // (they're on purpose). Ones the AI wrote and the person left in still block. Undo puts back what was stored before.
+  if (captionChanged && b.caption?.trim()) {
+    const theirs =
+      personSent === null ? null : personSent !== undefined ? contactsAlsoIn(b.caption, personSent) : byPerson === false ? [] : personContactsAfterEdit(b.caption, item);
+    params.push(JSON.stringify(theirs));
+    set.push("caption_error=NULL", `caption_by_person=${byPerson === false ? "false" : "true"}`, `person_contacts=$${params.length}::jsonb`);
+  }
   if (set.length) {
     await tx(async (c) => {
       let guard = "";
@@ -410,8 +421,8 @@ botsRouter.post("/items/:id/caption", edit, aiRateLimit(20, 15), oneAtATime("bot
   await assertNotRunning(item.batch_id);
   const saved = await tx(async (db) => {
     const row = await one(
-      `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, caption_by_person=false, issues='[]'::jsonb,
-              last_edited_by=$6, updated_at=now()
+      `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, caption_by_person=false, person_contacts='[]'::jsonb,
+              issues='[]'::jsonb, last_edited_by=$6, updated_at=now()
        WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL AND caption IS NOT DISTINCT FROM $7 RETURNING id`,
       [id, c.caption, c.keywords, c.hashtags, c.title, req.user!.id, item.caption ?? null],
       db,

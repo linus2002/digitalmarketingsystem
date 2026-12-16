@@ -386,7 +386,7 @@ export async function hideComment(id: number, userId: number): Promise<{ dryRun:
       throw metaFail(err);
     }
   }
-  await q("UPDATE social_comments SET status='hidden', handled_by=$2, handled_at=now(), error=NULL WHERE id=$1", [id, userId]);
+  await q("UPDATE social_comments SET status='hidden', handled_by=$2, handled_at=now(), error=NULL, hidden_event_at=now() WHERE id=$1", [id, userId]);
   return { dryRun: env.MESSENGER_DRY_RUN };
 }
 
@@ -408,16 +408,30 @@ export async function markCommentRemoved(platform: CommentPlatform, externalId: 
   return r.length > 0;
 }
 
-/** Hidden on Facebook itself (by someone in Meta Business Suite): it leaves the open inbox as hidden. */
-export async function markCommentHidden(platform: CommentPlatform, externalId: string): Promise<void> {
-  await q("UPDATE social_comments SET status='hidden', handled_at=COALESCE(handled_at, now()) WHERE platform=$1 AND external_id=$2 AND status='open'", [platform, externalId]);
+/**
+ * Hidden on Facebook itself (by someone in Meta Business Suite): it leaves the open inbox as hidden. `at` is when it
+ * happened: a hide older than the last hide/unhide applied (a retried delivery) is ignored. The time is recorded
+ * even when the status doesn't change, so an older event arriving later can't undo it.
+ */
+export async function markCommentHidden(platform: CommentPlatform, externalId: string, at: Date = new Date()): Promise<void> {
+  await q(
+    `UPDATE social_comments SET hidden_event_at=$3,
+       status=CASE WHEN status='open' THEN 'hidden' ELSE status END,
+       handled_at=CASE WHEN status='open' THEN COALESCE(handled_at, now()) ELSE handled_at END
+     WHERE platform=$1 AND external_id=$2 AND (hidden_event_at IS NULL OR hidden_event_at <= $3)`,
+    [platform, externalId, at],
+  );
 }
 
-/** Unhidden on Facebook itself: back in the open inbox (unless it was answered or deleted meanwhile). */
-export async function markCommentUnhidden(platform: CommentPlatform, externalId: string): Promise<void> {
+/** Unhidden on Facebook itself: back in the open inbox (unless it was answered or deleted meanwhile, or hidden again later). */
+export async function markCommentUnhidden(platform: CommentPlatform, externalId: string, at: Date = new Date()): Promise<void> {
   await q(
-    "UPDATE social_comments SET status='open', handled_by=NULL, handled_at=NULL WHERE platform=$1 AND external_id=$2 AND status='hidden' AND removed_at IS NULL",
-    [platform, externalId],
+    `UPDATE social_comments SET hidden_event_at=$3,
+       status=CASE WHEN status='hidden' AND removed_at IS NULL THEN 'open' ELSE status END,
+       handled_by=CASE WHEN status='hidden' AND removed_at IS NULL THEN NULL ELSE handled_by END,
+       handled_at=CASE WHEN status='hidden' AND removed_at IS NULL THEN NULL ELSE handled_at END
+     WHERE platform=$1 AND external_id=$2 AND (hidden_event_at IS NULL OR hidden_event_at <= $3)`,
+    [platform, externalId, at],
   );
 }
 

@@ -51,9 +51,12 @@ async function logAttempt(postId: number, attempt: number, status: string, messa
   }
 }
 
+/** Where a post with no platforms goes. The compliance check (complianceOf) uses the same, so its sign-off still covers it. */
+export const DEFAULT_TARGETS: PlatformId[] = ["facebook"];
+
 /** Posts made before platforms existed (and by the bots) go to Facebook. */
 export async function ensureTargets(postId: number) {
-  await q("INSERT INTO post_targets (post_id, platform) SELECT $1, 'facebook' WHERE NOT EXISTS (SELECT 1 FROM post_targets WHERE post_id=$1)", [postId]);
+  await q("INSERT INTO post_targets (post_id, platform) SELECT $1, unnest($2::text[]) WHERE NOT EXISTS (SELECT 1 FROM post_targets WHERE post_id=$1)", [postId, DEFAULT_TARGETS]);
 }
 
 const MIME_BY_EXT: Record<string, string> = {

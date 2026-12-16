@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { reopenedNotice } from "../lib/reopened";
+import { reopenedNotice, type ReopenedPost } from "../lib/reopened";
 import { api } from "../lib/api";
 import { fmtTime } from "../lib/thumbnailBot";
 import { Icon } from "./Icons";
@@ -77,8 +77,8 @@ export function VideoSubtitles({ videoId, disabled, onDirty }: { videoId: number
   async function save(body: { on?: boolean; style?: Style; cues?: Cue[] | null }, done?: string) {
     setBusy(true);
     try {
-      const r = await api<State & { reopened?: number }>(`/media/${videoId}/subtitles`, { method: "PUT", body });
-      reopenedNotice(toast, r.reopened);
+      const r = await api<State & { reopened?: number; reopenedPosts?: ReopenedPost[] }>(`/media/${videoId}/subtitles`, { method: "PUT", body });
+      reopenedNotice(toast, r.reopened, r.reopenedPosts);
       setS(r);
       // Lines being corrected stay as typed when only the style or the on/off switch changed.
       if (body.cues !== undefined || !editingRef.current) setLines(r.cues);
@@ -94,8 +94,8 @@ export function VideoSubtitles({ videoId, disabled, onDirty }: { videoId: number
   async function listenAgain() {
     setBusy(true);
     try {
-      const r = await api<{ reopened?: number }>(`/media/${videoId}/transcript`, { method: "PUT", body: { listen: true } });
-      reopenedNotice(toast, r.reopened);
+      const r = await api<{ reopened?: number; reopenedPosts?: ReopenedPost[] }>(`/media/${videoId}/transcript`, { method: "PUT", body: { listen: true } });
+      reopenedNotice(toast, r.reopened, r.reopenedPosts);
       toast.ok("Listening again", "The subtitle lines appear here when it's done (a few minutes).");
       setPoll((n) => n + 1);
     } catch (e) {

@@ -161,8 +161,19 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
   text = plainText(text);
   const out: ComplianceIssue[] = [];
   const push = (i: ComplianceIssue) => {
-    // The same words caught by two rules (a banned phrase that is also a claim): keep the first, the stricter one.
-    if (i.match && out.some((o) => o.match?.toLowerCase() === i.match!.toLowerCase())) return;
+    // A missing topic disclaimer is its own problem whatever else caught the same word: one per disclaimer required.
+    if (i.rule === "topic_disclaimer") {
+      if (!out.some((o) => o.rule === i.rule && o.match?.toLowerCase() === i.match?.toLowerCase() && o.add === i.add)) out.push(i);
+      return;
+    }
+    // The same words caught by two rules (a banned phrase that is also a claim): one issue, the stricter one.
+    if (i.match) {
+      const n = out.findIndex((o) => o.rule !== "topic_disclaimer" && o.match?.toLowerCase() === i.match!.toLowerCase());
+      if (n >= 0) {
+        if (out[n].level === "warn" && i.level === "block") out[n] = i;
+        return;
+      }
+    }
     if (!i.match && out.some((o) => o.rule === i.rule)) return;
     out.push(i);
   };
@@ -259,20 +270,24 @@ const EMAIL_IN_TEXT = /[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/gi;
 /*
  * Phone numbers by their shape, not just "a run of digits", so promos, opening hours, codes and dates aren't read as
  * phones (and masked or flagged). Counted:
- *   "0917 123 4567", "09171234567", "0917-123-4567", "+63 917 123 4567"  Philippine mobiles
+ *   "0917 123 4567", "09171234567", "0917-123-4567", "0917 1234 567",   Philippine mobiles, with or without the 0
+ *   "+63 917 123 4567", "917 123 4567", "9171234567"
  *   "(02) 8123-4567", "032 234 5678"                                      landlines with an area code
  *   "8123-4567", "8123 4567"                                              local landlines
  *   "+44 20 7946 0958", "+1 (555) 123-4567"                               international, with + and a country code
- * Not counted: "11.11-12.12" (a sale), "8.00-22.00" / "8:00-22:00" (hours), "100 200 300", "FR-4000001234" (a
+ *   "639171234567", any other run of 10 to 13 digits                     (a missed phone leaks, so these count)
+ * Several in a row count each ("09171234567/09187654321", "…, …"), and so does a hashtag ("#09171234567").
+ * Not counted: "11.11-12.12" (a sale), "8.00-22.00" / "8:00-22:00" (hours), "100 200 300", "FR-4000001234567" (a
  * registration code: letters before it), "2024-2025-2026" and "2024-2025" (years), "20251215" (a date), "100 mg".
  */
-const PHONE_BEFORE = String.raw`(?<![\p{L}\p{N}_./#\-])`;
-const PHONE_AFTER = String.raw`(?![\p{L}\p{N}_]|[.:/\-]\d)`;
+const PHONE_BEFORE = String.raw`(?<![\p{L}\p{N}_.\-])`;
+const PHONE_AFTER = String.raw`(?![\p{L}\p{N}_]|[.:\-]\d)`;
 const PHONE_SHAPES = [
-  String.raw`(?:\+?\(?63\)?[\s.\-]?|\(?0)9\d{2}\)?[\s.\-]?\d{3}[\s.\-]?\d{4}`, // PH mobile: 09xx / +639xx
+  String.raw`(?:\+?\(?63\)?[\s.\-]?|\(?0)?9\d{2}\)?(?:[\s.\-]?\d){7}`, // PH mobile: 09xx / +639xx / 9xx, 7 digits in any grouping
   String.raw`\+\d{1,3}(?:[\s.\-]?\(?\d{1,4}\)?){1,4}[\s.\-]?\d{2,4}`, // international: +CC …
   String.raw`(?:\(0?\d{1,4}\)|0\d{1,3})[\s\-]?\d{3,4}[\s\-]?\d{4}`, // landline with area code
   String.raw`[2-9]\d{2,3}[\s\-]\d{4}`, // local landline
+  String.raw`\d{10,13}`, // any other long run of digits
 ];
 const PHONE_IN_TEXT = new RegExp(`${PHONE_BEFORE}(?:${PHONE_SHAPES.join("|")})${PHONE_AFTER}`, "gu");
 const digitCount = (v: string) => v.replace(/\D/g, "").length;

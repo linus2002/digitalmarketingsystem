@@ -6,7 +6,7 @@ import { forbidden, intParam, notFound, parse } from "../lib/http.js";
 import { errMsg, log } from "../lib/logger.js";
 import { requirePerm, userCan } from "../middleware/auth.js";
 import { aiRateLimit } from "../middleware/aiLimit.js";
-import { approveIdeas, briefFailure, createBrief, decideAction, phToday, writingDays } from "../services/brief.js";
+import { approveIdeas, briefFailure, createBrief, decideAction, phToday, writingDaysAll } from "../services/brief.js";
 
 // The morning brief: read by everyone who sees reports; post ideas are approved by people who can run the AI bots.
 
@@ -16,13 +16,15 @@ const approve = requirePerm("reports.view", "content.generate", "posts.edit");
 
 briefsRouter.get("/", view, async (_req, res) => {
   const rows = await q(
-    `SELECT id, to_char(day, 'YYYY-MM-DD') AS day, summary->>'headline' AS headline, updated_at,
+    `SELECT id, to_char(day, 'YYYY-MM-DD') AS day, summary->>'headline' AS headline, updated_at, summary->>'writtenAt' AS written_at,
             (SELECT count(*) FROM jsonb_array_elements(actions) a WHERE a->>'status' = 'pending')::int AS pending
      FROM briefs ORDER BY day DESC LIMIT 60`,
   );
   // failed: the last time writing today's brief failed (on this server copy), so the page can say so instead of waiting.
+  // Not while any copy is writing it again: that run decides.
   const today = phToday();
-  res.json({ briefs: rows, writing: writingDays(), today, failed: briefFailure(today) });
+  const writing = await writingDaysAll();
+  res.json({ briefs: rows, writing, today, failed: writing.includes(today) ? null : briefFailure(today) });
 });
 
 briefsRouter.get("/:id", view, async (req, res) => {
@@ -31,7 +33,7 @@ briefsRouter.get("/:id", view, async (req, res) => {
     [intParam(req.params.id)],
   );
   if (!row) throw notFound("Morning brief");
-  res.json({ brief: row, writing: writingDays() });
+  res.json({ brief: row, writing: await writingDaysAll() });
 });
 
 /** Writes (or rewrites) today's brief now, in the background. */
@@ -40,7 +42,7 @@ briefsRouter.post("/", requirePerm("analytics.sync"), aiRateLimit(6, 60), async 
   // since: this server's clock when the request came in, so the page compares a failure's time with the server's own
   // (a computer clock that's off would otherwise hide a failure, or show an older one).
   const since = new Date().toISOString();
-  if (writingDays().includes(day)) return void res.status(202).json({ day, started: false, since });
+  if ((await writingDaysAll()).includes(day)) return void res.status(202).json({ day, started: false, since });
   void createBrief(day, req.user!.id, { notifyTeam: false }).catch((err) => log.error("Morning brief failed", { day, error: errMsg(err) }));
   await audit(req, "report.brief_written", "brief", day);
   res.status(202).json({ day, started: true, since });

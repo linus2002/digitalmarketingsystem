@@ -101,6 +101,8 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   // The role the server sees now. The app compares it with the one it loaded at sign-in and reloads the signed-in
   // user when it changed (an administrator changed it meanwhile), so it stops offering things the role can't do.
   res.setHeader("X-User-Role", user.role);
+  // Who the session belongs to now: another person signing in in another tab (the cookie is shared) shows at once.
+  res.setHeader("X-User-Id", String(user.id));
   // A password an administrator set: only the account routes (who am I, change password, sign out) work until the
   // person picks their own, so a password someone else knows is never used for real work.
   if (req.user.mustChangePassword && !req.originalUrl.startsWith("/api/auth/")) throw new HttpError(403, "Choose your own password first (Your account).");

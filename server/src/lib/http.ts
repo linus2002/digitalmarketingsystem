@@ -75,16 +75,17 @@ export function friendlyIssue(issue: z.core.$ZodIssue | undefined, input?: unkno
   if (!issue) return "Something in the form isn't right. Check it and try again.";
   if (!ZOD_DEFAULT.test(issue.message)) return issue.message;
   const label = fieldLabel(issue.path) || "This";
-  const i = issue as z.core.$ZodIssue & { origin?: string; minimum?: number | bigint; maximum?: number | bigint; format?: string; input?: unknown; keys?: string[] };
+  const i = issue as z.core.$ZodIssue & { origin?: string; minimum?: number | bigint; maximum?: number | bigint; format?: string; input?: unknown; keys?: string[]; inclusive?: boolean };
   switch (i.code) {
     case "too_small":
       if (i.origin === "string") return Number(i.minimum) <= 1 ? `${label} can't be empty.` : `${label} needs at least ${i.minimum} characters.`;
       if (i.origin === "array" || i.origin === "set") return Number(i.minimum) <= 1 ? `${label}: pick at least one.` : `${label}: pick at least ${i.minimum}.`;
-      return `${label} must be at least ${i.minimum}.`;
+      // inclusive false: the bound itself isn't allowed (e.g. .positive() is "more than 0").
+      return i.inclusive === false ? `${label} must be more than ${i.minimum}.` : `${label} must be at least ${i.minimum}.`;
     case "too_big":
       if (i.origin === "string") return `${label} is too long (up to ${i.maximum} characters).`;
       if (i.origin === "array" || i.origin === "set") return `${label}: up to ${i.maximum} at a time.`;
-      return `${label} must be at most ${i.maximum}.`;
+      return i.inclusive === false ? `${label} must be less than ${i.maximum}.` : `${label} must be at most ${i.maximum}.`;
     case "invalid_type": {
       // zod 4 doesn't keep the value in the issue: look it up in what was sent, or read zod's "received undefined".
       const missing =

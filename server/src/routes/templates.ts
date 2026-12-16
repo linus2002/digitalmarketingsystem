@@ -32,14 +32,20 @@ templatesRouter.post("/", requirePerm("templates.manage"), async (req, res) => {
   res.status(201).json({ template: t });
 });
 
-/** A wording change returns the template to draft: only approved wording is ever sent. Renaming doesn't. */
+/**
+ * A wording or category change returns the template to draft: only approved wording is ever sent, and only for the
+ * kind of question it was approved for (the category decides where it's offered). Renaming doesn't.
+ */
 templatesRouter.patch("/:id", requirePerm("templates.manage"), async (req, res) => {
   const id = intParam(req.params.id);
   const b = parse(patchOf(body), req.body);
-  const before = await one("SELECT body, status FROM response_templates WHERE id=$1", [id]);
+  const before = await one("SELECT body, category, key, status FROM response_templates WHERE id=$1", [id]);
   if (!before) throw notFound("Template");
   if (before.status === "retired") throw conflict("This template is retired. Create a new one instead.");
   const bodyChanged = b.body !== undefined && b.body !== before.body;
+  // An assistant template's category is fixed (ignored below), so only other templates count.
+  const categoryChanged = !before.key && b.category !== undefined && b.category !== before.category;
+  const needsApproval = bodyChanged || categoryChanged;
   const t = await one(
     `UPDATE response_templates SET name=COALESCE($2,name), category=CASE WHEN key IS NULL THEN COALESCE($3,category) ELSE category END,
        body=COALESCE($4,body),
@@ -51,10 +57,10 @@ templatesRouter.patch("/:id", requirePerm("templates.manage"), async (req, res) 
        updated_by=CASE WHEN $5 THEN $6 ELSE updated_by END,
        updated_at=now()
      WHERE id=$1 RETURNING *`,
-    [id, b.name ?? null, b.category ?? null, b.body ?? null, bodyChanged, req.user!.id],
+    [id, b.name ?? null, b.category ?? null, b.body ?? null, needsApproval, req.user!.id],
   );
-  await audit(req, "template.updated", "template", id, { bodyChanged });
-  res.json({ template: t, needsApproval: bodyChanged });
+  await audit(req, "template.updated", "template", id, { bodyChanged, categoryChanged });
+  res.json({ template: t, needsApproval });
 });
 
 templatesRouter.post("/:id/approve", requirePerm("templates.approve"), async (req, res) => {

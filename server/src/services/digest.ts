@@ -364,16 +364,22 @@ export const writingWeeks = () => [...running];
  */
 export async function withDbLock<T>(key: number, sub: number, busyMessage: string, fn: () => Promise<T>): Promise<T> {
   const c = await pool.connect();
+  // Set when the lock couldn't be let go: the connection is then closed instead of going back to the pool still holding
+  // it (closing it frees the lock; otherwise the page would show "Writing…" for good).
+  let broken: Error | undefined;
   try {
     const got = (await c.query<{ ok: boolean }>("SELECT pg_try_advisory_lock($1::int, $2::int) AS ok", [key, sub])).rows[0]?.ok === true;
     if (!got) throw conflict(busyMessage);
     try {
       return await fn();
     } finally {
-      await c.query("SELECT pg_advisory_unlock($1::int, $2::int)", [key, sub]).catch(() => undefined);
+      await c.query("SELECT pg_advisory_unlock($1::int, $2::int)", [key, sub]).catch((err: unknown) => {
+        broken = err instanceof Error ? err : new Error(String(err));
+        log.warn("Couldn't let go of a database lock; closing the connection", { key, sub, error: errMsg(err) });
+      });
     }
   } finally {
-    c.release();
+    c.release(broken);
   }
 }
 /** Any fixed number: the lock for writing a week's digest (the week's Monday as 20261214 is the second key). */
@@ -384,14 +390,17 @@ export const dayNumber = (day: string) => Number(day.replaceAll("-", ""));
  * holds (so the page sees it being written, and waits for it, whichever copy took the request).
  */
 export async function writingWeeksAll(): Promise<string[]> {
+  return [...new Set([...running, ...(await lockedDays(DIGEST_LOCK_KEY))])];
+}
+/** Days (as YYYY-MM-DD) whose withDbLock(key, dayNumber(day)) lock any server copy holds right now. */
+export async function lockedDays(key: number): Promise<string[]> {
   const held = await q<{ sub: string }>(
     `SELECT objid::bigint::text AS sub FROM pg_locks
      WHERE locktype = 'advisory' AND granted AND objsubid = 2 AND classid::bigint = $1
        AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
-    [DIGEST_LOCK_KEY],
+    [key],
   ).catch(() => []);
-  const weeks = held.map((h) => h.sub).filter((n) => /^\d{8}$/.test(n)).map((n) => `${n.slice(0, 4)}-${n.slice(4, 6)}-${n.slice(6, 8)}`);
-  return [...new Set([...running, ...weeks])];
+  return held.map((h) => h.sub).filter((n) => /^\d{8}$/.test(n)).map((n) => `${n.slice(0, 4)}-${n.slice(4, 6)}-${n.slice(6, 8)}`);
 }
 /** A 409 from withDbLock or a write already running: another run has it in hand. */
 export const isBusy = (err: unknown) => err instanceof HttpError && err.status === 409;

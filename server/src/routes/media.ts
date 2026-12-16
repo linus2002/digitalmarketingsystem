@@ -7,7 +7,7 @@ import { q, type Db } from "../lib/db.js";
 import { badRequest, forbidden, HttpError, intParam, parse } from "../lib/http.js";
 import { userCan } from "../middleware/auth.js";
 import { activity, getRules } from "../services/bots.js";
-import { checkVideoCover, getMedia, mediaPath, reopenPostsUsing, saveUploadStream, setVideoCover, UPLOAD_DIR, videoCover } from "../services/media.js";
+import { checkVideoCover, getMedia, mediaPath, reopenPostsUsingDetailed, type Reopened, saveUploadStream, setVideoCover, UPLOAD_DIR, videoCover } from "../services/media.js";
 import { makeSubtitledSoon, MAX_CUES, saveSubtitles, SUBTITLE_STYLES, subtitleState } from "../services/subtitles.js";
 import { isListening, listenStatus, queueTranscript } from "../services/transcribe.js";
 
@@ -82,11 +82,11 @@ mediaRouter.put("/:id/transcript", async (req, res) => {
     else if (body.transcript !== undefined) await q("UPDATE media SET transcript=$2, transcript_error=NULL, transcribed_at=now() WHERE id=$1", [id, body.transcript.trim()], c);
   };
   const reopens = !!body.listen && row.subtitles_on && row.subtitles == null;
-  let reopened = 0;
-  if (reopens) reopened = await reopenPostsUsing(id, req.user!.id, "subtitles", change);
+  let back: Reopened[] = [];
+  if (reopens) back = await reopenPostsUsingDetailed(id, req.user!.id, "subtitles", change);
   else await change();
   if (body.listen) queueTranscript(id);
-  res.json({ ok: true, reopened });
+  res.json({ ok: true, reopened: back.length, reopenedPosts: back });
 });
 
 /** A video's burned-in subtitles: the lines, the style, and whether the subtitled copy is ready. */
@@ -133,15 +133,15 @@ mediaRouter.put("/:id/subtitles", async (req, res) => {
     (Array.isArray(body.cues) && JSON.stringify(body.cues) !== JSON.stringify(now.cues));
   // Changed subtitles are part of what's published: posts using the video need approval again. Both in one
   // transaction: if saving fails, no post is sent back.
-  let reopened = 0;
+  let back: Reopened[] = [];
   if (changes) {
-    reopened = await reopenPostsUsing(id, req.user!.id, "subtitles", (c) => saveSubtitles(id, body, c));
+    back = await reopenPostsUsingDetailed(id, req.user!.id, "subtitles", (c) => saveSubtitles(id, body, c));
     await makeSubtitledSoon(id);
   } else await saveSubtitles(id, body);
   // Subtitles turned on for a video nobody has listened to yet: start listening (a no-op when it's off or already done).
   if (body.on) queueTranscript(id);
   // reopened: how many posts went back for approval because of this change (the screen says so).
-  res.json({ ...(await subtitleState(id)), listen: await listenState(id), reopened });
+  res.json({ ...(await subtitleState(id)), listen: await listenState(id), reopened: back.length, reopenedPosts: back });
 });
 
 /** The subtitled copy, to preview before posting. */
@@ -225,12 +225,12 @@ mediaRouter.put("/:id/cover", async (req, res) => {
   await checkVideoCover(videoId, body);
   const before = await videoCover(videoId);
   const changes = before.coverId !== body.coverId || (body.coverId != null && (before.timeMs ?? null) !== (body.timeMs ?? null));
-  const reopened = changes ? await reopenPostsUsing(videoId, req.user!.id, "cover") : 0;
+  const back = changes ? await reopenPostsUsingDetailed(videoId, req.user!.id, "cover") : [];
   const cover = await setVideoCover(videoId, body);
   if (cover.coverId != null && cover.byBot) {
     const video = await getMedia(videoId);
     const at = cover.timeMs != null ? ` at ${(cover.timeMs / 1000).toFixed(1)}s` : "";
     await activity("thumbnail", `Picked a cover for "${video.original_name || "a video"}" (frame${at}).`, { userId: req.user!.id });
   }
-  res.json({ cover, reopened });
+  res.json({ cover, reopened: back.length, reopenedPosts: back });
 });

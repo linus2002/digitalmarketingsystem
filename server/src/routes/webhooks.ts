@@ -70,6 +70,7 @@ metaWebhookRouter.post("/", webhookLimiter, (req, res) => {
   // Saved first, then answered quickly (Meta retries if we take too long), then handled. If the server stops before it's
   // handled, the background job picks it up again (processWebhookInbox), so no message is lost.
   const text = raw.toString("utf8");
+  const receivedAt = new Date();
   void (async () => {
     let inboxId: number | null = null;
     try {
@@ -79,7 +80,7 @@ metaWebhookRouter.post("/", webhookLimiter, (req, res) => {
       log.error("Couldn't save a webhook delivery; handling it straight away", { error: errMsg(err) });
     }
     res.sendStatus(200);
-    await handleDelivery(text, inboxId);
+    await handleDelivery(text, inboxId, receivedAt);
   })();
 });
 
@@ -88,11 +89,11 @@ const RETRY_MINUTES = [2, 5, 15, 30, 60, 120, 240];
 const MAX_TRIES = RETRY_MINUTES.length + 1;
 
 /** Handles one saved delivery and marks it done (or records why it failed, and when to try again). */
-async function handleDelivery(text: string, inboxId: number | null) {
+async function handleDelivery(text: string, inboxId: number | null, receivedAt: Date) {
   try {
     // While this runs, the retry job leaves it alone (a slow Graph call or a long queue mustn't mean two copies).
     if (inboxId) await q("UPDATE webhook_inbox SET attempts=attempts+1, next_try_at=now() + interval '15 minutes' WHERE id=$1", [inboxId]);
-    await processWebhook(text);
+    await processWebhook(text, receivedAt);
     // Handled: the copy isn't needed any more (the message itself is kept, encrypted, with the inquiry).
     if (inboxId) await q("DELETE FROM webhook_inbox WHERE id=$1", [inboxId]);
   } catch (err) {
@@ -125,10 +126,10 @@ async function processInboxOnce() {
   const dropped = await q("DELETE FROM webhook_inbox WHERE attempts >= $1 OR processed_at IS NOT NULL OR received_at < now() - interval '1 day' RETURNING id", [MAX_TRIES]);
   if (dropped.length) log.warn("Webhook deliveries dropped after failing repeatedly", { count: dropped.length });
   // Claimed as they're picked (next try pushed back), so two servers or two runs never take the same one.
-  const rows = await q<{ id: number; body: string }>(
+  const rows = await q<{ id: number; body: string; received_at: Date }>(
     `UPDATE webhook_inbox SET next_try_at = now() + interval '15 minutes'
      WHERE id IN (SELECT id FROM webhook_inbox WHERE processed_at IS NULL AND attempts < $1 AND next_try_at <= now() ORDER BY id LIMIT 20 FOR UPDATE SKIP LOCKED)
-     RETURNING id, body`,
+     RETURNING id, body, received_at`,
     [MAX_TRIES],
   );
   for (const r of rows.sort((a, b) => Number(a.id) - Number(b.id))) {
@@ -137,12 +138,12 @@ async function processInboxOnce() {
       await q("DELETE FROM webhook_inbox WHERE id=$1", [r.id]);
       continue;
     }
-    await handleDelivery(text, r.id);
+    await handleDelivery(text, r.id, new Date(r.received_at));
   }
 }
 
-async function processWebhook(text: string) {
-  let body: { object?: string; entry?: { id?: string; messaging?: MessagingEvent[]; changes?: Change[] }[] };
+async function processWebhook(text: string, receivedAt: Date) {
+  let body: { object?: string; entry?: { id?: string; time?: number; messaging?: MessagingEvent[]; changes?: Change[] }[] };
   try {
     body = JSON.parse(text);
   } catch {
@@ -179,10 +180,13 @@ async function processWebhook(text: string) {
         if (!text && !payload && !ev.message?.attachments) continue;
         events.push({ channel, psid: ev.sender.id, mid: eventId(ev, ev.sender.id), text, payload, timestamp: ev.timestamp ?? Date.now() });
       }
+      // When the change happened (the entry's time, in seconds or milliseconds), else when the delivery came in:
+      // a retried hide/unhide older than the last one applied is ignored.
+      const t = typeof entry.time === "number" && entry.time > 0 ? new Date(entry.time < 1e12 ? entry.time * 1000 : entry.time) : receivedAt;
       for (const ch of entry.changes ?? []) {
         // A comment that couldn't be saved fails the delivery, so it's kept and tried again (saving is idempotent:
         // comments already saved are just updated).
-        await handleCommentChange(channel, ch).catch((err) => {
+        await handleCommentChange(channel, ch, t).catch((err) => {
           log.error("Couldn't save a comment from the webhook", { object: body.object, error: errMsg(err) });
           commentFailed ??= err;
         });
@@ -225,16 +229,16 @@ interface Change {
  * A new or edited comment on one of our posts: into the comments inbox. A deleted one has its text and author removed
  * here too; one hidden on Facebook leaves the open inbox. Likes and shares are ignored.
  */
-async function handleCommentChange(channel: ChatChannel, ch: Change) {
+async function handleCommentChange(channel: ChatChannel, ch: Change, at: Date) {
   const v = ch.value;
   if (!v) return;
   if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "remove" || v.verb === "delete")) {
     await markCommentRemoved("facebook", v.comment_id);
   } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "hide" || (!v.verb && (v.is_hidden === true || v.hidden === true)))) {
-    await markCommentHidden("facebook", v.comment_id);
+    await markCommentHidden("facebook", v.comment_id, at);
   } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && v.comment_id && (v.verb === "unhide" || (!v.verb && (v.is_hidden === false || v.hidden === false)))) {
     // Unhidden in Meta Business Suite: back in the open inbox.
-    await markCommentUnhidden("facebook", v.comment_id);
+    await markCommentUnhidden("facebook", v.comment_id, at);
   } else if (channel === "instagram" && ch.field === "comments" && v.id && (v.verb === "remove" || v.verb === "delete")) {
     // Instagram doesn't usually send deletions, but if it does they're handled the same way.
     await markCommentRemoved("instagram", v.id);

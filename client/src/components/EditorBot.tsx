@@ -128,6 +128,9 @@ export function RevisionModal({
     [],
   );
 
+  // The text being worked on: the post editor's form text when given (it may hold unsaved edits), else the saved text.
+  // Revise works from it, so the score and the waiting suggestion are for it too.
+  const working = currentText ?? text;
   useEffect(() => {
     let live = true;
     (async () => {
@@ -138,10 +141,10 @@ export function RevisionModal({
           // else), so "Revise" doesn't run into it.
           const found = revisionId
             ? r.revisions.find((x) => x.id === revisionId && x.status === "pending")
-            : r.revisions.find((x) => x.status === "pending" && sameText(x.before_text, text));
+            : r.revisions.find((x) => x.status === "pending" && sameText(x.before_text, working));
           if (live && found) setRev(found);
         }
-        const c = await api<{ results: RuleResult[]; provider?: string | null }>("/editor/check", { body: { text } });
+        const c = await api<{ results: RuleResult[]; provider?: string | null }>("/editor/check", { body: { text: working } });
         if (live) {
           setChecked(c.results);
           setProvider(c.provider ?? null);
@@ -155,7 +158,7 @@ export function RevisionModal({
     return () => {
       live = false;
     };
-  }, [text, itemId, postId, revisionId]);
+  }, [working, itemId, postId, revisionId]);
 
   // "Revise again" starts from the current text (with your feedback), not the last suggestion: accepting only works
   // for a suggestion made from the text that's there now.
@@ -212,7 +215,7 @@ export function RevisionModal({
 
   // With the post editor's form text given, revise from that (it may hold unsaved edits): Accept checks the suggestion
   // against it, so one made from the saved text would be refused as out of date.
-  const reviseFrom = currentText ?? text;
+  const reviseFrom = working;
   const parts = useMemo(() => (rev ? diffWords(rev.before_text, rev.after_text) : []), [rev]);
   const before = rev?.results_before?.length ? rev.results_before : checked ?? [];
   const sb = passCount(before);

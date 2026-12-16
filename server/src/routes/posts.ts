@@ -268,8 +268,21 @@ const PLANNABLE = ["draft", "changes_requested", "in_review", "approved"];
 /**
  * A planned (not scheduled) post given another day: a "Held …" note or a no-post allowance was for the old day, so
  * they go (otherwise the approval reminders skip it as still held, and the allowance would carry to another day).
+ * Only when the Manila day really changes: a new time on the same day keeps both. `at`: the new time's parameter.
  */
-const NEW_PLANNED_DAY = "last_error=NULL, blackout_ok=false, blackout_ok_day=NULL";
+const newPlannedDay = (at: string) => {
+  const other = `(scheduled_at AT TIME ZONE 'Asia/Manila')::date IS DISTINCT FROM (${at}::timestamptz AT TIME ZONE 'Asia/Manila')::date`;
+  return `last_error=CASE WHEN ${other} THEN NULL ELSE last_error END, blackout_ok=CASE WHEN ${other} THEN false ELSE blackout_ok END,
+          blackout_ok_day=CASE WHEN ${other} THEN NULL ELSE blackout_ok_day END`;
+};
+
+/** The post's updated_at as the screen shows it: a sign-off or approval is for the version the person looked at. */
+const SEEN = z.string({ error: "Reload the post and try again." }).datetime({ offset: true });
+/** Refuses when the post changed since that version (JS Dates hold milliseconds and Postgres microseconds, hence 2 ms). */
+function requireSeen(post: Row, seen: string) {
+  if (Math.abs(new Date(post.updated_at).getTime() - new Date(seen).getTime()) > 2)
+    throw new HttpError(409, "This post changed since you opened it. Reload to see the new wording.", { code: "stale" });
+}
 
 async function load(id: number): Promise<Row> {
   const post = await one(
@@ -500,20 +513,27 @@ postsRouter.post("/bulk/shift", requirePerm("posts.edit"), async (req, res) => {
       if (at.getTime() < Date.now() - 60_000) throw badRequest("The new time would already have passed.");
       if (PLANNABLE.includes(post.status)) {
         const off = await blackoutOn(phDayOf(at));
-        await tx(async (c) => {
+        const own = await tx(async (c) => {
           // A new day: a hold or a no-post allowance for the old day no longer applies (reminders work for the new one).
           const rows = await q(
-            `UPDATE posts SET scheduled_at=$2, deadline_reminded_at=NULL, deadline_missed_at=NULL, ${NEW_PLANNED_DAY}, updated_at=now()
+            `UPDATE posts SET scheduled_at=$2, deadline_reminded_at=NULL, deadline_missed_at=NULL, ${newPlannedDay("$2")}, updated_at=now()
              WHERE id=$1 AND status = ANY($3::text[]) RETURNING id`,
             [id, at, PLANNABLE],
             c,
           );
           if (!rows.length) throw conflict("It changed in the meantime.");
           await shiftTargetTimes(id, b.days * 86_400_000, c);
-          requireBeforeEnd(post!, [at, ...(await ownTargetTimes(id, c))]);
+          const times = await ownTargetTimes(id, c);
+          requireBeforeEnd(post!, [at, ...times]);
+          return times;
         });
         if (off)
           warnings.push({ id, title: post.title, warning: `Moved to ${dayLabel(phDayOf(at))}, a no-post date (${off.title}). It won't go out then unless someone allows it when scheduling.` });
+        // A platform's own time on another day can land on a no-post date too.
+        for (const day of [...new Set(own.map(phDayOf))].filter((d) => d !== phDayOf(at))) {
+          const o = await blackoutOn(day);
+          if (o) warnings.push({ id, title: post.title, warning: `One platform's own time is now ${dayLabel(day)}, a no-post date (${o.title}). Change that platform's time before it's scheduled.` });
+        }
       } else if (post.status === "scheduled") {
         if (!userCan(req, "posts.schedule")) throw forbidden("Only people who can schedule posts can move a scheduled one.");
         await doSchedule(req, post, at, await dayCheck(at), `Moved ${b.days > 0 ? "later" : "earlier"} by ${Math.abs(b.days)} days`);
@@ -742,9 +762,9 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
        next_attempt_at=CASE WHEN $10 THEN NULL ELSE next_attempt_at END,
        deadline_reminded_at=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz THEN NULL ELSE deadline_reminded_at END,
        deadline_missed_at=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz THEN NULL ELSE deadline_missed_at END,
-       last_error=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz AND status = ANY($25::text[]) THEN NULL ELSE last_error END,
-       blackout_ok=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz AND status = ANY($25::text[]) THEN false ELSE blackout_ok END,
-       blackout_ok_day=CASE WHEN $15 AND scheduled_at IS DISTINCT FROM $9::timestamptz AND status = ANY($25::text[]) THEN NULL ELSE blackout_ok_day END,
+       last_error=CASE WHEN $15 AND (scheduled_at AT TIME ZONE 'Asia/Manila')::date IS DISTINCT FROM ($9::timestamptz AT TIME ZONE 'Asia/Manila')::date AND status = ANY($25::text[]) THEN NULL ELSE last_error END,
+       blackout_ok=CASE WHEN $15 AND (scheduled_at AT TIME ZONE 'Asia/Manila')::date IS DISTINCT FROM ($9::timestamptz AT TIME ZONE 'Asia/Manila')::date AND status = ANY($25::text[]) THEN false ELSE blackout_ok END,
+       blackout_ok_day=CASE WHEN $15 AND (scheduled_at AT TIME ZONE 'Asia/Manila')::date IS DISTINCT FROM ($9::timestamptz AT TIME ZONE 'Asia/Manila')::date AND status = ANY($25::text[]) THEN NULL ELSE blackout_ok_day END,
        updated_at=now()
      WHERE id=$1 AND status=$18 AND status = ANY($21::text[])
        AND ($24::timestamptz IS NULL OR updated_at BETWEEN $24::timestamptz - interval '2 milliseconds' AND $24::timestamptz + interval '2 milliseconds')
@@ -782,9 +802,13 @@ postsRouter.patch("/:id", requirePerm("posts.edit"), async (req, res) => {
     throw new HttpError(409, "This post changed while you were editing (it may be publishing now). Your changes weren't saved. Reload to see the latest version.", { code: "stale" });
   // New wording: an Editor Bot suggestion made from other wording would replace it with an old version, so it's
   // set aside (and a fresh one can be suggested for the new text).
-  // (Compared trimmed: a suggestion stores the text it was made from trimmed, so spaces at the ends aren't a change.)
-  if (b.message !== undefined && b.message.trim() !== String(post.message ?? "").trim())
-    await q("UPDATE content_revisions SET status='rejected', decided_at=now() WHERE post_id=$1 AND status='pending' AND btrim(before_text) <> btrim($2)", [id, b.message], c);
+  // (Compared trimmed: a suggestion stores the text it was made from trimmed, so spaces, tabs or line breaks at the ends
+  // aren't a change. Compared here rather than in SQL, whose btrim takes off only spaces.)
+  if (b.message !== undefined && b.message.trim() !== String(post.message ?? "").trim()) {
+    const pending = await q<{ id: number; before_text: string | null }>("SELECT id, before_text FROM content_revisions WHERE post_id=$1 AND status='pending'", [id], c);
+    const stale = pending.filter((r) => String(r.before_text ?? "").trim() !== b.message!.trim()).map((r) => r.id);
+    if (stale.length) await q("UPDATE content_revisions SET status='rejected', decided_at=now() WHERE id = ANY($1::int[]) AND status='pending'", [stale], c);
+  }
   if (platformsChanged) await setPlatforms(id, b.platforms!, c);
   await saveExtras(id, b, c);
   if (resetApproval) await review(id, req, "comment", "Edited after review: needs approval again.", c);
@@ -848,8 +872,9 @@ postsRouter.post("/:id/submit", requirePerm("posts.edit"), async (req, res) => {
  */
 postsRouter.post("/:id/compliance-signoff", requirePerm("posts.compliance_signoff"), async (req, res) => {
   const id = intParam(req.params.id);
-  const { note } = parse(z.object({ note: z.string().trim().min(5, "Say why this wording is acceptable").max(1000) }), req.body);
+  const { note, seen } = parse(z.object({ note: z.string().trim().min(5, "Say why this wording is acceptable").max(1000), seen: SEEN }), req.body);
   const post = await load(id);
+  requireSeen(post, seen);
   requireStatus(post, ["draft", "changes_requested", "in_review", "approved", "scheduled", "failed"], "signed off");
   const check = await compliance(post);
   if (!check.blocking) throw badRequest("The compliance check doesn't block this post, so it doesn't need a sign-off.");
@@ -886,10 +911,11 @@ postsRouter.post("/:id/compliance-signoff", requirePerm("posts.compliance_signof
 postsRouter.post("/:id/approve", requirePerm("posts.approve"), async (req, res) => {
   const id = intParam(req.params.id);
   const b = parse(
-    z.object({ comment: z.string().max(1000).optional(), scheduleAt: z.string().datetime({ offset: true }).optional(), override: z.boolean().optional() }),
+    z.object({ comment: z.string().max(1000).optional(), scheduleAt: z.string().datetime({ offset: true }).optional(), override: z.boolean().optional(), seen: SEEN }),
     req.body ?? {},
   );
   const post = await load(id);
+  requireSeen(post, b.seen);
   requireStatus(post, ["in_review"], "approved");
   // The two-person rule applies to everyone, administrators included (unless nobody else could approve it).
   const four = await mayApprove(post, req.user!.id);
@@ -1146,7 +1172,7 @@ postsRouter.post("/:id/move", requirePerm("posts.edit"), async (req, res) => {
   if (PLANNABLE.includes(post.status)) {
     await tx(async (c) => {
       const rows = await q(
-        `UPDATE posts SET scheduled_at=$2, deadline_reminded_at=NULL, deadline_missed_at=NULL, ${NEW_PLANNED_DAY}, updated_at=now()
+        `UPDATE posts SET scheduled_at=$2, deadline_reminded_at=NULL, deadline_missed_at=NULL, ${newPlannedDay("$2")}, updated_at=now()
          WHERE id=$1 AND status = ANY($3::text[]) RETURNING id`,
         [id, at, PLANNABLE],
         c,

@@ -23,6 +23,7 @@ import {
   saveScheduling,
   setPause,
   upcomingEvents,
+  yearlyDatesMissing,
 } from "../services/schedule.js";
 
 // The calendar's dates, reserved slots, recurring series, the pause switch and the scheduling rules.
@@ -34,10 +35,13 @@ const hhmm = z.string().regex(/^([01]\d|2[0-3]):[0-5]\d$/, "Use a time like 09:3
 // ---------------------------------------------------------------- dates
 
 scheduleRouter.get("/events", requirePerm("posts.view"), async (req, res) => {
-  const f = parse(z.object({ from: day, to: day }), req.query);
+  // missing=1 (the Dates window): also the team's yearly dates with no days in the range (29 February outside a leap
+  // year), at their next days and marked noOccurrence, so they can still be changed or removed.
+  const f = parse(z.object({ from: day, to: day, missing: z.enum(["1"]).optional() }), req.query);
   if (f.to < f.from) throw badRequest("The end of the range can't be before its start.");
   if (Date.parse(f.to) - Date.parse(f.from) > 400 * 86_400_000) throw badRequest("Ask for 400 days at most.");
-  res.json({ events: await eventsBetween(f.from, f.to) });
+  const events = await eventsBetween(f.from, f.to);
+  res.json({ events: f.missing ? [...events, ...(await yearlyDatesMissing(f.from, f.to, events))] : events });
 });
 
 const eventBody = z.object({

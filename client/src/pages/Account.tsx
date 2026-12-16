@@ -100,7 +100,8 @@ export function PasswordForm({
 
   return (
           <form className="stackv" onSubmit={submit} noValidate>
-            {guardLeave && <LeaveGuard when={!!(current || next || confirm)} message="Your new password isn't saved yet. Leave without changing it?" />}
+            {/* Not the current password alone: the browser fills that in by itself. */}
+            {guardLeave && <LeaveGuard when={!!(next || confirm)} message="Your new password isn't saved yet. Leave without changing it?" />}
             {error && <Alert tone="bad">{error}</Alert>}
             <TextField label={currentLabel} type="password" autoComplete="current-password" autoFocus={autoFocus} value={current} onChange={(e) => setCurrent(e.target.value)} error={errs.current} />
             <TextField

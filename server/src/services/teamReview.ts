@@ -97,7 +97,7 @@ async function reviewOne(post: Row) {
   let suggested = false;
   if (!meetsStandards(results)) {
     // A suggestion made from older wording doesn't count: the post's text has moved on since.
-    const pending = await one("SELECT id FROM content_revisions WHERE post_id=$1 AND status='pending' AND before_text = $2 LIMIT 1", [post.id, post.message]);
+    const pending = await one("SELECT id FROM content_revisions WHERE post_id=$1 AND status='pending' AND regexp_replace(before_text, '^\\s+|\\s+$', '', 'g') = regexp_replace($2, '^\\s+|\\s+$', '', 'g') LIMIT 1", [post.id, post.message]);
     if (!pending && (await aiStatus()).ready) {
       setLive("editor", post, "Writing a suggested revision");
       try {
@@ -192,7 +192,7 @@ export async function postBotStatus(id: number) {
   const row = await one(
     `SELECT p.id, p.status, p.title, p.scheduled_at, p.next_attempt_at, p.published_at, p.last_error, p.attempts, p.max_attempts,
             p.bot_checked_at, p.bot_issues, p.bot_standards, (p.bot_check_sig IS NOT DISTINCT FROM ${SIG}) AS fresh,
-            (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' AND r.before_text = p.message ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
+            (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' AND regexp_replace(r.before_text, '^\\s+|\\s+$', '', 'g') = regexp_replace(p.message, '^\\s+|\\s+$', '', 'g') ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
      FROM posts p WHERE p.id=$1`,
     [id],
   );
@@ -207,7 +207,7 @@ export async function teamOverview() {
     q(
       `SELECT p.id, p.title, p.status, p.scheduled_at, p.next_attempt_at, p.source_topic, p.bot_checked_at, p.bot_issues, p.bot_standards,
               (p.bot_check_sig IS NOT DISTINCT FROM ${SIG}) AS fresh, u.name AS created_by_name,
-              (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' AND r.before_text = p.message ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
+              (SELECT r.id FROM content_revisions r WHERE r.post_id=p.id AND r.status='pending' AND regexp_replace(r.before_text, '^\\s+|\\s+$', '', 'g') = regexp_replace(p.message, '^\\s+|\\s+$', '', 'g') ORDER BY r.id DESC LIMIT 1) AS pending_revision_id
        FROM posts p LEFT JOIN users u ON u.id=p.created_by
        WHERE p.status IN ('in_review','approved','scheduled','publishing','failed')
        ORDER BY (p.status='publishing') DESC, coalesce(p.next_attempt_at, p.scheduled_at, p.updated_at) LIMIT 30`,

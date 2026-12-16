@@ -208,11 +208,19 @@ export async function videoCover(videoId: number): Promise<VideoCover> {
  * platform; otherwise every post using it that was in review, approved or scheduled goes back to draft, because what
  * would be published is no longer what was approved. Returns how many posts went back.
  */
+/** Posts sent back to draft: each one's version before and after, so the page that made the change can take exactly
+ * that new version as its own (and still report any colleague's save). */
+export type Reopened = { id: number; before: string; after: string };
+
 export async function reopenPostsUsing(mediaId: number, userId: number | null, what: string, during?: (c: Db) => Promise<void>): Promise<number> {
+  return (await reopenPostsUsingDetailed(mediaId, userId, what, during)).length;
+}
+
+export async function reopenPostsUsingDetailed(mediaId: number, userId: number | null, what: string, during?: (c: Db) => Promise<void>): Promise<Reopened[]> {
   // One transaction holding the posts' rows: the publisher can't claim one between the check and the change. The change
   // itself (`during`) goes in the same transaction, so posts never go back to draft for a change that then failed.
   return tx(async (c) => {
-    await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [mediaId], c);
+    const was = await q<{ id: number; updated_at: string }>("SELECT id, updated_at FROM posts WHERE media_id=$1 FOR UPDATE", [mediaId], c);
     const locked = await one(
       "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
       [mediaId],
@@ -228,16 +236,17 @@ export async function reopenPostsUsing(mediaId: number, userId: number | null, w
       [mediaId, userId],
       c,
     );
-    const back = await q<{ id: number }>(
+    const back = await q<{ id: number; updated_at: string }>(
       `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL, updated_at=now()
-       WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id`,
+       WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id, updated_at`,
       [mediaId, userId],
       c,
     );
     for (const p of back)
       await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'comment',$3)", [p.id, userId, `The video's ${what} changed after review: needs approval again.`], c);
     if (during) await during(c);
-    return back.length;
+    const iso = (v: unknown) => new Date(v as string).toISOString();
+    return back.map((p) => ({ id: p.id, before: iso(was.find((w) => w.id === p.id)?.updated_at), after: iso(p.updated_at) }));
   });
 }
 

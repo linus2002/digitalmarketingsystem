@@ -511,19 +511,24 @@ export function CalendarPage() {
     } else if (what.slot && what.at) {
       if (phDayOf(what.at) === day) return;
       const at = new Date(`${day}T${new Date(new Date(what.at).getTime() + PH_MS).toISOString().slice(11, 16)}:00+08:00`).toISOString();
-      try {
-        await api(`/schedule/slots/${what.slot}`, { method: "PATCH", body: { at } });
-        const slotId = what.slot;
-        const was = what.at;
-        toast.undo("Slot moved", () =>
-          void api(`/schedule/slots/${slotId}`, { method: "PATCH", body: { at: was } })
-            .then(reloadAll)
-            .catch((err) => toast.err("Couldn't move it back", (err as Error).message)),
-        );
-        reloadAll();
-      } catch (err) {
-        toast.err("Couldn't move it", (err as Error).message);
-      }
+      await moveSlot(what.slot, at, what.at);
+    }
+  }
+  /** Moves a reserved slot (was: its time before, for Undo). One move at a time, like posts. */
+  async function moveSlot(id: number, at: string, was: string | null) {
+    if (movingRef.current) return void toast.info("One move at a time", "Wait for the last move to finish, then try again.");
+    movingRef.current = true;
+    setMoving(true);
+    try {
+      await api(`/schedule/slots/${id}`, { method: "PATCH", body: { at } });
+      if (was) toast.undo("Slot moved", () => void moveSlot(id, was, null));
+      else toast.ok("Moved back");
+      reloadAll();
+    } catch (err) {
+      toast.err(was ? "Couldn't move it" : "Couldn't move it back", (err as Error).message);
+    } finally {
+      movingRef.current = false;
+      setMoving(false);
     }
   }
   const dropProps = (day: string) =>

@@ -111,6 +111,11 @@ export interface CalEvent {
   /** The team's own dates: the saved first and last day (a yearly date's start/end are this year's occurrence). */
   storedStart?: string;
   storedEnd?: string;
+  /**
+   * A yearly date with no days in the range asked for (only 29 February, outside a leap year; or saved from a later
+   * year): start/end are its next days after the range. Only from yearlyDatesMissing, for the Dates window.
+   */
+  noOccurrence?: boolean;
 }
 
 /** Easter Sunday (Gregorian), for Holy Week. */
@@ -251,8 +256,9 @@ export async function eventsBetween(from: string, to: string, opts: { builtIn?: 
       out.push({ key: `e:${r.id}`, id: r.id, title: r.title, kind: r.kind, start: r.start_day, end: r.end_day, note: r.note, builtIn: false, yearly: false, storedStart: r.start_day, storedEnd: r.end_day });
       continue;
     }
-    // The same month and day every year (a range that crosses New Year carries into the next year).
-    for (let y = y0 - 1; y <= y1; y++) {
+    // The same month and day every year (a range that crosses New Year carries into the next year), from the year it
+    // was saved for: not in the years before.
+    for (let y = Math.max(y0 - 1, Number(r.start_day.slice(0, 4))); y <= y1; y++) {
       const occ = yearlyOccurrence(r.start_day, r.end_day, y);
       if (!occ) continue;
       const ev = { key: `e:${r.id}:${y}`, id: r.id, title: r.title, kind: r.kind, start: occ.start, end: occ.end, note: r.note, builtIn: false, yearly: true, storedStart: r.start_day, storedEnd: r.end_day };
@@ -260,6 +266,30 @@ export async function eventsBetween(from: string, to: string, opts: { builtIn?: 
     }
   }
   return out.sort((a, b) => a.start.localeCompare(b.start) || a.title.localeCompare(b.title));
+}
+
+/**
+ * The team's yearly dates that have no days from..to (shown: what eventsBetween gave for that range), each at its next
+ * days after the range and marked noOccurrence, so the Dates window can still list, change and remove them.
+ */
+export async function yearlyDatesMissing(from: string, to: string, shown: CalEvent[]): Promise<CalEvent[]> {
+  const have = new Set(shown.filter((e) => !e.builtIn && e.id != null).map((e) => e.id));
+  const rows = await q<{ id: number; title: string; kind: EventKind; start_day: string; end_day: string; note: string | null }>(
+    "SELECT id, title, kind, start_day, end_day, note FROM calendar_events WHERE yearly ORDER BY start_day",
+  );
+  const out: CalEvent[] = [];
+  for (const r of rows) {
+    if (have.has(r.id)) continue;
+    // A leap year comes within 8 years; a date saved for a later year starts then.
+    const y0 = Math.max(Number(from.slice(0, 4)), Number(r.start_day.slice(0, 4)));
+    for (let y = y0; y <= y0 + 8; y++) {
+      const occ = yearlyOccurrence(r.start_day, r.end_day, y);
+      if (!occ || occ.start <= to) continue;
+      out.push({ key: `e:${r.id}:next`, id: r.id, title: r.title, kind: r.kind, start: occ.start, end: occ.end, note: r.note, builtIn: false, yearly: true, storedStart: r.start_day, storedEnd: r.end_day, noOccurrence: true });
+      break;
+    }
+  }
+  return out;
 }
 
 /** The no-post date covering a Philippine day, if there is one. */

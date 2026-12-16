@@ -114,7 +114,8 @@ export function LeadsPage() {
   const tabs = stats.data?.tabs;
   const filtered = !!(q || category);
   const refreshing = loading && !!data;
-  const viewLink = (v: View) => `/leads?filter=${v}`;
+  // The cards follow ?owner (not the search or category), so their links keep it and the list matches the number.
+  const viewLink = (v: View) => `/leads?${new URLSearchParams({ filter: v, ...(owner ? { owner } : {}) })}`;
 
   return (
     <div className="leads-page">

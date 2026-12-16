@@ -8,7 +8,7 @@ import { getBrand } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
 import { abortOnDisconnect, aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { aiStatus, cancelledError } from "../services/ai.js";
-import { activity, assertNotRunning, closePendingRevisions, runningIn } from "../services/bots.js";
+import { activity, assertNotRunning, closePendingRevisions, keptPersonContacts, runningIn } from "../services/bots.js";
 import { DEFAULT_STANDARDS, evaluate, getStandards, revise, saveStandards } from "../services/editor.js";
 
 // The Editor Bot: the creator's standards, checking a caption against them, and revisions (before/after)
@@ -172,10 +172,13 @@ editorRouter.post("/revisions/:id/decide", view, async (req, res) => {
       );
       if (!claimed) throw conflict("This revision was already decided.");
       // Choosing this wording makes the person one of its authors, so they can't also approve it (the two-person rule).
+      // The text is the AI's, though: links or emails it brought in block the check like any AI caption's; only the
+      // ones a person had typed and the Editor Bot kept stay theirs.
+      const now = await one("SELECT caption, caption_by_person, person_contacts FROM bot_items WHERE id=$1 FOR UPDATE", [rev.bot_item_id], c);
       const changed = await q(
-        `UPDATE bot_items SET caption=$2, caption_error=NULL, last_edited_by=$4, issues='[]'::jsonb, updated_at=now()
-         WHERE id=$1 AND btrim(COALESCE(caption, '')) = btrim($3) AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
-        [rev.bot_item_id, rev.after_text, rev.before_text, req.user!.id],
+        `UPDATE bot_items SET caption=$2, caption_error=NULL, caption_by_person=false, person_contacts=$5, last_edited_by=$4, issues='[]'::jsonb, updated_at=now()
+         WHERE id=$1 AND btrim(COALESCE(caption, ''), E' \\t\\r\\n') = btrim($3, E' \\t\\r\\n') AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
+        [rev.bot_item_id, rev.after_text, rev.before_text, req.user!.id, JSON.stringify(now ? keptPersonContacts(rev.after_text, now) : [])],
         c,
       );
       if (!changed.length) throw conflict("The caption changed since this revision was made. Ask the Editor Bot to revise it again.");

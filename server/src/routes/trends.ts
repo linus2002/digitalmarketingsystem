@@ -64,7 +64,7 @@ const sourceSchema = sourceFields.refine(geoOk, geoMsg);
 async function checkUrl(url: string | null | undefined) {
   if (!url) return;
   const why = await isPublicFeedUrl(url);
-  if (why !== true) throw badRequest(`url: ${why}`);
+  if (why !== true) throw badRequest(`${why}.`);
 }
 const normaliseQuery = (body: Record<string, unknown> | undefined, kind: unknown) =>
   kind === "google_trends" && body?.query != null ? String(body.query).trim().toUpperCase() : body?.query;
@@ -75,8 +75,8 @@ trendsRouter.get("/sources", requirePerm("trends.view"), async (_req, res) => {
 
 trendsRouter.post("/sources", requirePerm("settings.brand"), async (req, res) => {
   const b = parse(sourceSchema, { ...req.body, query: req.body?.kind === "google_trends" ? String(req.body.query ?? "").trim().toUpperCase() : req.body?.query });
-  if (b.kind === "rss" && !b.url) throw badRequest("Enter the feed's web address");
-  if (b.kind !== "rss" && !b.query?.trim()) throw badRequest("Enter what to search for");
+  if (b.kind === "rss" && !b.url) throw badRequest("Enter the feed's web address.");
+  if (b.kind !== "rss" && !b.query?.trim()) throw badRequest("Enter what to search for.");
   await checkUrl(b.kind === "rss" ? b.url : null);
   // Only the field the type uses is kept.
   const url = b.kind === "rss" ? b.url ?? null : null;
@@ -102,14 +102,14 @@ trendsRouter.patch("/sources/:id", requirePerm("settings.brand"), async (req, re
   // Only renaming or switching off: nothing to check (an old, incomplete source can always be switched off).
   const checking = b.kind !== undefined || b.url !== undefined || b.query !== undefined || b.enabled === true;
   if (checking && next.kind === "rss") {
-    if (!next.url) throw badRequest("Enter the feed's web address");
+    if (!next.url) throw badRequest("Enter the feed's web address.");
     next.query = null;
   } else if (checking) {
-    if (!next.query) throw badRequest(`query: ${next.kind === "google_trends" ? geoMsg.message : "Enter what to search for"}`);
+    if (!next.query) throw badRequest(`${next.kind === "google_trends" ? geoMsg.message : "Enter what to search for"}.`);
     next.url = null;
   }
   // The same rules as when adding: Google Trends needs a country code, feeds need a public address.
-  if (checking && !geoOk(next)) throw badRequest(`query: ${geoMsg.message}`);
+  if (checking && !geoOk(next)) throw badRequest(`${geoMsg.message}.`);
   // A new address is always checked; switching a feed back on re-checks the saved one.
   await checkUrl(b.url ? b.url : b.enabled ? next.url : null);
   const row = await one(

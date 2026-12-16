@@ -38,11 +38,14 @@ export async function syncPlatformStats(): Promise<PlatformSyncResult[]> {
       for (const t of mine) {
         const s = stats.get(t.external_id);
         if (!s) continue;
+        // A figure the platform left out this time keeps its last known value (not wiped to empty).
         await q(
           `INSERT INTO post_stats (target_id, platform, views, reach, likes, comments, shares, saves, clicks, fetched_at)
            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, now())
-           ON CONFLICT (target_id) DO UPDATE SET views=EXCLUDED.views, reach=EXCLUDED.reach, likes=EXCLUDED.likes,
-             comments=EXCLUDED.comments, shares=EXCLUDED.shares, saves=EXCLUDED.saves, clicks=EXCLUDED.clicks, fetched_at=now()`,
+           ON CONFLICT (target_id) DO UPDATE SET views=COALESCE(EXCLUDED.views, post_stats.views), reach=COALESCE(EXCLUDED.reach, post_stats.reach),
+             likes=COALESCE(EXCLUDED.likes, post_stats.likes), comments=COALESCE(EXCLUDED.comments, post_stats.comments),
+             shares=COALESCE(EXCLUDED.shares, post_stats.shares), saves=COALESCE(EXCLUDED.saves, post_stats.saves),
+             clicks=COALESCE(EXCLUDED.clicks, post_stats.clicks), fetched_at=now()`,
           [t.id, platform, s.views ?? null, s.reach ?? null, s.likes ?? null, s.comments ?? null, s.shares ?? null, s.saves ?? null, s.clicks ?? null],
         );
         res.updated++;

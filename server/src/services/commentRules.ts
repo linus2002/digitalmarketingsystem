@@ -55,11 +55,14 @@ export interface RuleInput {
   enabled: boolean;
 }
 
+/** A private message goes out only on Facebook and Instagram (YouTube can't send one). */
+const sendsPrivate = (r: { private_reply: boolean; platforms: string[] }) => r.private_reply && r.platforms.some((p) => p !== "youtube");
+
 /**
  * What today's compliance check says about a rule's wording: both what it posts in public and, if it sends one, the
  * approved private message. Null when both pass.
  */
-async function wordingIssue(r: { public_reply: string | null; private_reply: boolean }, privateText?: string): Promise<string | null> {
+async function wordingIssue(r: { public_reply: string | null; private_reply: boolean; platforms: string[] }, privateText?: string): Promise<string | null> {
   const brand = await getBrand();
   const issues: string[] = [];
   if (r.public_reply?.trim()) {
@@ -67,7 +70,7 @@ async function wordingIssue(r: { public_reply: string | null; private_reply: boo
     const blocked = checkCompliance(text, brand, { brandDisclaimer: false }).filter((i) => i.level === "block");
     if (blocked.length) issues.push(`the public reply: ${blocked[0].text}`);
   }
-  if (r.private_reply) {
+  if (sendsPrivate(r)) {
     const text = privateText ?? (await systemText("comment.private_reply", null)).text;
     const blocked = checkCompliance(text, brand, { brandDisclaimer: false }).filter((i) => i.level === "block");
     if (blocked.length) issues.push(`the private message: ${blocked[0].text}`);
@@ -124,7 +127,7 @@ export async function listRulesChecked(): Promise<CommentRule[]> {
   let privateText: string | undefined;
   for (const rule of rules) {
     if (!rule.enabled && !rule.compliance_issue) continue;
-    if (rule.private_reply) privateText ??= (await systemText("comment.private_reply", null)).text;
+    if (sendsPrivate(rule)) privateText ??= (await systemText("comment.private_reply", null)).text;
     const issue = await wordingIssue(rule, privateText);
     if (issue === rule.compliance_issue) continue;
     await q("UPDATE comment_rules SET compliance_issue=$2 WHERE id=$1", [rule.id, issue]);

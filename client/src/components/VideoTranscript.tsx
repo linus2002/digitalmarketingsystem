@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { reopenedNotice } from "../lib/reopened";
+import { reopenedNotice, type ReopenedPost } from "../lib/reopened";
 import { api } from "../lib/api";
 import { useToast } from "./Toast";
 import { Button, TextArea } from "./ui";
@@ -47,8 +47,8 @@ export function VideoTranscript({ mediaId, canEdit = true }: { mediaId: number; 
   async function save(body: { transcript?: string; listen?: boolean }) {
     setBusy(true);
     try {
-      const r = await api<{ reopened?: number }>(`/media/${mediaId}/transcript`, { method: "PUT", body });
-      reopenedNotice(toast, r.reopened);
+      const r = await api<{ reopened?: number; reopenedPosts?: ReopenedPost[] }>(`/media/${mediaId}/transcript`, { method: "PUT", body });
+      reopenedNotice(toast, r.reopened, r.reopenedPosts);
       if (body.listen) {
         setT({ state: "listening", transcript: null, error: null });
         setReload((n) => n + 1);

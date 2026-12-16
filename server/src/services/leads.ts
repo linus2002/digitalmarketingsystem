@@ -140,7 +140,7 @@ export async function assignWaitingInquiries(): Promise<void> {
  * Assigned automatically (or taken by an agent): it moves to the team member with the fewest open inquiries, and both
  * people are told. A manager assigned it by hand: it stays, and the pharmaceutical team is asked to review it.
  */
-async function routeFlaggedToPharma(leadId: number): Promise<void> {
+export async function routeFlaggedToPharma(leadId: number): Promise<void> {
   const lead = await one<{ assigned_to: number | null; role: string | null; owner_name: string | null }>(
     "SELECT l.assigned_to, u.role, u.name AS owner_name FROM leads l LEFT JOIN users u ON u.id=l.assigned_to WHERE l.id=$1",
     [leadId],
@@ -213,48 +213,56 @@ export function classifyInBackground(leadId: number): void {
 export const stripContact = (text: string) => redactContactData(text);
 
 /**
- * Name parts that are also everyday words ("Do you have an alternative?", "Will it ship?", "May I order?") or
- * particles of longer names ("de la Cruz"): never replaced on their own, only as part of the full name.
+ * Particles of longer names ("de la Cruz", "Jr") and function words: never replaced on their own, only as part of
+ * the full name. Given names that are also words (Joy, Hope, Mark, Rose…) are NOT here: privacy comes first.
  */
-const NAME_STOPWORDS = new Set(
+const NAME_PARTICLES = new Set(
   [
-    "do", "an", "will", "may", "can", "de", "la", "del", "dela", "delos", "los", "las", "san", "sta", "sto", "ma", "jr", "sr", "ii", "iii",
+    "de", "la", "del", "dela", "delos", "los", "las", "san", "sta", "sto", "ma", "jr", "sr", "ii", "iii",
     "van", "von", "der", "den", "di", "da", "le", "du", "bin", "al", "el", "mac", "mc", "st",
-    "grant", "mark", "joy", "faith", "hope", "rose", "sun", "bill", "art", "jean", "dawn", "sky", "star", "love", "angel", "rich",
     "the", "and", "for", "you", "not", "but", "are", "has", "her", "him", "his", "our", "new", "one", "all", "any", "how", "who", "why",
     "ako", "ang", "mga", "ng", "po", "sa", "si", "na", "ito", "yung", "lang", "din", "rin", "pag", "kung",
   ],
 );
 
 /**
- * Replaces the person's name with `replacement`. The full name is matched anywhere, case-insensitively. A single
- * part is replaced only when it's at least 3 letters, not an everyday word (see NAME_STOPWORDS) and written with
- * the same capitals (so "Will" the name goes, "will" the verb stays). Sent replies have {{name}} filled in, so their
- * text holds the first name.
+ * Names that are also very common words ("Do you have it?", "Will it ship?", "May I order?", "I can"): replaced
+ * only when capitalised and not where a sentence starts. Two-letter name parts are treated the same way.
+ */
+const NAME_COMMON_WORDS = new Set(["will", "may", "can", "do", "an"]);
+
+/**
+ * Replaces the person's name with `replacement`. The full name is matched anywhere, case-insensitively, and so is
+ * each part of it of 3+ letters ("maria" for "MARIA SANTOS"), except particles (see NAME_PARTICLES). Parts that are
+ * also common words (see NAME_COMMON_WORDS) go only when capitalised mid-sentence ("Hi Will," goes, "I will" and
+ * "Will it ship?" stay). Sent replies have {{name}} filled in, so their text holds the first name.
  */
 export function stripName(text: string, name: string | null | undefined, replacement = "{{name}}"): string {
   const full = (name ?? "").trim().replace(/\s+/g, " ");
   if (full.length < 2) return text;
   const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const edge = (alts: string, flags: string) =>
-    new RegExp(String.raw`(?<![\p{L}\p{N}])(?:` + alts + String.raw`)(?![\p{L}\p{N}])`, flags);
+  const edge = (alts: string, flags: string, before = "") =>
+    new RegExp(before + String.raw`(?<![\p{L}\p{N}])(?:` + alts + String.raw`)(?![\p{L}\p{N}])`, flags);
+  const longestFirst = (a: string, b: string) => b.length - a.length;
   const words = full.split(" ");
   // A one-word name is treated like a single part below (so the name "Will" doesn't take the verb "will" with it).
   let out = words.length > 1 ? text.replace(edge(esc(full).replace(/ /g, "\\s+"), "giu"), replacement) : text;
-  // Each part as stored and with a capital first letter ("santos" in the record still finds "Santos" in the text).
-  const parts = [...new Set(words.filter((x) => x.length >= 3 && !NAME_STOPWORDS.has(x.toLowerCase())).flatMap((x) => [x, x[0].toUpperCase() + x.slice(1)]))].sort(
-    (a, b) => b.length - a.length,
-  );
-  if (parts.length) out = out.replace(edge(parts.map(esc).join("|"), "gu"), replacement);
+  const usable = words.filter((x) => x.length >= 2 && !NAME_PARTICLES.has(x.toLowerCase()));
+  const isCommon = (x: string) => x.length < 3 || NAME_COMMON_WORDS.has(x.toLowerCase());
+  const plain = [...new Set(usable.filter((x) => !isCommon(x)).map((x) => x.toLowerCase()))].sort(longestFirst);
+  if (plain.length) out = out.replace(edge(plain.map(esc).join("|"), "giu"), replacement);
+  // Capitalised, and not at the start of a sentence (after any opening quote or bracket).
+  const common = [...new Set(usable.filter(isCommon).map((x) => x[0].toUpperCase() + x.slice(1).toLowerCase()))].sort(longestFirst);
+  if (common.length) out = out.replace(edge(common.map(esc).join("|"), "gu", String.raw`(?<!(?:^|[.!?\n])[\s"'(\u201C\u2018]*)`), replacement);
   return out;
 }
 
 /** Keyword rules first; the local AI may refine a "general" category and may add (never remove) review. */
-export async function classify(text: string, useAi: boolean) {
+export async function classify(text: string, useAi: boolean, personName: string | null = null) {
   const c = classifyInquiry(text);
   // Inquiry text is health-related personal data: it only reaches the AI if aiAllowedForInquiries(),
-  // and never with email addresses or phone numbers in it.
-  const forAi = stripContact(text);
+  // and never with email addresses, phone numbers or the person's name in it.
+  const forAi = stripName(stripContact(text), personName);
   if (useAi && aiAllowedForInquiries() && c.category === "general" && forAi.trim().length > 15) {
     try {
       const out = await chatJson<{ category?: string; needs_pharmacist?: boolean }>({
@@ -285,7 +293,7 @@ export async function reclassifyLead(leadId: number, useAi = true) {
   // Skip the messages where the person typed their email/phone for the assistant.
   const msgs = await q<{ body_enc: string | null }>("SELECT body_enc FROM lead_messages WHERE lead_id=$1 AND direction='in' AND NOT contains_contact ORDER BY id", [leadId]);
   const text = [lead.medicine_name, safeDecrypt(lead.inquiry_enc), ...msgs.map((m) => safeDecrypt(m.body_enc))].filter(Boolean).join("\n");
-  const c = await classify(text, useAi);
+  const c = await classify(text, useAi, safeDecrypt(lead.name_enc));
   const reasons = [...new Set([...(lead.review_reasons as string[]), ...c.reviewReasons])];
   const category = lead.category !== "general" && c.category === "general" ? lead.category : c.category;
   await q(

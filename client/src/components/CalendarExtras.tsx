@@ -191,17 +191,29 @@ interface HeldPost {
 }
 type DateForm = { title: string; kind: string; start: string; end: string; yearly: boolean; note: string };
 const blankDate = (): DateForm => ({ title: "", kind: "custom", start: "", end: "", yearly: false, note: "" });
+/** A team date in the Dates window; noOccurrence: yearly, with no days in the shown year (start/end are its next ones). */
+type OwnDate = CalEvent & { noOccurrence?: boolean };
+const isLeap = (y: number) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
+/** A yearly date's days in a year, as the server works them out (29 Feb: a start moves to 1 Mar, an end to 28 Feb). */
+function occurrenceIn(start: string, end: string, year: number): { start: string; end: string } | null {
+  const across = Number(end.slice(0, 4)) - Number(start.slice(0, 4));
+  const at = (y: number, mmdd: string, side: "start" | "end") => (mmdd === "02-29" && !isLeap(y) ? (side === "start" ? `${y}-03-01` : `${y}-02-28`) : `${y}-${mmdd}`);
+  const s = at(year, start.slice(5), "start");
+  const e = at(year + across, end.slice(5), "end");
+  return e < s ? null : { start: s, end: e };
+}
 
 /** The team's own dates and no-post dates: list, add, change, remove. */
 export function DatesModal({ year, onClose, onChanged }: { year: number; onClose: () => void; onChanged: () => void }) {
   const { can } = useAuth();
   const toast = useToast();
   const from = useFromHere();
-  const list = useLoad(() => api<{ events: CalEvent[] }>("/schedule/events", { query: { from: `${year}-01-01`, to: `${year}-12-31` } }), [year]);
+  // missing: also yearly dates with no days this year (only 29 Feb, outside a leap year), so they can be changed too.
+  const list = useLoad(() => api<{ events: OwnDate[] }>("/schedule/events", { query: { from: `${year}-01-01`, to: `${year}-12-31`, missing: "1" } }), [year]);
   // One row per date: a yearly date that crosses New Year touches this year twice (its end in January, its start in
   // December); the one that starts this year is shown.
   const own = useMemo(() => {
-    const byId = new Map<number, CalEvent>();
+    const byId = new Map<number, OwnDate>();
     for (const e of list.data?.events ?? []) {
       if (e.builtIn || e.id == null) continue;
       const had = byId.get(e.id);
@@ -213,7 +225,9 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
   // A plain date unless a no-post date is picked on purpose (it holds posts back).
   const [f, setF] = useState<DateForm>(blankDate);
   /** The date being changed (the form above is used for it), or null when adding. */
-  const [editing, setEditing] = useState<CalEvent | null>(null);
+  const [editing, setEditing] = useState<OwnDate | null>(null);
+  /** The days the form moved to when "Every year" was turned off while changing a yearly date (to undo if turned on again). */
+  const [movedTo, setMovedTo] = useState<{ start: string; end: string } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [removing, setRemoving] = useState<CalEvent | null>(null);
   /** Posts a no-post date just added (or changed) holds, so whoever added it sees them. */
@@ -258,14 +272,41 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
         .catch((err) => toast.err("Couldn't put it back", (err as Error).message)),
     );
   }
-  const startEdit = (e: CalEvent) => {
+  const startEdit = (e: OwnDate) => {
     setHeld(null);
     setEditing(e);
+    setMovedTo(null);
     // The saved days, not the shown year's (a yearly 29 Feb shows as 28 Feb or 1 Mar in other years).
     const start = e.storedStart ?? e.start;
     const end = e.storedEnd ?? e.end;
     setF({ title: e.title, kind: e.kind, start, end: end === start ? "" : end, yearly: !!e.yearly, note: e.note ?? "" });
   };
+  /**
+   * "Every year" turned off while changing a yearly date: the saved days may be an earlier year's, so the date moves to
+   * the shown year's days (or, with none this year, its next ones). It would otherwise become a one-off in a past year
+   * and quietly stop holding posts. Turned on again: back to the saved days, unless they were changed meanwhile.
+   */
+  const setYearly = (v: boolean) => {
+    if (!editing?.yearly) return setF({ ...f, yearly: v });
+    if (v) {
+      const back = movedTo && f.start === movedTo.start && (f.end || f.start) === movedTo.end;
+      setMovedTo(null);
+      if (back) {
+        const start = editing.storedStart ?? editing.start;
+        const end = editing.storedEnd ?? editing.end;
+        return setF({ ...f, yearly: true, start, end: end === start ? "" : end });
+      }
+      return setF({ ...f, yearly: true });
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(f.start)) return setF({ ...f, yearly: false });
+    const target = editing.noOccurrence ? Number(editing.start.slice(0, 4)) : year;
+    const occ = occurrenceIn(f.start, f.end || f.start, target);
+    if (!occ) return setF({ ...f, yearly: false });
+    setMovedTo(occ);
+    setF({ ...f, yearly: false, start: occ.start, end: occ.end === occ.start ? "" : occ.end });
+  };
+  /** Changing a yearly date into a one-off: the year it will be in, said plainly. */
+  const onlyIn = editing?.yearly && !f.yearly && /^\d{4}/.test(f.start) ? f.start.slice(0, 4) : null;
   const mayChange = (e: CalEvent) => can("campaigns.manage") && (e.kind !== "blackout" || canBlackout);
 
   return (
@@ -296,8 +337,12 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
               <li key={e.id}>
                 <EventTag ev={e} />
                 <span className="grow muted small">
-                  {fmtRange(e.start, e.end)}
-                  {e.yearly ? " · every year" : ""}
+                  {e.noOccurrence
+                    ? (e.storedStart ?? "").slice(5) === "02-29" && (e.storedEnd ?? "").slice(5) === "02-29"
+                      ? `Only in leap years · next ${fmtDay(e.start, true)}`
+                      : `Not in ${year} · next ${fmtDay(e.start, true)}${e.end !== e.start ? ` – ${fmtDay(e.end, true)}` : ""}`
+                    : fmtRange(e.start, e.end)}
+                  {e.yearly && !e.noOccurrence ? " · every year" : ""}
                   {e.note ? ` · ${e.note}` : ""}
                 </span>
                 {mayChange(e) && (
@@ -358,13 +403,17 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
             </div>
             <TextField label="Note" optional value={f.note} onChange={(e) => setF({ ...f, note: e.target.value })} maxLength={1000} />
             <div className="spread">
-              <Switch label="Every year on these dates" checked={f.yearly} onChange={(v) => setF({ ...f, yearly: v })} />
+              <span className="stackv" style={{ gap: 2 }}>
+                <Switch label="Every year on these dates" checked={f.yearly} onChange={setYearly} />
+                {onlyIn && <span className="small muted">Only in {onlyIn}: no longer every year.</span>}
+              </span>
               <span className="row" style={{ gap: 8 }}>
                 {editing && (
                   <Button
                     variant="quiet"
                     onClick={() => {
                       setEditing(null);
+                      setMovedTo(null);
                       setF(blankDate());
                     }}
                   >
@@ -389,6 +438,7 @@ export function DatesModal({ year, onClose, onChanged }: { year: number; onClose
                     if (r === null) return;
                     showHeld(title, r);
                     setEditing(null);
+                    setMovedTo(null);
                     setF(blankDate());
                   }}
                 >

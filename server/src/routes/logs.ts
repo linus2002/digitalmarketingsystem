@@ -19,7 +19,14 @@ logsRouter.get("/publishing", requirePerm("logs.view"), async (req, res) => {
   res.json({ logs: rows.slice(0, f.limit), hasMore: rows.length > f.limit, offset: f.offset });
 });
 
-const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-01-31");
+const day = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}$/, "Use a date like 2026-01-31")
+  // A real day (not 2026-02-31): the database refuses others with an error instead of a plain answer.
+  .refine((s) => {
+    const d = new Date(`${s}T00:00:00Z`);
+    return !Number.isNaN(d.getTime()) && d.getUTCFullYear() >= 1 && d.toISOString().slice(0, 10) === s;
+  }, "That date doesn't exist. Use a date like 2026-01-31");
 
 // Dates are whole days in Philippine time (the business's time zone); "to" is inclusive.
 logsRouter.get("/audit", requirePerm("audit.view"), async (req, res) => {

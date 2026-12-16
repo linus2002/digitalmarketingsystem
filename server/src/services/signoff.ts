@@ -4,7 +4,7 @@ import { getBrand } from "../lib/settings.js";
 import { notOwnWorkSql, rolesWith } from "./fourEyes.js";
 import { checkCompliance, complianceSig, type ComplianceIssue, plainText, topicDisclaimersFor } from "./guardrails.js";
 import { getCreds, PLATFORM_LABEL, type PlatformId } from "./platforms/index.js";
-import { composeMessage } from "./publisher.js";
+import { composeMessage, DEFAULT_TARGETS } from "./publisher.js";
 import { isListening } from "./transcribe.js";
 
 /**
@@ -75,32 +75,57 @@ function splitLabel(text: string): { ps: string[] | null; body: string } {
   return { ps: ps as string[], body: fold(m[2]) };
 }
 
+/** A sign-off from before platforms were recorded with each problem it covers. */
+const isLegacy = (s: { blocks?: string[] }) => !s.blocks || s.blocks.some((e) => !e.split(SEP)[1]?.startsWith("p="));
+
+/**
+ * The platforms a post had when an old sign-off (one that didn't record them) was given, from the audit log: the last
+ * platform list saved at or before the sign-off. With no platform change recorded at all, the post still has the
+ * platforms it had then. null: can't tell (a change is recorded since, but not what it was before).
+ */
+async function platformsWhenSigned(postId: unknown, at: unknown, now: string[]): Promise<string[] | null> {
+  if (!postId || typeof at !== "string") return null;
+  const rows = await q<{ ps: unknown; after: boolean }>(
+    `SELECT meta->'platforms' AS ps, created_at > $2::timestamptz AS after FROM audit_logs
+     WHERE action IN ('post.created','post.updated') AND entity='post' AND entity_id=$1 AND meta ? 'platforms'
+     ORDER BY created_at DESC`,
+    [String(postId), at],
+  );
+  const before = rows.find((r) => !r.after);
+  if (before) return Array.isArray(before.ps) ? before.ps.map(String) : null;
+  return rows.length ? null : now;
+}
+
 /**
  * Whether a sign-off's record covers one blocking issue now. Sign-offs from before platforms and disclaimer wording were
  * recorded are read as tolerantly as is safe: by rule and wording in any case, or by the problem's text (any case);
- * disclaimer problems only by their text, which quotes the disclaimer and names the platforms it was for.
+ * disclaimer problems only by their text, which quotes the disclaimer and names the platforms it was for. For those,
+ * `signedFor` is the platforms the post had when it was signed off (null: unknown), and a platform added since isn't
+ * covered; when that can't be told, only a problem whose text named its platforms then counts.
  */
-function covers(s: { blocks?: string[]; issues?: string[] }, i: ComplianceIssue, cover: string): boolean {
+function covers(s: { blocks?: string[]; issues?: string[] }, i: ComplianceIssue, cover: string, signedFor: string[] | null = null): boolean {
+  const [base, pPart, dPart] = cover.split(SEP);
+  const nowFor = pPart.slice(2).split(",").filter(Boolean);
+  const withinSigned = !!signedFor && nowFor.every((p) => signedFor.includes(p));
   const byText = () => {
     const now = splitLabel(i.text);
     return (s.issues ?? []).some((t) => {
       const was = splitLabel(t);
       if (was.body !== now.body) return false;
-      // Signed off for every platform then (no names), or for at least the platforms it applies to now.
-      return !was.ps || (!!now.ps && now.ps.every((p) => was.ps!.includes(p)));
+      // Signed off for the platforms the post had then (no names), or for at least the platforms it applies to now.
+      return !was.ps ? withinSigned : !!now.ps && now.ps.every((p) => was.ps!.includes(p));
     });
   };
   if (!s.blocks) return byText();
-  const [base, pPart, dPart] = cover.split(SEP);
   return s.blocks.some((e) => {
     const [eBase, ePart, eD] = e.split(SEP);
     if (eBase.toLowerCase() !== base) return false;
-    // A sign-off made before platforms were recorded: other rules by rule and wording; disclaimer rules by their text.
-    if (ePart === undefined) return NEEDS_DISCLAIMER.has(i.rule) ? byText() : true;
-    const signedFor = ePart.slice(2).split(",").filter(Boolean);
-    const nowFor = pPart.slice(2).split(",").filter(Boolean);
+    // A sign-off made before platforms were recorded: other rules by rule and wording on the platforms the post had
+    // then (or by their text, when that can't be told); disclaimer rules by their text.
+    if (ePart === undefined) return NEEDS_DISCLAIMER.has(i.rule) || !signedFor ? byText() : withinSigned;
+    const signedP = ePart.slice(2).split(",").filter(Boolean);
     // A platform added since needs a new sign-off.
-    if (!nowFor.every((p) => signedFor.includes(p))) return false;
+    if (!nowFor.every((p) => signedP.includes(p))) return false;
     return dPart === undefined || dPart === eD;
   });
 }
@@ -121,9 +146,11 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
   const subs = await subtitlesOf(post);
   // Each platform publishes only its own text (its own caption, or the main text), so each is checked on its own: a
   // disclaimer in one caption doesn't cover another.
-  const platforms: string[] =
+  let platforms: string[] =
     pre.platforms ??
     (post.id ? (await q<{ platform: string }>("SELECT platform FROM post_targets WHERE post_id=$1 ORDER BY platform", [post.id])).map((r) => r.platform) : []);
+  // A saved post with no platforms goes where ensureTargets sends it when published, so it's checked (and signed off) for that.
+  if (!platforms.length && post.id) platforms = [...DEFAULT_TARGETS];
   // published text (and whether its title is seen with it) -> the platforms that publish it
   const units = new Map<string, { text: string; titled: boolean; ps: string[] }>();
   const addUnit = (text: string, titled: boolean, p?: string) => {
@@ -147,7 +174,8 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
     let list = withTitle;
     if (!u.titled && post.title) {
       const body = checkCompliance([u.text, subs.text].filter(Boolean).join("\n"), brand).filter((i) => DISCLAIMER_RULES.has(i.rule));
-      list = [...withTitle, ...body.filter((b) => !withTitle.some((w) => issueKey(w) === issueKey(b)))];
+      // (Same problem: same rule, words and disclaimer asked for. One word can need two topic disclaimers.)
+      list = [...withTitle, ...body.filter((b) => !withTitle.some((w) => issueKey(w) === issueKey(b) && w.add === b.add))];
     }
     for (const i of list) {
       const k = `${issueKey(i)}|${i.level}|${i.text.toLowerCase()}`;
@@ -184,8 +212,10 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
   const signoff = s ? { ...s, valid: s.sig === complianceSig(post, subs.text) } : null;
   const blocking = issues.filter((i) => i.level === "block");
   const keys = blocking.map((i) => coverKey(i, scope.get(i)?.ps ?? platforms, scope.get(i)?.need ?? i.text));
+  // An old sign-off that didn't record platforms: the platforms the post had then (looked up only for those).
+  const signedFor = signoff?.valid && blocking.length && isLegacy(s!) ? await platformsWhenSigned(post.id, (s as { at?: unknown }).at, platforms) : null;
   // A sign-off covers the problems it was given for, on the platforms and with the disclaimer wording it saw.
-  blocking.forEach((i, n) => (i.signedOff = !!signoff?.valid && covers(s!, i, keys[n])));
+  blocking.forEach((i, n) => (i.signedOff = !!signoff?.valid && covers(s!, i, keys[n], signedFor)));
   const open = blocking.filter((i) => !i.signedOff);
   // Subtitles still being written: not a wording problem (nothing for the pharmaceutical team to sign off yet), but the
   // post waits until they're there and checked.

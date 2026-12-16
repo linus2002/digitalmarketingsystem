@@ -37,6 +37,16 @@ export function setKnownRole(role: string | null) {
   knownRole = role;
 }
 
+/**
+ * The signed-in person's id as the app loaded it (set by lib/auth). The server sends whose session answered
+ * (X-User-Id); a different id means someone else signed in in another tab (the session cookie is shared), and
+ * "user-changed" tells lib/auth to start this tab afresh rather than show one person while acting as another.
+ */
+let knownUserId: number | null = null;
+export function setKnownUser(id: number | null) {
+  knownUserId = id;
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function once<T>(url: string, path: string, opts: { method?: string; body?: unknown }): Promise<T> {
@@ -64,6 +74,11 @@ async function once<T>(url: string, path: string, opts: { method?: string; body?
   if (role && knownRole && role !== knownRole) {
     knownRole = role;
     window.dispatchEvent(new Event("role-changed"));
+  }
+  // Sign-in, sign-out and "who am I" sort out a change of person themselves (lib/auth).
+  const userId = Number(res.headers.get("X-User-Id"));
+  if (userId && knownUserId !== null && userId !== knownUserId && !path.startsWith("/auth/")) {
+    window.dispatchEvent(new Event("user-changed"));
   }
   const data = json ? await res.json().catch(() => null) : null;
   if (!res.ok) {
