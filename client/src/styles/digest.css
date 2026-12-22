@@ -48,8 +48,19 @@
 
 /* ---- Morning brief ---- */
 .br-next h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
-.br-ideas { list-style: none; margin: 0 0 10px; padding: 0; display: grid; gap: 10px; }
-.br-ideas li { display: flex; gap: 14px; align-items: flex-start; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--canvas); }
+/* Heading, one line of explanation, and the "Send all" button on the right, clear of the first idea. */
+.br-head { display: flex; gap: 12px; align-items: flex-start; justify-content: space-between; margin-bottom: 14px; }
+.br-head h3 { margin: 0; }
+.br-head .sub { margin: 4px 0 0; font-size: 13px; color: var(--ink-3); }
+.br-head .btn { flex-shrink: 0; }
+.br-ideas { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.br-ideas li { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--canvas); }
+.br-ideas li .br-acts { margin-left: auto; flex-shrink: 0; }
+@media (max-width: 600px) {
+  .br-head { flex-direction: column; align-items: stretch; }
+  .br-ideas li { align-items: stretch; }
+  .br-ideas li .br-acts { margin-left: 0; width: 100%; }
+}
 .br-ideas li.decided { background: var(--soft); }
 .br-ideas li .grow { min-width: 220px; display: grid; gap: 3px; }
 .br-ideas b { font-weight: 600; }

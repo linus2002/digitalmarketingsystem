@@ -292,12 +292,15 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
       </div>
 
       <section className="board br-next">
-        <div className="spread">
-          <h3>What to post next</h3>
-          {!isToday && canApproveAny && pendingIdeas.length > 0 && <span className="small muted">From an earlier day: send ideas from today's brief.</span>}
+        <div className="br-head">
+          <div className="grow">
+            <h3>What to post next</h3>
+            {ideas.length > 0 && <p className="sub">Ideas you send go to the AI bots as one batch. Each post they write still needs the usual approval before it's published.</p>}
+            {!isToday && canApproveAny && pendingIdeas.length > 0 && <p className="sub">From an earlier day: send ideas from today's brief instead.</p>}
+          </div>
           {canApprove && pendingIdeas.length > 1 && (
-            <Button variant="primary" icon="bot" loading={busy === "all"} disabled={!!busy} onClick={() => void approve(pendingIdeas.map((a) => a.id))}>
-              Send all {pendingIdeas.length} to the bots
+            <Button size="sm" variant="primary" icon="bot" loading={busy === "all"} disabled={!!busy} onClick={() => void approve(pendingIdeas.map((a) => a.id))}>
+              Send all {pendingIdeas.length}
             </Button>
           )}
         </div>
@@ -336,7 +339,7 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
                   )}
                   {a.status === "pending" && canApprove && (
                     <>
-                      <Button size="sm" variant="primary" icon="bot" loading={busy === a.id} disabled={!!busy} onClick={() => void approve([a.id])}>
+                      <Button size="sm" variant="soft" icon="bot" loading={busy === a.id} disabled={!!busy} onClick={() => void approve([a.id])} aria-label={`Send to the bots: ${a.title}`}>
                         Send to the bots
                       </Button>
                       <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")}>
@@ -354,7 +357,6 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
             ))}
           </ul>
         )}
-        {ideas.length > 0 && <p className="note mt0">Ideas you send go to the AI bots as a batch. The bots write and schedule them; each post still goes through the usual approval before it's published.</p>}
       </section>
 
       <section className="board br-next">
