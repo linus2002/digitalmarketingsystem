@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { Icon, type IconName } from "./Icons";
 import { fmtBiz, fmtDate, fromBizInput, initials, type Tone } from "../lib/format";
@@ -48,6 +49,153 @@ export function IconButton({ icon, label, danger, ...rest }: ButtonHTMLAttribute
       </button>
       <span className="bubble">{label}</span>
     </span>
+  );
+}
+
+// ---------------- Row menu (⋯) ----------------
+export interface MenuItem {
+  label: string;
+  icon?: IconName;
+  onSelect: () => void;
+  disabled?: boolean;
+  /** Shown under the label: e.g. why it can't be used right now (a disabled item's tooltip can't be reached by touch). */
+  hint?: string;
+  danger?: boolean;
+}
+
+/**
+ * A ⋯ button that opens a short list of actions. The list is drawn over the page (not inside the table), so a
+ * scrolling table can't cut it off. Arrow keys move through it, Escape or a click elsewhere closes it.
+ */
+export function RowMenu({ label, items, busy }: { label: string; items: MenuItem[]; busy?: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number; up: boolean } | null>(null);
+  const btn = useRef<HTMLButtonElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const menuId = useId();
+
+  const place = () => {
+    const r = btn.current?.getBoundingClientRect();
+    if (!r) return;
+    const width = 260;
+    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
+    // Opens upwards when there isn't room under the button.
+    const up = window.innerHeight - r.bottom < 260 && r.top > window.innerHeight - r.bottom;
+    setPos({ top: up ? r.top - 6 : r.bottom + 6, left, up });
+  };
+  const close = (focusBack = true) => {
+    setOpen(false);
+    if (focusBack) btn.current?.focus();
+  };
+
+  useEffect(() => {
+    if (!open) return;
+    place();
+    const first = () => list.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? list.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    requestAnimationFrame(() => first()?.focus());
+    const onDown = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!list.current?.contains(t) && !btn.current?.contains(t)) close(false);
+    };
+    // Scrolling the page or the table would leave the list floating away from its button.
+    const onMove = (e: Event) => {
+      if (list.current && e.target instanceof Node && list.current.contains(e.target)) return;
+      close(false);
+    };
+    document.addEventListener("mousedown", onDown);
+    window.addEventListener("scroll", onMove, true);
+    window.addEventListener("resize", onMove);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+      window.removeEventListener("scroll", onMove, true);
+      window.removeEventListener("resize", onMove);
+    };
+  }, [open]);
+
+  const onKey = (e: ReactKeyboardEvent) => {
+    const els = Array.from(list.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const i = els.indexOf(document.activeElement as HTMLElement);
+    const go = (n: number) => els[(n + els.length) % els.length]?.focus();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      close();
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      go(i + 1);
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      go(i - 1);
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      go(0);
+    } else if (e.key === "End") {
+      e.preventDefault();
+      go(els.length - 1);
+    } else if (e.key === "Tab") {
+      close(false);
+    }
+  };
+
+  return (
+    <>
+      <button
+        ref={btn}
+        type="button"
+        className={`btn btn-icon row-menu-btn${open ? " on" : ""}`}
+        aria-label={label}
+        title={label}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        disabled={busy}
+        onClick={() => setOpen((v) => !v)}
+        onKeyDown={(e) => {
+          if (e.key === "ArrowDown" && !open) {
+            e.preventDefault();
+            setOpen(true);
+          }
+        }}
+      >
+        {busy ? <span className="spin" aria-hidden /> : <Icon name="more" />}
+      </button>
+      {open &&
+        pos &&
+        createPortal(
+          <div
+            ref={list}
+            id={menuId}
+            role="menu"
+            aria-label={label}
+            className="row-menu"
+            style={{ top: pos.top, left: pos.left, transform: pos.up ? "translateY(-100%)" : undefined }}
+            onKeyDown={onKey}
+          >
+            {items.map((it) => (
+              <button
+                key={it.label}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                aria-disabled={it.disabled || undefined}
+                className={`row-menu-item${it.danger ? " danger" : ""}`}
+                onClick={() => {
+                  if (it.disabled) return;
+                  close();
+                  it.onSelect();
+                }}
+              >
+                {it.icon && <Icon name={it.icon} />}
+                <span>
+                  <span className="row-menu-label">{it.label}</span>
+                  {it.hint && <span className="row-menu-hint">{it.hint}</span>}
+                </span>
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
   );
 }
 

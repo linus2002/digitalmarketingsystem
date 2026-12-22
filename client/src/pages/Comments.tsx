@@ -6,7 +6,7 @@ import { ago, fmtDate } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { PlatformIcon } from "../components/Platforms";
 import { CommentRulesButton } from "../components/CommentRules";
-import { Button, ConfirmModal, Empty, LoadError, Modal, PageHead, Seg, Skeleton, Tabs, Tag, TextArea } from "../components/ui";
+import { Button, ConfirmModal, Empty, LoadError, Modal, PageHead, RowMenu, Seg, Skeleton, Tabs, Tag, TextArea } from "../components/ui";
 import "../styles/inquiries.css";
 
 // Comments inbox: comments on the Facebook Page's, Instagram account's and YouTube channel's posts, questions first.
@@ -165,7 +165,11 @@ export function CommentsPage() {
                   <th>From</th>
                   <th>Comment</th>
                   <th>Status</th>
-                  {d.canReply && <th>Actions</th>}
+                  {d.canReply && (
+                    <th>
+                      <span className="sr-only">Actions</span>
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody>
@@ -265,6 +269,7 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
           )}
           {c.error && open && <p className="cm-err">Last try failed: {c.error}</p>}
           {c.auto_note && <p className="sub cm-note">{c.auto_note}</p>}
+          {removed && <p className="sub cm-note">Deleted by the person who wrote it, so there's nothing to answer.</p>}
           {!open && (c.handled_by_name || c.private_reply_at || c.public_reply_at) && (
             <p className="sub cm-note">
               {[c.private_reply_at && "Sent a private message", c.public_reply_at && "Replied in public", c.status === "hidden" && "Hidden", c.status === "dismissed" && "Marked done"]
@@ -292,84 +297,57 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
         {canReply && (
           <td className="cm-act">
             {open ? (
-              <>
-              {/* Why a reply button can't be pressed: right above the buttons, in visible text (a disabled button's tooltip can't be reached by keyboard or touch). */}
-              {(!privateOk || publicBlocked) && (
-                <p className="sub cm-why">
-                  {[
-                    !privateOk &&
-                      (c.platform === "youtube"
+              <RowMenu
+                label={`Actions for the comment from ${c.author ?? `someone on ${name}`}`}
+                busy={!!busy}
+                items={[
+                  {
+                    label: "Reply privately",
+                    icon: "msg",
+                    disabled: !privateOk,
+                    hint:
+                      c.platform === "youtube"
                         ? "YouTube has no private messages."
                         : c.private_reply_at
                           ? "A private message was already sent."
-                          : "Too late for a private message: Facebook and Instagram allow one within 7 days of the comment."),
-                    publicBlocked && "The pharmaceutical team answers this one in public: it's in their tab.",
-                  ]
-                    .filter(Boolean)
-                    .join(" ")}
-                </p>
-              )}
-              <div className="cm-actions">
-                <Button
-                  // The main action only when it can be used: otherwise Reply in public is.
-                  variant={privateOk ? "primary" : "secondary"}
-                  size="sm"
-                  icon="msg"
-                  loading={busy === "private"}
-                  disabled={!privateOk || (!!busy && busy !== "private")}
-                  title={
-                    c.platform === "youtube"
-                      ? "YouTube has no private messages. Reply in public."
-                      : c.private_reply_at
-                      ? "A private message was already sent for this comment."
-                      : !privateOk
-                        ? "Meta only allows a private message within 7 days of the comment."
-                        : `Sends the approved "private reply" message to their ${name} inbox.`
-                  }
-                  onClick={() => setConfirmPrivate(true)}
-                >
-                  Reply privately
-                </Button>
-                <Button
-                  size="sm"
-                  icon="send"
-                  variant={!privateOk && !publicBlocked ? "primary" : "secondary"}
-                  disabled={publicBlocked || !!busy || replying}
-                  title={publicBlocked ? "This comment is for the pharmaceutical team to answer in public. You can still reply privately." : undefined}
-                  onClick={() => setReplying(true)}
-                >
-                  Reply in public
-                </Button>
-                <Button size="sm" variant="quiet" icon="eye-off" loading={busy === "hide"} disabled={!!busy && busy !== "hide"} onClick={() => setConfirmHide(true)}>
-                  Hide
-                </Button>
-                <Button size="sm" variant="quiet" icon="check" loading={busy === "done"} disabled={!!busy && busy !== "done"} onClick={async () => {
-                    // Like other quick actions, Mark done can be undone straight away (the comment opens again).
-                    if (await act("done", "status", { status: "dismissed" }, null))
-                      toast.undo(`Comment marked as done${note}`, () =>
-                        void api(`/comments/${c.id}/status`, { method: "POST", body: { status: "open" } })
-                          .then(reload)
-                          .catch((e) => toast.err("Couldn't open it again", (e as Error).message)),
-                      );
-                  }}>
-                  Mark done
-                </Button>
-              </div>
-              {/* Neither reply is open to you: the way forward is to make sure the pharmaceutical team sees it. */}
-              {publicBlocked && !privateOk && (
-                <Button size="sm" variant="soft" icon="shield" loading={busy === "ask"} disabled={!!busy} onClick={() => void act("ask", "ask-pharma", {}, "The pharmaceutical team was asked to answer it")}>
-                  Ask the pharmaceutical team
-                </Button>
-              )}
-              </>
-            ) : removed ? (
-              <p className="sub cm-why">Deleted by the person who wrote it, so there's nothing to answer.</p>
-            ) : (
-              <div className="cm-actions">
-                <Button size="sm" variant="quiet" icon="refresh" loading={busy === "reopen"} onClick={() => act("reopen", "status", { status: "open" }, "Moved back to open")}>
-                  Reopen
-                </Button>
-              </div>
+                          : !privateOk
+                            ? "Too late: Facebook and Instagram allow one within 7 days of the comment."
+                            : `Sends the approved message to their ${name} inbox.`,
+                    onSelect: () => setConfirmPrivate(true),
+                  },
+                  {
+                    label: "Reply in public",
+                    icon: "send",
+                    disabled: publicBlocked || replying,
+                    hint: publicBlocked ? "The pharmaceutical team answers this one in public: it's in their tab." : undefined,
+                    onSelect: () => setReplying(true),
+                  },
+                  // Neither reply is open to you: the way forward is to make sure the pharmaceutical team sees it.
+                  ...(publicBlocked && !privateOk
+                    ? [{ label: "Ask the pharmaceutical team", icon: "shield" as const, onSelect: () => void act("ask", "ask-pharma", {}, "The pharmaceutical team was asked to answer it") }]
+                    : []),
+                  {
+                    label: "Mark done",
+                    icon: "check",
+                    onSelect: async () => {
+                      // Like other quick actions, Mark done can be undone straight away (the comment opens again).
+                      if (await act("done", "status", { status: "dismissed" }, null))
+                        toast.undo(`Comment marked as done${note}`, () =>
+                          void api(`/comments/${c.id}/status`, { method: "POST", body: { status: "open" } })
+                            .then(reload)
+                            .catch((e) => toast.err("Couldn't open it again", (e as Error).message)),
+                        );
+                    },
+                  },
+                  { label: "Hide", icon: "eye-off", danger: true, onSelect: () => setConfirmHide(true) },
+                ]}
+              />
+            ) : removed ? null : (
+              <RowMenu
+                label={`Actions for the comment from ${c.author ?? `someone on ${name}`}`}
+                busy={!!busy}
+                items={[{ label: "Reopen", icon: "refresh", onSelect: () => void act("reopen", "status", { status: "open" }, "Moved back to open") }]}
+              />
             )}
             {confirmPrivate && (
               <Modal

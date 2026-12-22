@@ -36,11 +36,9 @@
 .cm-err { margin: 6px 0 0; font-size: 12.5px; color: var(--bad, #b42318); }
 .cm-tags { width: 1%; white-space: nowrap; }
 .cm-tag-list { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
-.cm-act { width: 1%; white-space: nowrap; }
-/* Two rows: the replies on top, Hide and Mark done under them. A grid can't be squeezed narrower than its two columns. */
-.cm-actions { display: grid; grid-template-columns: auto auto; justify-content: start; justify-items: start; gap: 6px; }
-/* Why a reply button is off: wraps under the buttons instead of widening the column */
-.cm-why { margin: 6px 0 0; white-space: normal; max-width: 240px; font-size: 12px; }
+/* One ⋯ button per row: the actions open in a menu, so the table stays narrow and calm. */
+.cm-act { width: 1%; text-align: right; }
+.cm-table td.cm-act { padding-top: 6px; }
 .cm-reply-row td { background: var(--soft-2); }
 .cm-reply-row:hover { background: transparent; }
 .cm-reply { display: grid; gap: 10px; max-width: 720px; margin-left: auto; }
@@ -65,9 +63,10 @@
   .cm-table td.cm-from, .cm-table td.cm-tags, .cm-table td.cm-act { width: 100%; white-space: normal; }
   .cm-table td.cm-body { min-width: 0; margin-top: 8px; }
   .cm-table td.cm-tags { margin-top: 8px; }
-  .cm-table td.cm-act { margin-top: 10px; }
-  .cm-table .cm-actions { grid-template-columns: 1fr 1fr; }
-  .cm-table .cm-actions > * { width: 100%; }
+  /* The ⋯ sits in the card's top-right corner. */
+  .cm-table tr.cm-row { position: relative; }
+  .cm-table td.cm-act { position: absolute; top: 6px; right: 6px; width: auto; padding: 0; }
+  .cm-table td.cm-from { padding-right: 44px; }
   .cm-from .name, .cm-from .sub { white-space: normal; }
 }
 
