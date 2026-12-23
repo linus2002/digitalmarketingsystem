@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate, type Location } from "react-router-dom";
-import { api, ApiError, setKnownRole, setKnownUser } from "./api";
+import { api, ApiError, isUserChanged, setKnownRole, setKnownUser } from "./api";
 import { flushNoteDeletes, flushNotificationClears } from "./noteDeletes";
 import { Button, Modal } from "../components/ui";
 
@@ -21,6 +21,33 @@ function reloadHome() {
 }
 
 const wait = (ms: number) => new Promise<void>((r) => window.setTimeout(r, ms));
+
+/**
+ * Telling this browser's other tabs that the person signed out here (a shared pharmacy computer): they stop showing
+ * the page at once instead of whenever they next ask the server. BroadcastChannel, or a localStorage "storage" event
+ * where that's missing.
+ */
+const AUTH_CHANNEL = "dm-auth";
+const SIGNED_OUT_KEY = "dm-signed-out";
+type AuthMessage = { type: "signed-out"; userId: number | null; at: number };
+const authChannel: BroadcastChannel | null = typeof BroadcastChannel !== "undefined" ? new BroadcastChannel(AUTH_CHANNEL) : null;
+function announceSignedOut(userId: number | null) {
+  const msg: AuthMessage = { type: "signed-out", userId, at: Date.now() };
+  if (authChannel) {
+    try {
+      authChannel.postMessage(msg);
+      return;
+    } catch {
+      /* fall back below */
+    }
+  }
+  try {
+    window.localStorage.setItem(SIGNED_OUT_KEY, JSON.stringify(msg));
+    window.localStorage.removeItem(SIGNED_OUT_KEY);
+  } catch {
+    /* storage turned off: the other tabs find out at their next request */
+  }
+}
 
 /** Detail of the "app-signing-out" event: listeners (the toasts' Undo steps) add what they're still sending. */
 export interface SigningOutDetail {
@@ -98,7 +125,24 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       if (userRef.current && !outRef.current) setSessionExpired(true);
     };
     window.addEventListener("session-expired", onExpired);
-    return () => window.removeEventListener("session-expired", onExpired);
+    // Signed out in another tab of this browser: the session is gone for this tab too. The page is hidden behind the
+    // "sign in again" dialog straight away (App), and stays mounted, so the same person signing back in loses nothing.
+    const onSignedOutElsewhere = () => {
+      if (userRef.current && !outRef.current && !leavingNow) setSessionExpired(true);
+    };
+    const onChannel = (e: MessageEvent<AuthMessage>) => {
+      if (e.data?.type === "signed-out") onSignedOutElsewhere();
+    };
+    const onStorage = (e: StorageEvent) => {
+      if (e.key === SIGNED_OUT_KEY && e.newValue) onSignedOutElsewhere();
+    };
+    authChannel?.addEventListener("message", onChannel);
+    window.addEventListener("storage", onStorage);
+    return () => {
+      window.removeEventListener("session-expired", onExpired);
+      authChannel?.removeEventListener("message", onChannel);
+      window.removeEventListener("storage", onStorage);
+    };
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
@@ -122,7 +166,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
    * Sends what this session still owes (changes held back by Undo messages, deleted notes, cleared notifications),
    * then ends the session on the server. False when the server couldn't be reached (tried twice).
    */
-  const endSession = useCallback(async (): Promise<{ ok: boolean; flushed: boolean }> => {
+  const endSession = useCallback(async (): Promise<{ ok: boolean; flushed: boolean; ended?: boolean }> => {
+    // Whose session the browser holds now. Someone else signed in in another tab meanwhile (the cookie is shared):
+    // nothing this person left waiting is sent as them, and their session isn't ended either (it isn't this person's).
+    // This person is already signed out of it, so that counts as done. (One quick try: offline, carry on as usual.)
+    try {
+      const me = await api<{ user: User }>("/auth/me", { once: true });
+      if (userRef.current && me.user.id !== userRef.current.id) return { ok: true, flushed: false, ended: false };
+    } catch {
+      /* signed out already, or unreachable: carry on */
+    }
     const detail: SigningOutDetail = { waits: [], flushed: 0 };
     // Messages with Undo go now, and the change each one held back is made, while this session can still make it.
     window.dispatchEvent(new CustomEvent<SigningOutDetail>("app-signing-out", { detail }));
@@ -133,16 +186,18 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         await api("/auth/logout", { method: "POST" });
-        return { ok: true, flushed };
+        return { ok: true, flushed, ended: true };
       } catch (e) {
         // Already signed out on the server: that's what was wanted.
-        if (e instanceof ApiError && e.status === 401) return { ok: true, flushed };
+        if (e instanceof ApiError && e.status === 401) return { ok: true, flushed, ended: true };
+        // Someone else's session now: not this person's to end.
+        if (isUserChanged(e)) return { ok: true, flushed, ended: false };
         if (attempt === 0) await wait(700);
       }
     }
     // The server already said the session ended (the "sign in again" dialog): there's nothing left to end there, so
     // signing out here is enough, even when the server can't be reached now.
-    return { ok: expiredRef.current, flushed };
+    return { ok: expiredRef.current, flushed, ended: expiredRef.current };
   }, []);
 
   /**
@@ -166,6 +221,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         // already been left), then the sign-in page, with no "carry on where you were": the next person starts at
         // home, not on this person's last record.
         leavingNow = true;
+        // The other tabs stop showing this person's page now (only when it was this person's session that ended).
+        if (ended.ended) announceSignedOut(userRef.current?.id ?? null);
         setOutFailed(null);
         setSessionExpired(false);
         await navigate("/login", { replace: true, state: null });

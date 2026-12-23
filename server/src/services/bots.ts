@@ -321,8 +321,9 @@ export async function clearStaleRuns(batchId?: number) {
 /**
  * Call once when the server starts: runs this machine's old server process was holding can't still be running, so
  * their slots are freed at once (instead of after STALE_SECONDS, which kept the person from starting AI work anywhere
- * and made "cancel it first" do nothing). Runs from before this was recorded (no host) are cleared too. Runs held by
- * another live process or another machine are left to the normal heartbeat check.
+ * and made "cancel it first" do nothing). Runs from before this was recorded (no host) are cleared too, and so are
+ * quiet runs from another hostname (a redeployed container gets a new one). Runs held by another live process on this
+ * machine are left to the normal heartbeat check.
  * Only runs with no heartbeat for 60 seconds are cleared (a live run beats every 20): in a rolling deploy, or containers
  * that share a hostname and PID 1, a run with "our" host and pid can still be alive in the other process. Runs that beat
  * recently are looked at once more a minute later.
@@ -334,7 +335,11 @@ export async function clearDeadRunsAtBoot(again = true): Promise<number> {
       [],
       c,
     );
-    const dead = rows.filter(({ run_state: r, quiet }) => quiet && (!r.host || (r.host === RUN_HOST && (!r.pid || r.pid === process.pid || !processAlive(r.pid)))));
+    // Another machine's run with no heartbeat for 60 seconds is dead too: after a Docker redeploy the new container has
+    // a new hostname, and the old one is gone. Another host's run that still beats (another copy running) is left alone.
+    const dead = rows.filter(
+      ({ run_state: r, quiet }) => quiet && (!r.host || r.host !== RUN_HOST || !r.pid || r.pid === process.pid || !processAlive(r.pid)),
+    );
     if (dead.length) await q("UPDATE bot_batches SET run_state=NULL, run_cancel=false WHERE id = ANY($1::int[])", [dead.map((r) => r.id)], c);
     return { dead, waiting: rows.length - dead.length };
   });
@@ -583,10 +588,48 @@ function composed(item: Row, brand: BrandSettings, rules: CaptionRules) {
   return { message, full: composeMessage({ message, hashtags: item.hashtags ?? [] }) };
 }
 
-// Web addresses the AI might write ("getmeds.ph/promo", "www.…", "https://…").
-// Government (".gov", "fda.gov.ph"), school and international (".int") addresses count too, so every link is treated alike.
+// Web addresses the AI might write ("getmeds.ph/promo", "www.…", "https://…"), with any ending ("getmeds.ai",
+// "getmeds.xyz", "evil.ru/x"), not only common ones. Government (".gov", "fda.gov.ph"), school and international
+// (".int") addresses count too, so every link is treated alike. linksIn() then drops what only looks like a name.name.
 const LINK_IN_TEXT =
-  /\b(?:https?:\/\/|www\.)[^\s<>()]+|\b[a-z\d][a-z\d-]*(?:\.[a-z\d-]+)*\.(?:com|ph|net|org|info|biz|shop|store|online|site|io|co|me|app|link|ly|gov|edu|int|health)\b(?:\/[^\s<>()]*)?/gi;
+  /\b(?:https?:\/\/|www\.)[^\s<>()]+|(?<![\p{L}\d_@.-])[a-z\d](?:[a-z\d-]*[a-z\d])?(?:\.[a-z\d](?:[a-z\d-]*[a-z\d])?)*\.[a-z]{2,24}(?![\p{L}\d_-]|\.[\p{L}\d])(?:\/[^\s<>()]*)?/giu;
+/** Endings that are always read as a web address, even written "GetMeds.Com" (often used for fake sites too). */
+const KNOWN_TLD = new Set(
+  "com ph net org info biz shop store online site io co me app link ly gov edu int health ai xyz top click ru cn tk ml ga cf gq pw cc tv us uk asia club website space fun icu buzz vip win bid loan zip mov live pro".split(" "),
+);
+/** File names ("photo.jpg", "report.pdf"), not web addresses. */
+const FILE_EXT = new Set(
+  "jpg jpeg png gif webp svg bmp heic heif tif tiff raw pdf doc docx xls xlsx ppt pptx txt csv rtf odt ods odp wav avi mkv flv wmv aac ogg webm js ts jsx tsx css htm html json xml yml yaml exe apk dmg iso psd md".split(" "),
+);
+/** Titles and address words written with a full stop and no space ("Dr.Cruz", "Brgy.Malinis", "Sto.Tomas"). */
+const ABBREV = new Set("dr dra mr mrs ms mx st sr sra srta jr gng bb prof engr atty sto sta blvd ave brgy hon rev gen col capt lt sgt etc vs approx".split(" "));
+/**
+ * The web addresses in a text. Decimals ("1.5mg", "3.14"), times, version numbers and "a.m."/"i.e." never match (the
+ * ending must be 2 or more letters); file names, "Dr.Cruz" and a missing space after a full stop ("Salamat.Bukas",
+ * "Step 1.drink") are dropped. A lower-case "salamat.bukas" still counts: it can't be told from a real site.
+ */
+function linksIn(text: string): string[] {
+  const out: string[] = [];
+  for (const m of text.matchAll(LINK_IN_TEXT)) {
+    const v = m[0];
+    if (/^(?:https?:\/\/|www\.)/i.test(v)) {
+      out.push(v);
+      continue;
+    }
+    const host = v.split("/")[0];
+    if (v.length === host.length) {
+      const labels = host.split(".");
+      const tldRaw = labels[labels.length - 1];
+      const tld = tldRaw.toLowerCase();
+      const rest = labels.slice(0, -1);
+      if (FILE_EXT.has(tld)) continue;
+      if (rest.length === 1 && ABBREV.has(rest[0].toLowerCase())) continue;
+      if (!KNOWN_TLD.has(tld) && (/^[A-Z][a-z]+$/.test(tldRaw) || rest.every((l) => /^\d+$/.test(l)))) continue;
+    }
+    out.push(v);
+  }
+  return out;
+}
 /** Text without the news-feed parts of the notes (<<<NEWS>>> … <<<END NEWS>>>): a link copied from a feed isn't "from the notes". */
 export const withoutNews = (text: string) => text.replace(/<<<NEWS>>>[\s\S]*?(?:<<<END NEWS>>>|$)/g, "\n");
 // Health authorities a post may point people to: any government site (".gov", ".gov.ph", "fda.gov.ph", "doh.gov.ph")
@@ -633,7 +676,7 @@ function contactsIn(text: string): Contact[] {
   };
   // Emails first (and taken out), so "hello@getmeds.ph" isn't also read as the link "getmeds.ph".
   const rest = redactContactData(text, { email, phone: (m) => (add(m, "phone"), " ") });
-  for (const m of rest.match(LINK_IN_TEXT) ?? []) add(m, "link");
+  for (const m of linksIn(rest)) add(m, "link");
   const seen = new Set<string>();
   return found.filter((c) => c.n && !seen.has(c.v) && !!seen.add(c.v));
 }
@@ -727,6 +770,26 @@ export function contactsAlsoIn(text: string, list: string[]): string[] {
   const now = new Set(contactsIn(text).map((c) => c.n));
   return [...new Set(list.map(normContact).filter((n) => now.has(n)))];
 }
+/**
+ * Links, emails and phone numbers an AI revision brought in: in `after` but not in the text it was made from or the
+ * brand settings (a page on a known site that wasn't given exactly counts too: it may not exist).
+ */
+export function addedContacts(after: string, before: string, brand: BrandSettings): string[] {
+  const r = reviewContacts(after, `${before}\n${brandSource(brand)}`, brand.name);
+  return [...new Set([...r.unsourced, ...r.checkPage])];
+}
+/** Whether the brand settings give one of the brand's own web addresses (so a look-alike can be told from the real one). */
+export function brandGivesSite(brand: BrandSettings): boolean {
+  const slug = brand.name.toLowerCase().replace(/[^a-z\d]/g, "");
+  return slug.length >= 3 && contactsIn(brandSource(brand)).some((c) => c.kind === "link" && c.host.replace(/[^a-z\d]/g, "").includes(slug));
+}
+/** Warnings to show with an Editor Bot suggestion that added links, emails or phone numbers. */
+export function revisionWarnings(after: string, before: string, brand: BrandSettings): string[] {
+  return addedContacts(after, before, brand).map((c) => {
+    const what = isPhoneLike(normContact(c)) ? "a phone number" : c.includes("@") && !/^https?:|\//i.test(c) ? "an email address" : "a link";
+    return `The Editor Bot added ${what}: "${c}". It isn't in the text it started from: check it, or reject this suggestion.`;
+  });
+}
 
 export async function checkBatch(batchId: number, userId: number | null) {
   const { batch, items } = await loadBatch(batchId);
@@ -777,8 +840,10 @@ export async function checkBatch(batchId: number, userId: number | null) {
       // the news-feed part of the notes is not. A link or email a person typed into the caption gets a warning instead
       // of a block (they put it there on purpose); ones the AI wrote still block, even after a person edited the rest.
       // The title isn't a source: a news idea's title comes from a feed, and an empty one is filled in by the AI.
+      // Everything published is checked: the title (it's the YouTube and LinkedIn title), the caption and the hashtags.
+      // Only the caption records which links a person typed, so one in the title or hashtags counts as the AI's.
       const linkSource = `${withoutNews(`${item.brief ?? ""}\n${item.transcript ?? ""}`)}\n${brandSource(brand)}`;
-      const { unsourced: contacts, checkPage, lookalike } = reviewContacts(caption, linkSource, brand.name);
+      const { unsourced: contacts, checkPage, lookalike } = reviewContacts(`${item.title ?? ""}\n${caption}\n${tags}`, linkSource, brand.name);
       const theirs = new Set(personContactsStored(item, caption));
       const quote = (l: string[]) => l.map((c) => `"${c}"`).join(", ");
       const sure = contacts.filter((c) => !isPhoneLike(c) && !lookalike.includes(c));
@@ -1006,7 +1071,7 @@ async function captionOne(item: Row, rules: CaptionRules) {
     // A new caption makes the last check, and any Editor Bot suggestion made from the old one, out of date.
     await tx(async (db) => {
       const changed = await q(
-        `UPDATE bot_items SET title=$2, caption=$3, keywords=$4, hashtags=$5, caption_error=NULL, caption_by_person=false, person_contacts='[]'::jsonb, issues='[]'::jsonb, updated_at=now()
+        `UPDATE bot_items SET title=$2, caption=$3, keywords=$4, hashtags=$5, caption_error=NULL, caption_by_person=false, person_contacts='[]'::jsonb, prev_saved_at=NULL, issues='[]'::jsonb, updated_at=now()
          WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
         [item.id, item.title?.trim() ? item.title : c.title, c.caption, c.keywords, c.hashtags],
         db,
@@ -1142,14 +1207,14 @@ async function editStep(batchId: number, userId: number, ctl: RunCtl) {
     await ctl.update({ message: `Revising "${(item.title || item.caption).slice(0, 60)}"`, done: n });
     try {
       // Suggestions get a second pass too if a rule still fails, so what you review usually meets every standard.
-      const r = await revise(item.caption, { tries: s.autoRevise ? s.maxTries : 2 });
+      const r = await revise(item.caption, { tries: s.autoRevise ? s.maxTries : 2, newContacts: (t) => addedContacts(t, item.caption, brand) });
       const ok = meetsStandards(r.after);
       if (!ok) stillShort++;
       if (s.autoRevise) {
         await tx(async (c) => {
           // AI text now, but links a person typed and the Editor Bot kept are still theirs.
           const changed = await q(
-            "UPDATE bot_items SET caption=$2, caption_by_person=false, person_contacts=$4, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND caption=$3 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id",
+            "UPDATE bot_items SET caption=$2, caption_by_person=false, person_contacts=$4, prev_saved_at=NULL, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND caption=$3 AND post_id IS NULL AND handed_off_at IS NULL RETURNING id",
             [item.id, r.text, item.caption, JSON.stringify(keptPersonContacts(r.text, item))],
             c,
           );
@@ -1278,7 +1343,12 @@ export async function handOff(batchId: number, user: { id: number; role: string 
       const media = it.media_type === "video" || it.media_type === "image" ? { kind: it.media_type as "image" | "video", mime } : null;
       const platforms = await platformsThatFit(chosen, { text: [message, ...(it.hashtags ?? [])].join(" "), link: null, media }, { connectedOnly: mode === "schedule" });
       await q("INSERT INTO post_targets (post_id, platform) SELECT $1, unnest($2::text[]) ON CONFLICT DO NOTHING", [post!.id, platforms], c);
-      const note = `Sent by the Posting Bot from the batch "${batch.name}". Planned for ${fmtPh(at)} (Philippine time).`;
+      // The Checker Bot's warnings (links a person typed, look-alike addresses, phone numbers…) go with the post, so
+      // the approver sees them in its history instead of them staying behind in the batch.
+      const warns = ((it.issues ?? []) as Issue[]).filter((i) => i.level === "warn").map((i) => i.text);
+      const note =
+        `Sent by the Posting Bot from the batch "${batch.name}". Planned for ${fmtPh(at)} (Philippine time).` +
+        (warns.length ? `\n\nCheck before approving:\n${warns.slice(0, 15).map((w) => `- ${w}`).join("\n")}${warns.length > 15 ? `\n- …and ${warns.length - 15} more.` : ""}` : "");
       if (mode === "schedule") {
         await q("INSERT INTO post_reviews (post_id, user_id, decision, comment) VALUES ($1,$2,'approved',$3)", [post!.id, user.id, note], c);
         await q("INSERT INTO post_reviews (post_id, user_id, decision) VALUES ($1,$2,'scheduled')", [post!.id, user.id], c);

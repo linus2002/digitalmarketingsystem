@@ -7,7 +7,8 @@ pg.types.setTypeParser(1700, (v) => Number(v));
 // Keep DATE columns as 'YYYY-MM-DD' strings so time zones can't shift the day.
 pg.types.setTypeParser(1082, (v) => v);
 
-export const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 10 });
+// connectionTimeoutMillis: an unreachable database fails a request after 10 seconds instead of hanging it.
+export const pool = new pg.Pool({ connectionString: env.DATABASE_URL, max: 10, connectionTimeoutMillis: 10_000 });
 
 pool.on("error", (err) => {
   console.error(JSON.stringify({ level: "error", msg: "Idle database client error", error: err.message }));

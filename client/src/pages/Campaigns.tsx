@@ -1,11 +1,12 @@
 import { useState } from "react";
-import { Link, useNavigate, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { BUSINESS_TZ_LABEL, CAMPAIGN_STATUS, fmtBiz, fmtCompact, fmtNum, POST_STATUS } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Button, Empty, Gone, KpiCard, LoadError, Modal, PageHead, SelectField, Skeleton, StatusTag, TextArea, TextField } from "../components/ui";
 import { Icon } from "../components/Icons";
+import type { FromState } from "./PostEditor";
 
 /** Formats a DATE column ("YYYY-MM-DD") as that calendar day, never shifted by the viewer's time zone. */
 function fmtDay(v: string | null | undefined) {
@@ -233,6 +234,10 @@ function CopyCampaign({ campaign, onClose }: { campaign: Campaign; onClose: () =
 
 export function CampaignDetailPage() {
   const { id } = useParams();
+  const location = useLocation();
+  // Opened from another page (e.g. Reports, with its date range in the address): the crumb leads back there.
+  const cameFrom = (location.state as FromState)?.from;
+  const back = cameFrom?.to && cameFrom.label ? cameFrom : { to: "/campaigns", label: "Campaigns" };
   const { can } = useAuth();
   const { data, error, errorStatus, loading, reload } = useLoad(
     () => api<{ campaign: Campaign; posts: { id: number; title: string; status: string; scheduled_at: string | null; published_at: string | null; reach: number | null; reactions: number | null; comments: number | null; shares: number | null; permalink_url: string | null }[] }>(`/campaigns/${id}`),
@@ -247,8 +252,8 @@ export function CampaignDetailPage() {
       <Gone
         status={errorStatus}
         title="Campaign"
-        back="/campaigns"
-        backLabel="Campaigns"
+        back={back.to}
+        backLabel={back.label}
         gone="This campaign doesn't exist any more. It may have been deleted."
         notAllowed="You don't have access to this campaign."
       />
@@ -266,7 +271,7 @@ export function CampaignDetailPage() {
   return (
     <>
       <PageHead
-        crumbs={[{ to: "/campaigns", label: "Campaigns" }, { label: c.name }]}
+        crumbs={[{ to: back.to, label: back.label }, { label: c.name }]}
         title={c.name}
         sub={
           <>

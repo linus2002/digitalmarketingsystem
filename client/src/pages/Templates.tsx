@@ -82,7 +82,11 @@ export function TemplatesPage() {
   }
 
   const original = edit?.id ? data?.templates.find((t) => t.id === edit.id) : undefined;
+  // Same rule as the server: new wording, or a new category on a team template (an assistant template's category is
+  // fixed), sends it back to draft.
   const wordingChanged = !!original && edit?.body !== original.body;
+  const categoryChanged = !!original && !original.key && edit?.category !== original.category;
+  const needsApproval = wordingChanged || categoryChanged;
 
   return (
     <>
@@ -227,15 +231,19 @@ export function TemplatesPage() {
                 Cancel
               </Button>
               <Button variant="primary" loading={busy === "save"} disabled={!edit.name?.trim() || !edit.body?.trim()} onClick={() => void save()}>
-                {!edit.id || wordingChanged ? "Save as draft" : "Save"}
+                {!edit.id || needsApproval ? "Save as draft" : "Save"}
               </Button>
             </>
           }
         >
           <div className="stackv">
             {edit.status === "approved" && (
-              <Alert tone={wordingChanged ? "warn" : "info"}>
-                {wordingChanged ? "You changed the wording, so it goes back for approval by someone else." : "Renaming or recategorising doesn't need approval again. Changing the wording does."}
+              <Alert tone={needsApproval ? "warn" : "info"}>
+                {needsApproval
+                  ? `You changed the ${wordingChanged && categoryChanged ? "wording and category" : wordingChanged ? "wording" : "category"}, so it goes back for approval by someone else.`
+                  : edit.key
+                    ? "Renaming doesn't need approval again. Changing the wording does."
+                    : "Renaming doesn't need approval again. Changing the wording or category sends it back for approval."}
               </Alert>
             )}
             <TextField label="Name" value={edit.name ?? ""} onChange={(e) => setEdit({ ...edit, name: e.target.value })} />

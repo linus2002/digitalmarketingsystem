@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api, useLoad } from "../lib/api";
+import { api, ApiError, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { ago } from "../lib/format";
 import { useToast } from "../components/Toast";
@@ -81,7 +81,9 @@ export function UsersPage() {
       // Your own name shows in the sidebar: pick up the change now
       if (self) await refresh();
     } catch (e) {
-      setErr((e as Error).message);
+      // The email is already someone's: said by the Email box, where it can be fixed.
+      if (!edit.id && e instanceof ApiError && (e.details as { field?: string } | undefined)?.field === "email") setFieldErr((f) => ({ ...f, email: e.message }));
+      else setErr((e as Error).message);
     } finally {
       setBusy(false);
     }

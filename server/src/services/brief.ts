@@ -267,6 +267,38 @@ export function planActions(s: BriefStats): BriefAction[] {
   return out;
 }
 
+/** What an idea or task is about: its id is only a slot ("post-trend-1"), which a rewrite can fill with another topic. */
+const sameAction = (a: BriefAction, b: BriefAction) => a.kind === b.kind && a.title.trim() === b.title.trim();
+
+/**
+ * A fresh plan with the decisions already made carried over: a decision only stays with the same idea or task (same
+ * slot and same title; "Review 3 posts" marked done doesn't hide "Review 5 posts"). Otherwise the fresh row is pending.
+ * Ideas already sent to the bots are never lost, even when the fresh plan no longer has them; other decided steps the
+ * fresh plan dropped stay too (as before), unless a different idea or task has taken their slot. Ids stay unique.
+ */
+export function mergeDecisions(planned: BriefAction[], saved: BriefAction[]): BriefAction[] {
+  const decided = saved.filter((a) => a.status !== "pending");
+  const used = new Set<BriefAction>();
+  const merged = planned.map((a) => {
+    // The same slot first; then the same idea in another slot (it takes the fresh slot's id, so ids stay unique).
+    const d = decided.find((x) => !used.has(x) && x.id === a.id && sameAction(x, a)) ?? decided.find((x) => !used.has(x) && sameAction(x, a));
+    if (!d) return a;
+    used.add(d);
+    return d.id === a.id ? d : { ...d, id: a.id };
+  });
+  const plannedIds = new Set(planned.map((a) => a.id));
+  const extra = decided.filter((d) => !used.has(d) && (d.status === "approved" || !plannedIds.has(d.id)));
+  const ids = new Set(merged.map((a) => a.id));
+  for (const d of extra) {
+    let id = d.id;
+    // Its slot went to another idea: it keeps a new id of its own (ids are what decisions and approvals look for).
+    for (let n = 2; ids.has(id); n++) id = `${d.id.slice(0, 34)}.${n}`;
+    ids.add(id);
+    merged.push(id === d.id ? d : { ...d, id });
+  }
+  return merged;
+}
+
 // ---------------------------------------------------------------- the write-up
 
 export interface BriefSummary {
@@ -408,10 +440,7 @@ async function writeBrief(day: string, userId: number | null, opts: { notifyTeam
   const planned = planActions(stats);
   let actions = planned;
   const old = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1", [day]);
-  if (old) {
-    const decided = new Map(old.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
-    actions = [...actions.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !actions.some((x) => x.id === a.id))];
-  }
+  if (old) actions = mergeDecisions(planned, old.actions);
   let summary: BriefSummary;
   let writtenBy = modelName();
   let aiError: string | null = null;
@@ -435,11 +464,7 @@ async function writeBrief(day: string, userId: number | null, opts: { notifyTeam
     const cur = await one<{ actions: BriefAction[] }>("SELECT actions FROM briefs WHERE day=$1 FOR UPDATE", [day], c);
     // From the fresh plan, not from the copy merged before the AI wrote: an idea someone set back to pending
     // meanwhile stays pending.
-    actions = planned;
-    if (cur) {
-      const decided = new Map(cur.actions.filter((a) => a.status !== "pending").map((a) => [a.id, a]));
-      actions = [...planned.map((a) => decided.get(a.id) ?? a), ...[...decided.values()].filter((a) => !planned.some((x) => x.id === a.id))];
-    }
+    actions = cur ? mergeDecisions(planned, cur.actions) : planned;
     return one<{ id: number }>(
       `INSERT INTO briefs (day, stats, summary, actions, written_by, ai_error, created_by)
        VALUES ($1,$2,$3,$4,$5,$6,$7)
@@ -494,6 +519,8 @@ export async function approveIdeas(briefId: number, ids: string[], user: { id: n
       c,
     );
     if (!b) throw notFound("Morning brief");
+    // An older brief's ideas were for its own days (a page left open overnight still shows them).
+    if (b.day !== phToday()) throw conflict("This brief is from an earlier day. Send ideas from today's brief.");
     const picked = b.actions.filter((a) => a.kind === "post" && a.status === "pending" && ids.includes(a.id));
     if (!picked.length) throw conflict("Those ideas were already decided. Reload the brief.");
     // Add to this brief's batch while the bots aren't working on it; otherwise start a new one.

@@ -41,7 +41,8 @@ import { oauthCallbackRouter, platformsRouter, publicMediaRouter } from "./route
 import { redirectRouter } from "./routes/redirect.js";
 
 const app = express();
-if (env.TRUST_PROXY) app.set("trust proxy", 1);
+// The number of proxies in front of the app (TRUST_PROXY: true = 1, or e.g. 2 behind Cloudflare plus Coolify's proxy).
+if (env.TRUST_PROXY) app.set("trust proxy", env.TRUST_PROXY);
 app.disable("x-powered-by");
 app.use(
   helmet({
@@ -127,7 +128,15 @@ app.use("/api", (_req, res) => {
 const clientDist = path.resolve(import.meta.dirname, "../../client/dist");
 if (isProd && fs.existsSync(clientDist)) {
   app.use(express.static(clientDist, { index: false, maxAge: "1h" }));
-  app.get("/{*splat}", (_req, res) => res.sendFile(path.join(clientDist, "index.html")));
+  app.get("/{*splat}", (req, res) => {
+    // A file that isn't there (e.g. a script from the previous version, asked for by a tab opened before a redeploy)
+    // is a 404, not the app's page: the browser then sees the failure and the app reloads itself (client/src/main.tsx).
+    if (req.path.startsWith("/assets/") || path.extname(req.path)) {
+      res.status(404).type("text/plain").send("Not found");
+      return;
+    }
+    res.sendFile(path.join(clientDist, "index.html"), { headers: { "Cache-Control": "no-cache" } });
+  });
 }
 
 app.use(errorHandler);
@@ -180,9 +189,9 @@ async function main() {
     stopping = true;
     log.info("Shutting down");
     stopJobs(); // also cancels the one-off startup runs that haven't fired yet
-    // The platform being sent to right now finishes first (its other platforms wait for the next start), so an upload is
-    // never cut off mid-send. The slowest single send (a large video to TikTok or YouTube) is well under 30 minutes.
-    const finished = await stopPublisher(30 * 60_000);
+    // The platform being sent to right now finishes first (its other platforms wait for the next start), so an upload
+    // isn't cut off mid-send, for up to SHUTDOWN_WAIT_SECONDS (default 4 minutes, inside the container's stop timeout).
+    const finished = await stopPublisher(env.SHUTDOWN_WAIT_SECONDS * 1000);
     if (!finished) log.warn("Stopped while a post was still being sent; it will be marked for checking");
     server.close(() => pool.end().then(() => process.exit(0)));
     setTimeout(() => process.exit(0), 8000).unref();

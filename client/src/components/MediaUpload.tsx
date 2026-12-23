@@ -1,4 +1,5 @@
 import { useRef, useState, type DragEvent } from "react";
+import { expectUserHeaders } from "../lib/api";
 import { Icon } from "./Icons";
 import { Button } from "./ui";
 import { VideoSubtitles } from "./VideoSubtitles";
@@ -44,6 +45,8 @@ export function uploadMedia(file: File, onProgress?: (pct: number) => void): Pro
     xhr.withCredentials = true;
     xhr.setRequestHeader("Content-Type", file.type || "application/octet-stream");
     xhr.setRequestHeader("X-Filename", encodeURIComponent(file.name));
+    // Uploaded as the person this tab is for: refused if someone else has signed in on another tab since.
+    for (const [k, v] of Object.entries(expectUserHeaders())) xhr.setRequestHeader(k, v);
     xhr.upload.onprogress = (e) => e.lengthComputable && onProgress?.(Math.round((e.loaded / e.total) * 100));
     xhr.onload = () => {
       let data: { media?: { id: number; kind: "image" | "video"; mime?: string; original_name: string; size_bytes: number }; error?: string } = {};
@@ -53,6 +56,7 @@ export function uploadMedia(file: File, onProgress?: (pct: number) => void): Pro
         /* not JSON */
       }
       if (xhr.status === 401) window.dispatchEvent(new Event("session-expired"));
+      if (xhr.status === 409 && (data as { code?: string }).code === "user-changed") window.dispatchEvent(new Event("user-changed"));
       if (xhr.status >= 200 && xhr.status < 300 && data.media) {
         resolve({ id: data.media.id, kind: data.media.kind, name: data.media.original_name, size: Number(data.media.size_bytes), mime: data.media.mime ?? null });
       } else {

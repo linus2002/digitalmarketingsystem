@@ -24,6 +24,21 @@ const router = createBrowserRouter([
   },
 ]);
 
+// After a redeploy, a tab opened earlier asks for page scripts that no longer exist (each build names them anew).
+// Reload once to get the new version; not again within a minute, so a real outage can't cause a reload loop.
+window.addEventListener("vite:preloadError", (event) => {
+  const key = "reloadedForNewVersion";
+  try {
+    const last = Number(sessionStorage.getItem(key) || 0);
+    if (Date.now() - last < 60_000) return;
+    sessionStorage.setItem(key, String(Date.now()));
+  } catch {
+    return; // no sessionStorage: can't guard against a loop, so don't reload
+  }
+  event.preventDefault();
+  window.location.reload();
+});
+
 initTheme();
 
 createRoot(document.getElementById("root")!).render(

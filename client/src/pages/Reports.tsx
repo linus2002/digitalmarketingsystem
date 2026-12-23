@@ -247,7 +247,7 @@ export function ReportsPage() {
                     {data.campaigns.map((c) => (
                       <tr key={c.id}>
                         <td>
-                          <Link className="name" to={`/campaigns/${c.id}`}>
+                          <Link className="name" to={`/campaigns/${c.id}`} state={{ from: { to: location.pathname + location.search, label: "Reports" } }}>
                             {c.name}
                           </Link>
                         </td>

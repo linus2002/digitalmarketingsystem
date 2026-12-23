@@ -2,7 +2,7 @@ import { one, q, type Row } from "../lib/db.js";
 import { errMsg, log } from "../lib/logger.js";
 import { getBrand } from "../lib/settings.js";
 import { aiStatus } from "./ai.js";
-import { activity, DEFAULT_SCHEDULE, fmtPh, mediaProblem, type Issue } from "./bots.js";
+import { activity, addedContacts, brandGivesSite, brandSource, DEFAULT_SCHEDULE, fmtPh, isPhoneLike, mediaProblem, reviewContacts, withoutNews, type Issue } from "./bots.js";
 import { evaluate, failing, getStandards, meetsStandards, revise, type RuleResult } from "./editor.js";
 import { complianceOf } from "./signoff.js";
 import { notify } from "./notifications.js";
@@ -45,6 +45,40 @@ const setLive = (bot: LiveWork["bot"], post: Row, task: string) => {
   live = { bot, postId: post.id, title: String(post.title), task, since: new Date().toISOString() };
 };
 
+/**
+ * Links, emails and phone numbers in what's published (title, text with hashtags, each platform's own caption, the
+ * attached link) that the post's notes and the brand settings don't give. A bot post's notes are its batch item's
+ * (news-feed text taken out); a team post has none, so only the brand settings count. Look-alikes of the brand's own
+ * address are problems; the rest are warnings for a person to open and check. These keep being checked after hand-off,
+ * so a link added while editing the post is caught too.
+ */
+async function contactIssues(post: Row, full: string, brand: Awaited<ReturnType<typeof getBrand>>): Promise<Issue[]> {
+  const item = await one<{ brief: string | null; transcript: string | null }>(
+    `SELECT i.brief, (SELECT m.transcript FROM media m WHERE m.id = i.media_id AND m.kind = 'video') AS transcript
+     FROM bot_items i WHERE i.post_id=$1 ORDER BY i.id LIMIT 1`,
+    [post.id],
+  );
+  const source = `${item ? withoutNews(`${item.brief ?? ""}\n${item.transcript ?? ""}`) : ""}\n${brandSource(brand)}`;
+  const captions = post.captions && typeof post.captions === "object" ? Object.values(post.captions as Record<string, unknown>).filter((v) => typeof v === "string") : [];
+  const text = [post.title ?? "", full, ...captions, post.link_url ?? ""].join("\n");
+  const { unsourced, checkPage, lookalike } = reviewContacts(text, source, brand.name);
+  const quote = (l: string[]) => l.map((c) => `"${c}"`).join(", ");
+  const where = item ? "the notes or brand settings" : "the brand settings";
+  const out: Issue[] = [];
+  const links = unsourced.filter((c) => !isPhoneLike(c) && !lookalike.includes(c));
+  const phones = unsourced.filter(isPhoneLike);
+  // A problem when the brand settings give the real address; without one, the brand's real site can't be told apart.
+  if (lookalike.length)
+    out.push({
+      level: brandGivesSite(brand) ? "bad" : "warn",
+      text: `Has ${quote(lookalike)}, which looks like ${brand.name}'s address but isn't one ${where} give. Make sure it really is the brand's, or add the real address to the brand settings.`,
+    });
+  if (links.length) out.push({ level: "warn", text: `Has ${quote(links)}, which isn't in ${where}. Open it to make sure it's right before approving.` });
+  if (checkPage.length) out.push({ level: "warn", text: `Has ${quote(checkPage)}. The site is right, but open it to make sure this exact page or address exists.` });
+  if (phones.length) out.push({ level: "warn", text: `Has ${quote(phones)}, which looks like a phone number and isn't in ${where}. Check it's right.` });
+  return out;
+}
+
 async function checkerIssues(post: Row): Promise<Issue[]> {
   const brand = await getBrand();
   const full = composeMessage(post as { message: string; hashtags: string[] });
@@ -63,6 +97,7 @@ async function checkerIssues(post: Row): Promise<Issue[]> {
     );
   // **bold** is turned into bold letters when publishing; a ** left over after that has no partner and shows as typed.
   if (toFacebookText(full).includes("**")) issues.push({ level: "warn", text: 'A "**" mark has no partner, so it will show as typed. Bold text needs ** on both sides, like **this**.' });
+  issues.push(...(await contactIssues(post, full, brand)));
   // An uploaded file is sent to Facebook directly, so there's no link to check.
   if (!post.media_id) {
     const media = post.video_url ? mediaProblem(post.video_url, "video") : post.image_url ? mediaProblem(post.image_url, "image") : null;
@@ -101,7 +136,7 @@ async function reviewOne(post: Row) {
     if (!pending && (await aiStatus()).ready) {
       setLive("editor", post, "Writing a suggested revision");
       try {
-        const r = await revise(String(post.message), { tries: 2 });
+        const r = await revise(String(post.message), { tries: 2, newContacts: (t) => addedContacts(t, String(post.message), brand) });
         await q(
           "INSERT INTO content_revisions (post_id, before_text, after_text, results_before, results_after, status, created_by) VALUES ($1,$2,$3,$4,$5,'pending',NULL)",
           [post.id, post.message, r.text, JSON.stringify(r.before), JSON.stringify(r.after)],

@@ -222,7 +222,19 @@ interface Change {
     id?: string;
     text?: string;
     media?: { id?: string };
+    timestamp?: number | string;
   };
+}
+
+/**
+ * When a comment was written: its own time from the payload (Unix seconds or milliseconds, or an ISO string) when
+ * Meta sends one, else the webhook entry's time.
+ */
+function commentTime(raw: number | string | undefined, fallback: Date): Date {
+  if (raw == null || raw === "") return fallback;
+  const n = typeof raw === "number" ? raw : /^\d+$/.test(raw) ? Number(raw) : NaN;
+  const d = Number.isFinite(n) ? new Date(n < 1e12 ? n * 1000 : n) : new Date(raw);
+  return Number.isNaN(d.getTime()) ? fallback : d;
 }
 
 /**
@@ -243,7 +255,7 @@ async function handleCommentChange(channel: ChatChannel, ch: Change, at: Date) {
     // Instagram doesn't usually send deletions, but if it does they're handled the same way.
     await markCommentRemoved("instagram", v.id);
   } else if (channel === "messenger" && ch.field === "feed" && v.item === "comment" && (v.verb === "add" || v.verb === "edited") && v.comment_id) {
-    const t = typeof v.created_time === "number" ? new Date(v.created_time * 1000) : v.created_time ? new Date(v.created_time) : undefined;
+    const t = commentTime(v.created_time, at);
     // The parent is the post itself for a top-level comment.
     const parent = v.parent_id && v.parent_id !== v.post_id ? v.parent_id : null;
     await ingestComment(
@@ -271,6 +283,9 @@ async function handleCommentChange(channel: ChatChannel, ch: Change, at: Date) {
         authorId: v.from?.id ?? null,
         authorName: v.from?.username ?? null,
         text: v.text ?? "",
+        // Instagram's comment change usually has no time of its own: the entry's time, not when this (possibly
+        // retried, hours-late) delivery is processed, so the 7-day private-reply window starts at the right moment.
+        at: commentTime(v.created_time ?? v.timestamp, at),
       },
       { notifyIfInquiry: true },
     );

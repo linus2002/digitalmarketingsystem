@@ -176,8 +176,13 @@ async function platformProblems(post: Row, rulesOnly = false): Promise<string[]>
 }
 /** The compliance check and sign-off state (shared with the pharmaceutical team's queue). */
 const compliance = complianceOf;
+/**
+ * Refuses to let the post go out (approve, schedule, queue, publish now, retry) while the compliance check blocks it.
+ * Only the platforms still to be sent count: a problem only on a platform it's already published on doesn't hold back
+ * the rest (it can't be fixed there any more).
+ */
 async function requireCompliant(post: Row) {
-  const c = await compliance(post);
+  const c = await compliance(post, { unsentOnly: true });
   if (c.cleared) return;
   // Not a wording problem: nothing to fix or sign off yet, just wait for the subtitles.
   if (c.pending && !c.open) throw conflict(c.pendingText!);

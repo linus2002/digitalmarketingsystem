@@ -55,14 +55,17 @@
 .br-head .btn { flex-shrink: 0; }
 .br-ideas { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
 .br-ideas li { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; padding: 12px 14px; border: 1px solid var(--rule); border-radius: var(--r-card); background: var(--canvas); }
-.br-ideas li .br-acts { margin-left: auto; flex-shrink: 0; }
+/* The buttons stay at the top beside the title (opening "What the bots will write from" doesn't move them). */
+.br-ideas li .br-acts { margin-left: auto; flex-shrink: 0; align-self: flex-start; }
+.br-ideas li.decided { background: var(--soft); }
+.br-ideas li .grow { min-width: 220px; display: grid; gap: 3px; }
+/* After the rules above, so these win on phones (a 320px screen can't fit a 220px minimum plus the paddings). */
 @media (max-width: 600px) {
   .br-head { flex-direction: column; align-items: stretch; }
   .br-ideas li { align-items: stretch; }
+  .br-ideas li .grow { min-width: 0; flex-basis: 100%; overflow-wrap: anywhere; }
   .br-ideas li .br-acts { margin-left: 0; width: 100%; }
 }
-.br-ideas li.decided { background: var(--soft); }
-.br-ideas li .grow { min-width: 220px; display: grid; gap: 3px; }
 .br-ideas b { font-weight: 600; }
 .br-why { font-size: 13px; color: var(--ink-3); }
 .br-ideas details { font-size: 13px; }

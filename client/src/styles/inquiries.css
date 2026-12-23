@@ -66,7 +66,8 @@
   /* The ⋯ sits in the card's top-right corner. */
   .cm-table tr.cm-row { position: relative; }
   .cm-table td.cm-act { position: absolute; top: 6px; right: 6px; width: auto; padding: 0; }
-  .cm-table td.cm-from { padding-right: 44px; }
+  /* As specific as the row's `td { padding: 0 }` above, so the name and "See post" stay clear of the ⋯. */
+  .cm-table tr.cm-row td.cm-from { padding-right: 44px; }
   .cm-from .name, .cm-from .sub { white-space: normal; }
 }
 

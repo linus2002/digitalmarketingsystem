@@ -32,6 +32,12 @@ let startedAt = 0;
 
 const stamp = () => new Date().toISOString();
 
+/** Same setting as the API's (server/src/config/env.ts); this script doesn't read .env, so set it in the environment. */
+function shutdownWaitSeconds() {
+  const v = Number((process.env.SHUTDOWN_WAIT_SECONDS ?? "").trim());
+  return (process.env.SHUTDOWN_WAIT_SECONDS ?? "").trim() !== "" && Number.isFinite(v) && v >= 0 ? v : 240;
+}
+
 function start() {
   startedAt = Date.now();
   // No shell (arguments are passed as they are); "node" means this same Node.js, so it's found on every system.
@@ -55,14 +61,15 @@ for (const sig of ["SIGINT", "SIGTERM"]) {
     if (stopping) return;
     stopping = true;
     if (!child) return process.exit(0);
-    // Ask nicely first (the API finishes the upload in progress, up to 30 minutes); if it still hasn't stopped after
-    // 31 minutes, stop it.
+    // Ask nicely first (the API finishes the upload in progress, for up to SHUTDOWN_WAIT_SECONDS, default 240); if it
+    // still hasn't stopped 45 seconds after that, stop it. Docker's stop timeout (5 minutes in docker-compose.yml)
+    // must be longer than both together.
     try {
       child.send({ type: "shutdown" });
     } catch {
       child.kill(sig);
     }
-    setTimeout(() => child?.kill("SIGKILL"), 31 * 60_000).unref();
+    setTimeout(() => child?.kill("SIGKILL"), (shutdownWaitSeconds() + 45) * 1000).unref();
   });
 }
 

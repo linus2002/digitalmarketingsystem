@@ -439,8 +439,11 @@ export async function generateSeriesSlots(seriesId?: number, db?: Db) {
       const until = s.end_day && s.end_day < horizon ? s.end_day : horizon;
       // Weeks count from the Monday of the start day, so "every 2 weeks" keeps the same rhythm however often it's made.
       const anchor = addDays(startDay, -((dowOf(startDay) + 6) % 7));
+      // No-post dates: nothing is reserved on them (nothing would go out then anyway).
+      const blackout = from <= until ? (await eventsBetween(from, until, { builtIn: false })).filter((e) => e.kind === "blackout") : [];
       for (let day = from; day <= until; day = addDays(day, 1)) {
         if (!(s.weekdays as number[]).includes(dowOf(day))) continue;
+        if (blackout.some((b) => day >= b.start && day <= b.end)) continue;
         if (Math.floor(daysBetween(anchor, day) / 7) % s.every_weeks !== 0) continue;
         const at = phAt(day, s.time_of_day);
         if (at.getTime() < Date.now()) continue;
@@ -505,6 +508,14 @@ export async function approvalDeadlines() {
       who = await usersWithPerm("posts.schedule");
       step = "is approved but not scheduled";
     }
+    // Claimed before telling anyone: when two server copies tick at once, only the one whose update comes back notifies.
+    const claimed = missed
+      ? await one(
+          "UPDATE posts SET deadline_missed_at=now(), deadline_reminded_at=COALESCE(deadline_reminded_at, now()) WHERE id=$1 AND deadline_missed_at IS NULL RETURNING id",
+          [p.id],
+        )
+      : await one("UPDATE posts SET deadline_reminded_at=now() WHERE id=$1 AND deadline_reminded_at IS NULL RETURNING id", [p.id]);
+    if (!claimed) continue;
     if (missed) {
       await notify([...new Set([...who, ...authors])], {
         kind: "post.deadline",
@@ -513,7 +524,6 @@ export async function approvalDeadlines() {
         body: `"${p.title}" was planned for ${when} (Philippine time) but ${step}. It won't be published until it's approved and scheduled: pick a new time.`,
         link: `/posts/${p.id}`,
       });
-      await q("UPDATE posts SET deadline_missed_at=now(), deadline_reminded_at=COALESCE(deadline_reminded_at, now()) WHERE id=$1", [p.id]);
     } else {
       await notify(who, {
         kind: "post.deadline",
@@ -522,7 +532,6 @@ export async function approvalDeadlines() {
         body: `"${p.title}" is planned for ${when} (Philippine time) and ${step}.`,
         link: `/posts/${p.id}`,
       });
-      await q("UPDATE posts SET deadline_reminded_at=now() WHERE id=$1", [p.id]);
     }
   }
 }

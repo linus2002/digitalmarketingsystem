@@ -260,7 +260,8 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
         </td>
         <td className="cm-body">
           {c.parent_external_id && <span className="sub">Reply in a comment thread</span>}
-          <p className="cm-text">{c.text || <i className="muted">Text removed</i>}</p>
+          {/* A deleted comment says so once, in the note below. */}
+          {c.text ? <p className="cm-text">{c.text}</p> : !removed && <p className="cm-text"><i className="muted">Text removed</i></p>}
           {c.needs_review && open && (
             <p className="sub cm-note">
               Mentions {c.review_reasons.join(", ").toLowerCase() || "a topic for the pharmaceutical team"}. Don't give medical or availability answers in public: reply privately so the
@@ -268,14 +269,25 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
             </p>
           )}
           {c.error && open && <p className="cm-err">Last try failed: {c.error}</p>}
-          {c.auto_note && <p className="sub cm-note">{c.auto_note}</p>}
-          {removed && <p className="sub cm-note">Deleted by the person who wrote it, so there's nothing to answer.</p>}
+          {/* One neutral note for a deleted comment: the removal webhook also fires when the Page itself deletes it,
+              so it doesn't say who did. */}
+          {removed ? (
+            <p className="sub cm-note">{c.auto_note || "This comment was deleted, so there's nothing to answer."}</p>
+          ) : (
+            c.auto_note && <p className="sub cm-note">{c.auto_note}</p>
+          )}
           {!open && (c.handled_by_name || c.private_reply_at || c.public_reply_at) && (
             <p className="sub cm-note">
-              {[c.private_reply_at && "Sent a private message", c.public_reply_at && "Replied in public", c.status === "hidden" && "Hidden", c.status === "dismissed" && "Marked done"]
+              {[
+                c.private_reply_at && "Sent a private message",
+                c.public_reply_at && "Replied in public",
+                c.status === "hidden" && "Hidden",
+                // Deleting an open comment marks it done by itself: that isn't something a person or auto-reply did.
+                c.status === "dismissed" && (!removed || c.handled_by_name) && "Marked done",
+              ]
                 .filter(Boolean)
                 .join(" · ")}
-              {c.handled_by_name ? ` by ${c.handled_by_name}` : c.auto_note ? " by an auto-reply" : ""}
+              {c.handled_by_name ? ` by ${c.handled_by_name}` : c.auto_note && !removed ? " by an auto-reply" : ""}
               {c.handled_at ? `, ${ago(c.handled_at)}` : ""}
             </p>
           )}
@@ -319,7 +331,11 @@ function CommentRow({ c, canReply, canReview, testMode, reload }: { c: Comment; 
                     label: "Reply in public",
                     icon: "send",
                     disabled: publicBlocked || replying,
-                    hint: publicBlocked ? "The pharmaceutical team answers this one in public: it's in their tab." : undefined,
+                    hint: publicBlocked
+                      ? "The pharmaceutical team answers this one in public: it's in their tab."
+                      : replying
+                        ? "The reply box is already open under this comment."
+                        : undefined,
                     onSelect: () => setReplying(true),
                   },
                   // Neither reply is open to you: the way forward is to make sure the pharmaceutical team sees it.

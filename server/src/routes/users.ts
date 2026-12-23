@@ -2,13 +2,15 @@ import { Router } from "express";
 import bcrypt from "bcryptjs";
 import { z } from "zod";
 import { one, q } from "../lib/db.js";
-import { badRequest, intParam, notFound, parse } from "../lib/http.js";
+import { badRequest, HttpError, intParam, notFound, parse } from "../lib/http.js";
 import { audit } from "../lib/audit.js";
 import { bumpTokenVersion, requirePerm } from "../middleware/auth.js";
 import { ROLE_LABELS, ROLES } from "../auth/permissions.js";
 import { passwordRule } from "./auth.js";
 
 export const usersRouter = Router();
+
+const EMAIL_TAKEN = "Someone already has this email. Edit their account instead (it may be turned off).";
 
 // A light list everyone signed in can use, for "assign to" pickers.
 usersRouter.get("/directory", async (_req, res) => {
@@ -36,7 +38,12 @@ usersRouter.post("/", requirePerm("users.manage"), async (req, res) => {
     // They choose their own password at their first sign-in (the administrator knows this one).
     "INSERT INTO users (email, name, role, password_hash, must_change_password) VALUES ($1,$2,$3,$4,true) RETURNING id, email, name, role, is_active, created_at",
     [b.email.toLowerCase(), b.name, b.role, await bcrypt.hash(b.password, 12)],
-  );
+  ).catch((err: unknown) => {
+    // The email is already someone's (perhaps an account that's turned off): say so by the Email box, not "That already exists."
+    const e = err as { code?: string; constraint?: string };
+    if (e?.code === "23505" && (!e.constraint || /email/i.test(e.constraint))) throw new HttpError(409, EMAIL_TAKEN, { field: "email" });
+    throw err;
+  });
   await audit(req, "user.created", "user", user!.id, { role: b.role });
   res.status(201).json({ user });
 });

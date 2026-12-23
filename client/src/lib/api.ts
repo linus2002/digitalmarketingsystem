@@ -5,10 +5,15 @@ export class ApiError extends Error {
     public status: number,
     message: string,
     public details?: unknown,
+    /** The server's own name for what went wrong, when it gives one (e.g. "user-changed"). */
+    public code?: string,
   ) {
     super(message);
   }
 }
+
+/** The request was refused because someone else signed in in another tab (nothing was done). */
+export const isUserChanged = (e: unknown) => e instanceof ApiError && e.status === 409 && e.code === "user-changed";
 
 type Query = Record<string, string | number | boolean | undefined | null>;
 
@@ -47,15 +52,32 @@ export function setKnownUser(id: number | null) {
   knownUserId = id;
 }
 
+/**
+ * Requests that say whose page sent them (X-Expect-User), so the server refuses them, before doing anything, when the
+ * shared session now belongs to someone else. Not sign-in and "who am I": they're how the app learns who's signed in.
+ */
+const expectsUser = (path: string) => !path.startsWith("/auth/login") && !path.startsWith("/auth/me") && !path.startsWith("/public/");
+
+/**
+ * The X-Expect-User header for requests sent without api() (uploads, keepalive deletes, streams), so they're refused
+ * too, rather than done as someone who signed in in another tab. Empty until the signed-in person is known.
+ */
+export function expectUserHeaders(): Record<string, string> {
+  return knownUserId !== null ? { "X-Expect-User": String(knownUserId) } : {};
+}
+
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 async function once<T>(url: string, path: string, opts: { method?: string; body?: unknown }): Promise<T> {
   let res: Response;
+  const headers: Record<string, string> = {};
+  if (opts.body !== undefined) headers["Content-Type"] = "application/json";
+  if (knownUserId !== null && expectsUser(path)) headers["X-Expect-User"] = String(knownUserId);
   try {
     res = await fetch(url, {
       method: opts.method ?? (opts.body !== undefined ? "POST" : "GET"),
       credentials: "same-origin",
-      headers: opts.body !== undefined ? { "Content-Type": "application/json" } : undefined,
+      headers,
       body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
     });
   } catch {
@@ -82,15 +104,21 @@ async function once<T>(url: string, path: string, opts: { method?: string; body?
   }
   const data = json ? await res.json().catch(() => null) : null;
   if (!res.ok) {
+    // Refused because someone else signed in in another tab: nothing was done as them. lib/auth starts this tab afresh
+    // (or, while this tab is signing out, simply doesn't send anything more as that person).
+    if (res.status === 409 && data?.code === "user-changed") {
+      window.dispatchEvent(new Event("user-changed"));
+      throw new ApiError(409, data?.error ?? "Someone else signed in on this computer in another tab. Nothing was changed.", data?.details, "user-changed");
+    }
     if (res.status === 401 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("session-expired"));
     // Not allowed: the role may have changed since the app loaded it (lib/auth checks, at most now and then).
     if (res.status === 403 && !path.startsWith("/auth/")) window.dispatchEvent(new Event("permission-denied"));
-    throw new ApiError(res.status, data?.error ?? `Something went wrong on the server (error ${res.status}). Try again in a moment.`, data?.details);
+    throw new ApiError(res.status, data?.error ?? `Something went wrong on the server (error ${res.status}). Try again in a moment.`, data?.details, data?.code);
   }
   return data as T;
 }
 
-export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; query?: Query } = {}): Promise<T> {
+export async function api<T = unknown>(path: string, opts: { method?: string; body?: unknown; query?: Query; /** One try only, even for a read. */ once?: boolean } = {}): Promise<T> {
   let url = `/api${path}`;
   if (opts.query) {
     const qs = new URLSearchParams();
@@ -98,7 +126,7 @@ export async function api<T = unknown>(path: string, opts: { method?: string; bo
     const s = qs.toString();
     if (s) url += `?${s}`;
   }
-  const read = (opts.method ?? (opts.body !== undefined ? "POST" : "GET")) === "GET";
+  const read = !opts.once && (opts.method ?? (opts.body !== undefined ? "POST" : "GET")) === "GET";
   // Reads are safe to repeat: if the server was unreachable, try twice more (1 s, then 3 s) before giving up.
   // Changes (POST/PATCH/DELETE) are never repeated automatically.
   for (let attempt = 0; ; attempt++) {

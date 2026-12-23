@@ -67,6 +67,7 @@ interface Issue {
 }
 interface Item {
   id: number;
+  batch_id: number;
   caption_by_person?: boolean;
   /** Links, emails and phone numbers in the caption a person typed (null: saved before this was recorded). */
   person_contacts?: string[] | null;
@@ -1316,9 +1317,9 @@ function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: I
   const [saved, setSaved] = useState(() => formOf(item));
   // After a Rewrite: the caption it replaced, so it can be put back.
   // title: only when the Rewrite filled in an empty title (it's emptied again).
-  const [undo, setUndo] = useState<{ caption: string | null; keywords: string[]; hashtags: string[]; title?: string; by_person?: boolean; person_contacts?: string[] | null } | null>(null);
-  // Who wrote the saved caption (and which links in it a person typed), as the server last said: Undo puts it back.
-  const [author, setAuthor] = useState(() => ({ by_person: !!item.caption_by_person, person_contacts: item.person_contacts ?? null }));
+  // Who wrote the earlier caption, the links a person typed into it and who last changed it are kept by the server at
+  // the Rewrite, and put back by Undo from there.
+  const [undo, setUndo] = useState<{ caption: string | null; keywords: string[]; hashtags: string[]; title?: string } | null>(null);
   const [confirmRewrite, setConfirmRewrite] = useState(false);
   const [busy, setBusy] = useState<string | null>(null);
   const set = (k: keyof typeof f) => (e: ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => setF((x) => ({ ...x, [k]: e.target.value }));
@@ -1353,20 +1354,37 @@ function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: I
       // A video just uploaded here is saved too, so the bot can listen to it.
       const notes = changesOf({ ...saved, title: f.title, brief: f.brief, ...(f.media ? { media: f.media, media_type: f.media.kind, media_url: "" } : {}) }, saved);
       if (Object.keys(notes).length) await api(`/bots/items/${item.id}`, { method: "PATCH", body: notes });
-      const before = { caption: saved.caption || null, keywords: keywordsOf(saved.keywords), hashtags: hashtagsOf(saved.hashtags), ...author };
+      const before = { caption: saved.caption || null, keywords: keywordsOf(saved.keywords), hashtags: hashtagsOf(saved.hashtags) };
       const titleBefore = f.title.trim();
-      const r = await api<{ item: Item }>(`/bots/items/${item.id}/caption`, { body: {} });
+      // Only over the caption this window shows: if a colleague saved a newer one, the server refuses (409).
+      const r = await api<{ item: Item }>(`/bots/items/${item.id}/caption`, { body: { expect_caption: saved.caption || null } });
       const now = formOf(r.item);
       setSaved(now);
-      setAuthor({ by_person: !!r.item.caption_by_person, person_contacts: r.item.person_contacts ?? null });
       setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags, title: x.title || now.title }));
       setUndo(!titleBefore && now.title ? { ...before, title: "" } : before);
       toast.ok("New caption written and saved", "Press Undo in the window to put the earlier one back.");
     } catch (e) {
       toast.err("The Caption Bot couldn't write it", (e as Error).message);
-      if (e instanceof ApiError && e.status === 409) onRefresh?.();
+      if (e instanceof ApiError && e.status === 409) {
+        await reloadItem();
+        onRefresh?.();
+      }
     } finally {
       setBusy(null);
+    }
+  }
+  // After a 409: show what's saved now (a colleague's newer caption), so the next Rewrite or Save starts from it.
+  async function reloadItem() {
+    try {
+      const d = await api<{ items: Item[] }>(`/bots/batches/${item.batch_id}`);
+      const fresh = d.items.find((x) => x.id === item.id);
+      if (!fresh) return;
+      const now = formOf(fresh);
+      setSaved(now);
+      setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags }));
+      setUndo(null);
+    } catch {
+      // The toast already says what happened; the batch reloads behind the window.
     }
   }
   async function undoRewrite() {
@@ -1384,17 +1402,19 @@ function EditItemModal({ item, aiReady, onClose, onSaved, onRefresh }: { item: I
       const restoreTitle = title !== undefined && f.title === saved.title;
       const r = await api<{ item: Item }>(`/bots/items/${item.id}`, {
         method: "PATCH",
-        body: { ...words, ...(restoreTitle ? { title } : {}), expect_caption: saved.caption || null },
+        body: { ...words, ...(restoreTitle ? { title } : {}), expect_caption: saved.caption || null, undo_rewrite: true },
       });
       const now = formOf(r.item);
       setSaved(now);
-      setAuthor({ by_person: !!r.item.caption_by_person, person_contacts: r.item.person_contacts ?? null });
       setF((x) => ({ ...x, caption: now.caption, keywords: now.keywords, hashtags: now.hashtags, ...(restoreTitle ? { title: now.title } : {}) }));
       setUndo(null);
       toast.ok("Earlier caption put back");
     } catch (e) {
       toast.err("Couldn't put it back", (e as Error).message);
-      if (e instanceof ApiError && e.status === 409) onRefresh?.();
+      if (e instanceof ApiError && e.status === 409) {
+        await reloadItem();
+        onRefresh?.();
+      }
     } finally {
       setBusy(null);
     }

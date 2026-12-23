@@ -299,10 +299,13 @@ leadsRouter.get("/:id", requirePerm("leads.view"), async (req, res) => {
   const window = isChatLead(lead) ? messengerWindow(lead, true) : null;
   const inquiry = safeDecrypt(lead.inquiry_enc);
   const name = safeDecrypt(lead.name_enc);
+  // Notes, rejection reasons and send errors are free text staff typed (or copied from the customer): masked like
+  // the message bodies until the viewer presses Show.
+  const hide = (t: string | null): string | null => (t && !reveal ? maskNameIn(maskText(t), name) : t);
   res.json({
-    lead: { ...summarise(lead, reveal), inquiry: inquiry && !reveal ? maskNameIn(maskText(inquiry), name) : inquiry },
-    messages: messages.map(({ body_enc, ...m }) => ({ ...m, ...messageBody({ ...m, body_enc }, reveal, name) })),
-    activities,
+    lead: { ...summarise(lead, reveal), inquiry: hide(inquiry) },
+    messages: messages.map(({ body_enc, ...m }) => ({ ...m, error: hide(m.error ?? null), ...messageBody({ ...m, body_enc }, reveal, name) })),
+    activities: activities.map((a) => ({ ...a, note: hide(a.note ?? null) })),
     consents,
     truncated: { messages: messagesDesc.length > MAX_THREAD, activities: activitiesDesc.length > MAX_THREAD },
     canReveal: allowReveal,

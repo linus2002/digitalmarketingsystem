@@ -97,6 +97,14 @@ export async function authenticate(req: Request, res: Response, next: NextFuncti
   if (Number(payload.tv ?? 0) !== Number(user.token_version ?? 0)) return deny("Your session has ended. Please sign in again.");
   // This one session was signed out (its other sessions carry on).
   if (user.revoked) return deny("Your session has ended. Please sign in again.");
+  // The app says whose page sent this (X-Expect-User). Someone else signed in in another tab since (the cookie is
+  // shared): refuse before the route runs, so nothing is done or audited as a person who didn't ask for it.
+  const expected = req.headers["x-expect-user"];
+  if (typeof expected === "string" && /^\d+$/.test(expected.trim()) && Number(expected) !== Number(user.id)) {
+    res.setHeader("X-User-Id", String(user.id));
+    res.status(409).json({ error: "Someone else signed in on this computer in another tab. Nothing was changed.", code: "user-changed" });
+    return;
+  }
   req.user = { id: user.id, email: user.email, name: user.name, role: user.role, mustChangePassword: !!user.must_change_password };
   // The role the server sees now. The app compares it with the one it loaded at sign-in and reloads the signed-in
   // user when it changed (an administrator changed it meanwhile), so it stops offering things the role can't do.

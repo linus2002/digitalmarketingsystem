@@ -109,6 +109,46 @@ const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 /** Whole word or phrase, any case; also works for phrases that start or end with a symbol ("100%", "#1"). */
 const found = (text: string, phrase: string) => text.match(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(phrase.trim())}(?![\\p{L}\\p{N}])`, "iu"))?.[0] ?? null;
 const norm = (s: string) => s.toLowerCase().replace(/\s+/g, " ").trim();
+/** Lower-case letters and digits only: "#Vitamin_C" -> "vitaminc". */
+const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+/** The words run together in a hashtag, by their capitals and digits: "#HIVAwarenessPH2024" -> HIV, Awareness, PH, 2024. */
+const tagWords = (tag: string) => (tag.replace(/^#/, "").match(/\p{Lu}+(?=\p{Lu}\p{Ll})|\p{Lu}?\p{Ll}+|\p{Lu}+|\p{N}+/gu) ?? []).map((w) => w.toLowerCase());
+
+/**
+ * A topic, restricted medicine or banned term from the brand rules in the text: as a whole word or phrase (found), and
+ * also where people run words together. Returns the words that matched, to quote in the issue ("#VitaminC",
+ * "multivitamins"), or null.
+ *  - In a hashtag ("#VitaminC", "#SupplementSale", "#KeytrudaPH", "#CancerAwarenessMonth"): a term of 6 letters or more
+ *    anywhere in it; a shorter one only as one of its words ("#FightCOVID", "#HIVAwareness", "#CureCancer"), so "cure"
+ *    isn't found in "#Secure" nor "heal" in "#HealthyLiving".
+ *  - At the start of a longer word ("multivitamins" for "multivitamin", "supplements"): terms of 5 letters or more, so
+ *    "heal" isn't found in "healthy".
+ * Terms with symbols ("100%", "#1") are matched as written only.
+ */
+function foundTerm(text: string, term: string): string | null {
+  const whole = found(text, term);
+  if (whole) return whole;
+  const t = squash(term);
+  if (!t || !/^[\p{L}\p{N}][\p{L}\p{N}\s'’-]*$/u.test(term.trim())) return null;
+  for (const tag of text.match(/#[\p{L}\p{N}_]+/gu) ?? []) {
+    const words = tagWords(tag);
+    if (t.length >= 6 ? squash(tag).includes(t) : words.some((w) => w === t || (t.length >= 4 && (w === `${t}s` || w === `${t}es`)))) return tag;
+    // A short phrase over several of the tag's words ("flu shot" in "#FluShotDrive"): it must start at one of them.
+    if (t.length < 6 && /\s/.test(term.trim())) {
+      let at = 0;
+      const sq = squash(tag);
+      for (const w of words) {
+        if (sq.startsWith(t, at)) return tag;
+        at += w.length;
+      }
+    }
+  }
+  if (t.length >= 5 && !/\s/.test(term.trim())) {
+    const m = text.match(new RegExp(`(?<![\\p{L}\\p{N}])${escapeRe(term.trim())}[\\p{L}]+`, "iu"));
+    if (m) return m[0];
+  }
+  return null;
+}
 
 const CLAIM_EFFECT = /\b(promising results|clinically proven|proven to|breakthrough|highly effective|more effective|life[- ]saving|shown to (improve|extend|reduce|cure|work))\b/i;
 const CLAIM_TREAT =
@@ -123,16 +163,33 @@ const BEFORE_AFTER = /\bbefore (and|&|\/) after\b/i;
 const FDA = /\bfda[- ]approved\b/i;
 const DRUG = /\b[a-z]{4,}(?:mab|nib|ciclib|parib|platin|taxel|rubicin|lisib|leucel)\b/gi;
 
+/** Small capital letters ("fancy text" generators) and the plain letters they stand for. */
+const SMALL_CAPS: Record<string, string> = {
+  "\u1D00": "a", "\u0299": "b", "\u1D04": "c", "\u1D05": "d", "\u1D07": "e", "\uA730": "f", "\u0262": "g", "\u029C": "h",
+  "\u026A": "i", "\u1D0A": "j", "\u1D0B": "k", "\u029F": "l", "\u1D0D": "m", "\u0274": "n", "\u1D0F": "o", "\u1D18": "p",
+  "\u01EB": "q", "\u0280": "r", "\uA731": "s", "\u1D1B": "t", "\u1D1C": "u", "\u1D20": "v", "\u1D21": "w", "\u028F": "y",
+  "\u1D22": "z",
+};
+const SMALL_CAPS_RE = new RegExp(`[${Object.keys(SMALL_CAPS).join("")}]`, "gu");
+
 /**
  * The words as a reader sees them: **bold** markers taken off, styled Unicode letters (𝗯𝗼𝗹𝗱, 𝘪𝘵𝘢𝘭𝘪𝘤, ｆｕｌｌｗｉｄｔｈ,
- * as bold text is published) folded back to plain ones, and invisible characters removed. So neither bold text nor
- * pasted fancy letters can hide a word from the compliance check, or keep a disclaimer from counting.
+ * as bold text is published, and sᴍᴀʟʟ ᴄᴀᴘs) folded back to plain ones, and combining marks (u̲n̲d̲e̲r̲l̲i̲n̲e̲) and
+ * invisible characters removed. So neither bold text nor pasted fancy letters can hide a word from the compliance check,
+ * or keep a disclaimer from counting. Only for checking: the text that's stored and published never changes.
  */
 export function plainText(text: string): string {
-  return text
-    .normalize("NFKC")
-    .replace(/[\u00AD\u200B-\u200D\u2060\uFEFF]/g, "")
-    .replace(/\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*/g, "$1");
+  return (
+    text
+      .normalize("NFKC")
+      // Combining marks left after NFKC (u̲n̲d̲e̲r̲l̲i̲n̲e̲d̲, s̶t̶r̶u̶c̶k̶, U+034F, variation selectors) and invisible format
+      // characters (zero-width spaces and joiners, U+180E, U+2061–2064, soft hyphens). Accented letters (é, ñ) are
+      // single characters after NFKC, so they stay as they are.
+      .replace(/[\p{Mn}\p{Cf}]/gu, "")
+      // sᴍᴀʟʟ ᴄᴀᴘɪᴛᴀʟs, which NFKC leaves alone.
+      .replace(SMALL_CAPS_RE, (c) => SMALL_CAPS[c] ?? c)
+      .replace(/\*\*(?=\S)([^*\n]+?)(?<=\S)\*\*/g, "$1")
+  );
 }
 
 /**
@@ -146,7 +203,7 @@ export function topicDisclaimersFor(text: string, brand: ComplianceBrand): { top
   text = plainText(text);
   const out: { topic: string; text: string }[] = [];
   for (const d of brand.topicDisclaimers ?? []) {
-    const topic = d.when.map((w) => (brandTerm(w) ? found(text, brandTerm(w)) : null)).find(Boolean);
+    const topic = d.when.map((w) => (brandTerm(w) ? foundTerm(text, brandTerm(w)) : null)).find(Boolean);
     if (topic && d.text.trim()) out.push({ topic, text: d.text.trim() });
   }
   return out;
@@ -181,15 +238,16 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
 
   for (const phrase of brand.bannedPhrases) {
     if (!brandTerm(phrase)) continue;
-    const m = found(text, brandTerm(phrase));
+    const m = foundTerm(text, brandTerm(phrase));
     if (m) push({ rule: "banned", level: "block", match: m, text: `Uses "${m}", which the brand guidelines don't allow.`, fix: "Remove it or say it another way." });
   }
   const restricted = new Set<string>();
   for (const name of brand.restrictedMedicines ?? []) {
     if (!brandTerm(name)) continue;
-    const m = found(text, brandTerm(name));
+    const m = foundTerm(text, brandTerm(name));
     if (!m) continue;
     restricted.add(m.toLowerCase());
+    restricted.add(brandTerm(name).toLowerCase());
     push({
       rule: "restricted",
       level: "block",
@@ -235,7 +293,7 @@ export function checkCompliance(text: string, brand: ComplianceBrand, opts: { br
 
   const t = norm(text);
   for (const d of brand.topicDisclaimers ?? []) {
-    const topic = d.when.map((w) => (brandTerm(w) ? found(text, brandTerm(w)) : null)).find(Boolean);
+    const topic = d.when.map((w) => (brandTerm(w) ? foundTerm(text, brandTerm(w)) : null)).find(Boolean);
     if (topic && d.text.trim() && !t.includes(norm(plainText(d.text))))
       push({ rule: "topic_disclaimer", level: "block", match: topic, text: `Mentions "${topic}", so it must carry: "${d.text.trim()}"`, add: d.text.trim() });
   }
@@ -275,21 +333,28 @@ const EMAIL_IN_TEXT = /[^\s@<>()]+@[^\s@<>()]+\.[a-z]{2,}/gi;
  *   "(02) 8123-4567", "032 234 5678"                                      landlines with an area code
  *   "8123-4567", "8123 4567"                                              local landlines
  *   "+44 20 7946 0958", "+1 (555) 123-4567"                               international, with + and a country code
- *   "639171234567", any other run of 10 to 13 digits                     (a missed phone leaks, so these count)
+ *   "639171234567"                                                        a Philippine mobile with 63 and no +
+ *   "call 1234567890", "Viber: 4412345678901"                              any run of 10 to 13 digits after a phone cue
  * Several in a row count each ("09171234567/09187654321", "…, …"), and so does a hashtag ("#09171234567").
  * Not counted: "11.11-12.12" (a sale), "8.00-22.00" / "8:00-22:00" (hours), "100 200 300", "FR-4000001234567" (a
- * registration code: letters before it), "2024-2025-2026" and "2024-2025" (years), "20251215" (a date), "100 mg".
+ * registration code: letters before it), "2024-2025-2026" and "2024-2025" (years), "20251215" (a date), "100 mg",
+ * "Order #12345678901" / "tracking 1234567890123" (a long number with no phone shape or cue: order and tracking
+ * numbers), "getmeds.ph/orders/12345678901" (in a web address's path).
  */
-const PHONE_BEFORE = String.raw`(?<![\p{L}\p{N}_.\-])`;
+// Not after a letter, digit, "_", ".", "-", nor a "/" that follows anything but a digit or a space (a web address's
+// path); "09171234567/09187654321" still counts both.
+const PHONE_BEFORE = String.raw`(?<![\p{L}\p{N}_.\-])(?<![^\d\s]/)(?<!^/)`;
+/** Words that say a number is a phone number: "call 1234567890", "Viber no. 1234567890", "contact us at …". */
+const PHONE_CUE = String.raw`(?<![\p{L}\p{N}])(?:tel|telephone|phone|call|text|txt|sms|mobile|cell|cp|viber|whats?app|contact)(?:\s+(?:us|me|at|on|via|no\.?|number|num|nos?\.?|#))*\s*[:#.\-]?\s*`;
 const PHONE_AFTER = String.raw`(?![\p{L}\p{N}_]|[.:\-]\d)`;
 const PHONE_SHAPES = [
   String.raw`(?:\+?\(?63\)?[\s.\-]?|\(?0)?9\d{2}\)?(?:[\s.\-]?\d){7}`, // PH mobile: 09xx / +639xx / 9xx, 7 digits in any grouping
   String.raw`\+\d{1,3}(?:[\s.\-]?\(?\d{1,4}\)?){1,4}[\s.\-]?\d{2,4}`, // international: +CC …
   String.raw`(?:\(0?\d{1,4}\)|0\d{1,3})[\s\-]?\d{3,4}[\s\-]?\d{4}`, // landline with area code
   String.raw`[2-9]\d{2,3}[\s\-]\d{4}`, // local landline
-  String.raw`\d{10,13}`, // any other long run of digits
+  String.raw`(?<=${PHONE_CUE})\d{10,13}`, // any other long run of digits, after a phone cue
 ];
-const PHONE_IN_TEXT = new RegExp(`${PHONE_BEFORE}(?:${PHONE_SHAPES.join("|")})${PHONE_AFTER}`, "gu");
+const PHONE_IN_TEXT = new RegExp(`${PHONE_BEFORE}(?:${PHONE_SHAPES.join("|")})${PHONE_AFTER}`, "giu");
 const digitCount = (v: string) => v.replace(/\D/g, "").length;
 /** A phone-shaped match that really is one: 7 to 15 digits, not a run of years ("2024-2025") or round numbers. */
 function isPhone(m: string): boolean {
@@ -338,7 +403,6 @@ const CONDITIONS: { label: string; stems: string[] }[] = [
   { label: "pneumonia", stems: ["pneumonia"] },
   { label: "cholesterol", stems: ["cholesterol"] },
 ];
-const squash = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
 /**
  * A stem counts at the start of a word ("cancers", not "archive" for "hiv"). Hashtags run words together
  * ("#NatlCancerPreventionDay"), so inside one a stem counts anywhere, except very short stems, which must start it.

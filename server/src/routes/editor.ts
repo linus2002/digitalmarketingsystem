@@ -8,7 +8,7 @@ import { getBrand } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
 import { abortOnDisconnect, aiRateLimit, oneAtATime } from "../middleware/aiLimit.js";
 import { aiStatus, cancelledError } from "../services/ai.js";
-import { activity, assertNotRunning, closePendingRevisions, keptPersonContacts, runningIn } from "../services/bots.js";
+import { activity, addedContacts, assertNotRunning, closePendingRevisions, keptPersonContacts, revisionWarnings, runningIn } from "../services/bots.js";
 import { DEFAULT_STANDARDS, evaluate, getStandards, revise, saveStandards } from "../services/editor.js";
 
 // The Editor Bot: the creator's standards, checking a caption against them, and revisions (before/after)
@@ -107,8 +107,10 @@ editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), as
   res.on("close", () => {
     if (writing.get(req.user!.id) === ac) writing.delete(req.user!.id);
   });
-  // A second pass only happens if the first one still misses a rule.
-  const r = await revise(b.text, { feedback: b.feedback, signal: ac.signal, tries: 2 });
+  // A second pass only happens if the first one still misses a rule, or it added a link, email or phone number the
+  // text and the brand settings don't have (any still there come back as warnings with the suggestion).
+  const brand = await getBrand();
+  const r = await revise(b.text, { feedback: b.feedback, signal: ac.signal, tries: 2, newContacts: (t) => addedContacts(t, b.text, brand) });
   if (ac.signal.aborted) throw cancelledError();
   // Writing takes a while: for a batch post, save the suggestion only if nothing changed meanwhile (the caption, a
   // hand-off, a run of the bots, or another suggestion made at the same time). The post's row is locked, so two people
@@ -129,7 +131,7 @@ editorRouter.post("/revise", view, aiRateLimit(20, 15), oneAtATime("editor"), as
       c,
     );
   });
-  res.status(201).json({ revision: rev });
+  res.status(201).json({ revision: rev && { ...rev, warnings: revisionWarnings(rev.after_text, rev.before_text, brand) } });
 });
 
 /**
@@ -176,7 +178,7 @@ editorRouter.post("/revisions/:id/decide", view, async (req, res) => {
       // ones a person had typed and the Editor Bot kept stay theirs.
       const now = await one("SELECT caption, caption_by_person, person_contacts FROM bot_items WHERE id=$1 FOR UPDATE", [rev.bot_item_id], c);
       const changed = await q(
-        `UPDATE bot_items SET caption=$2, caption_error=NULL, caption_by_person=false, person_contacts=$5, last_edited_by=$4, issues='[]'::jsonb, updated_at=now()
+        `UPDATE bot_items SET caption=$2, caption_error=NULL, caption_by_person=false, person_contacts=$5, last_edited_by=$4, prev_saved_at=NULL, issues='[]'::jsonb, updated_at=now()
          WHERE id=$1 AND btrim(COALESCE(caption, ''), E' \\t\\r\\n') = btrim($3, E' \\t\\r\\n') AND post_id IS NULL AND handed_off_at IS NULL RETURNING id`,
         [rev.bot_item_id, rev.after_text, rev.before_text, req.user!.id, JSON.stringify(now ? keptPersonContacts(rev.after_text, now) : [])],
         c,
@@ -207,5 +209,8 @@ editorRouter.get("/revisions", view, async (req, res) => {
      WHERE ${f.post_id ? "r.post_id=$1" : "r.bot_item_id=$1"} ORDER BY r.id DESC LIMIT 30`,
     [f.post_id ?? f.item_id],
   );
-  res.json({ revisions: rows });
+  // Links, emails and phone numbers the Editor Bot brought in (worked out again each time, so older suggestions and the
+  // ones made for watched posts in the background get them too).
+  const brand = await getBrand();
+  res.json({ revisions: rows.map((r) => ({ ...r, warnings: revisionWarnings(String(r.after_text ?? ""), String(r.before_text ?? ""), brand) })) });
 });

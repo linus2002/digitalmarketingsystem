@@ -227,17 +227,19 @@ export async function reopenPostsUsingDetailed(mediaId: number, userId: number |
       c,
     );
     if (locked) throw new HttpError(409, `This video is already posted (or being posted), so its ${what} can't change.`);
-    // Whoever changes what the video says is one of its editors (so they don't approve it too), and a sign-off of the
-    // old wording no longer counts. updated_at stays: it's the version the post's editor saves against, and nothing
-    // the writer typed changed, so their next save mustn't be refused as "someone else changed this post". (The
-    // sign-off covers the subtitles by its signature anyway, so it could never count for the new ones.)
+    // Whoever changes the video is one of its editors (so they don't approve it too). When what the video says changes
+    // (its subtitles), a sign-off of the old wording no longer counts; the cover isn't part of the signed-off wording,
+    // so a new cover keeps the sign-off. updated_at stays: it's the version the post's editor saves against, and
+    // nothing the writer typed changed, so their next save mustn't be refused as "someone else changed this post".
+    // (The sign-off covers the subtitles by its signature anyway, so it could never count for the new ones.)
+    const wording = what !== "cover";
     await q(
-      "UPDATE posts SET last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL WHERE media_id=$1 AND status IN ('draft','changes_requested')",
+      `UPDATE posts SET last_edited_by=COALESCE($2, last_edited_by)${wording ? ", compliance_signoff=NULL" : ""} WHERE media_id=$1 AND status IN ('draft','changes_requested')`,
       [mediaId, userId],
       c,
     );
     const back = await q<{ id: number; updated_at: string }>(
-      `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=COALESCE($2, last_edited_by), compliance_signoff=NULL, updated_at=now()
+      `UPDATE posts SET status='draft', approved_by=NULL, approved_at=NULL, next_attempt_at=NULL, last_edited_by=COALESCE($2, last_edited_by)${wording ? ", compliance_signoff=NULL" : ""}, updated_at=now()
        WHERE media_id=$1 AND status IN ('in_review','approved','scheduled','failed') RETURNING id, updated_at`,
       [mediaId, userId],
       c,
@@ -324,18 +326,24 @@ export async function checkVideoCover(videoId: number, cover: VideoCover) {
 
 export async function setVideoCover(videoId: number, cover: VideoCover): Promise<VideoCover> {
   await checkVideoCover(videoId, cover);
-  const timeMs = cover.coverId != null && cover.timeMs != null ? Math.max(0, Math.round(cover.timeMs)) : null;
   // Checked and changed together, with the posts' rows held, so the publisher can't start one in between.
-  await tx(async (c) => {
-    await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [videoId], c);
-    const locked = await one(
-      "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
-      [videoId],
-      c,
-    );
-    if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its cover can't change.");
-    await q("UPDATE media SET cover_media_id=$2, cover_time_ms=$3, cover_by_bot=$4 WHERE id=$1", [videoId, cover.coverId, timeMs, cover.coverId != null && cover.byBot], c);
-  });
+  return tx((c) => saveVideoCover(videoId, cover, c));
+}
+
+/**
+ * Saves a video's cover inside the caller's transaction (checked first with checkVideoCover): refused once a post using
+ * the video is out or going out. Used with reopenPostsUsingDetailed, so posts only go back to draft if the save works.
+ */
+export async function saveVideoCover(videoId: number, cover: VideoCover, c: Db): Promise<VideoCover> {
+  const timeMs = cover.coverId != null && cover.timeMs != null ? Math.max(0, Math.round(cover.timeMs)) : null;
+  await q("SELECT id FROM posts WHERE media_id=$1 FOR UPDATE", [videoId], c);
+  const locked = await one(
+    "SELECT 1 FROM posts p WHERE p.media_id=$1 AND (p.status IN ('publishing','published') OR EXISTS (SELECT 1 FROM post_targets t WHERE t.post_id=p.id AND t.status='published')) LIMIT 1",
+    [videoId],
+    c,
+  );
+  if (locked) throw new HttpError(409, "This video is already posted (or being posted), so its cover can't change.");
+  await q("UPDATE media SET cover_media_id=$2, cover_time_ms=$3, cover_by_bot=$4 WHERE id=$1", [videoId, cover.coverId, timeMs, cover.coverId != null && cover.byBot], c);
   return { coverId: cover.coverId, timeMs, byBot: cover.coverId != null && cover.byBot };
 }
 

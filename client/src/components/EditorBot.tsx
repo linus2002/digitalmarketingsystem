@@ -37,6 +37,8 @@ interface Revision {
   results_after: RuleResult[];
   status: string;
   feedback?: string | null;
+  /** Links, emails or phone numbers the Editor Bot added that the text it started from doesn't have. */
+  warnings?: string[];
 }
 
 export const passCount = (r: RuleResult[]) => ({ ok: r.filter((x) => x.pass === true).length, total: r.filter((x) => x.pass !== null).length });
@@ -267,6 +269,19 @@ export function RevisionModal({
 
         {rev ? (
           <>
+            {!!rev.warnings?.length && (
+              <Alert tone="warn">
+                {rev.warnings.length === 1 ? (
+                  rev.warnings[0]
+                ) : (
+                  <ul className="mt0 mb0">
+                    {rev.warnings.map((w) => (
+                      <li key={w}>{w}</li>
+                    ))}
+                  </ul>
+                )}
+              </Alert>
+            )}
             <div className="ed-diff" aria-label="Changes">
               {parts.map((p, i) => (p.k === "same" ? <span key={i}>{p.t}</span> : p.k === "add" ? <ins key={i}>{p.t}</ins> : <del key={i}>{p.t}</del>))}
             </div>

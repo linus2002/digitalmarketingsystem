@@ -2,6 +2,8 @@
 // If the person signs out or the tab closes meanwhile, the deletes are sent at once: they did delete those notes.
 // A delete that was already sent this way is skipped when its Undo time later ends (no 401 or 404 afterwards).
 
+import { expectUserHeaders } from "./api";
+
 const pending = new Set<number>();
 
 export const notePending = {
@@ -18,7 +20,7 @@ export const notePending = {
 export async function flushNoteDeletes(): Promise<void> {
   const ids = [...pending];
   pending.clear();
-  await Promise.all(ids.map((id) => fetch(`/api/notes/${id}`, { method: "DELETE", credentials: "same-origin", keepalive: true }).catch(() => undefined)));
+  await Promise.all(ids.map((id) => fetch(`/api/notes/${id}`, { method: "DELETE", credentials: "same-origin", keepalive: true, headers: expectUserHeaders() }).catch(() => undefined)));
 }
 
 if (typeof window !== "undefined") window.addEventListener("pagehide", () => void flushNoteDeletes());
@@ -42,7 +44,8 @@ export async function flushNotificationClears(): Promise<void> {
     method: "DELETE",
     credentials: "same-origin",
     keepalive: true,
-    headers: { "Content-Type": "application/json" },
+    // Sent as the person who cleared them: refused if someone else has signed in since.
+    headers: { "Content-Type": "application/json", ...expectUserHeaders() },
     body: JSON.stringify({ ids }),
   }).catch(() => undefined);
 }

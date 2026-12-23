@@ -37,6 +37,26 @@ export async function migrate() {
   }
 }
 
+/** Exit code for "the database can't be reached (yet)": scripts/docker-entrypoint.sh tries again only on this one. */
+export const EXIT_DB_UNREACHABLE = 75;
+
+const UNREACHABLE = new Set(["ECONNREFUSED", "ECONNRESET", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH", "57P03"]);
+
+/**
+ * Whether an error means PostgreSQL isn't reachable or still starting (worth waiting for), as opposed to a wrong
+ * password (28P01), a missing database or a failing migration, which waiting won't fix.
+ */
+function isUnreachable(err: unknown): boolean {
+  const e = err as { code?: string; message?: string; errors?: unknown[] } | null;
+  if (!e) return false;
+  if (e.code && UNREACHABLE.has(e.code)) return true;
+  // Several addresses tried at once (IPv4 and IPv6): Node reports them together.
+  if (Array.isArray(e.errors) && e.errors.some(isUnreachable)) return true;
+  // pg's own connect timeout and a server that closes the connection while starting have no code.
+  const msg = e.message ?? "";
+  return !e.code && !msg.startsWith("Migration ") && /timeout|Connection terminated/i.test(msg);
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   migrate()
     .then(() => {
@@ -44,7 +64,8 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
       return pool.end();
     })
     .catch((err) => {
-      console.error(err.message);
-      process.exit(1);
+      const e = err as { message?: string; code?: string };
+      console.error(e.message || e.code || String(err));
+      process.exit(isUnreachable(err) ? EXIT_DB_UNREACHABLE : 1);
     });
 }

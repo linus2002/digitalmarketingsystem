@@ -7,7 +7,19 @@ import { q, type Db } from "../lib/db.js";
 import { badRequest, forbidden, HttpError, intParam, parse } from "../lib/http.js";
 import { userCan } from "../middleware/auth.js";
 import { activity, getRules } from "../services/bots.js";
-import { checkVideoCover, getMedia, mediaPath, reopenPostsUsingDetailed, type Reopened, saveUploadStream, setVideoCover, UPLOAD_DIR, videoCover } from "../services/media.js";
+import {
+  checkVideoCover,
+  getMedia,
+  mediaPath,
+  reopenPostsUsingDetailed,
+  type Reopened,
+  saveUploadStream,
+  saveVideoCover,
+  setVideoCover,
+  UPLOAD_DIR,
+  videoCover,
+  type VideoCover,
+} from "../services/media.js";
 import { makeSubtitledSoon, MAX_CUES, saveSubtitles, SUBTITLE_STYLES, subtitleState } from "../services/subtitles.js";
 import { isListening, listenStatus, queueTranscript } from "../services/transcribe.js";
 
@@ -225,8 +237,16 @@ mediaRouter.put("/:id/cover", async (req, res) => {
   await checkVideoCover(videoId, body);
   const before = await videoCover(videoId);
   const changes = before.coverId !== body.coverId || (body.coverId != null && (before.timeMs ?? null) !== (body.timeMs ?? null));
-  const back = changes ? await reopenPostsUsingDetailed(videoId, req.user!.id, "cover") : [];
-  const cover = await setVideoCover(videoId, body);
+  // A changed cover sends the posts using the video back for approval (their sign-off stays: the cover isn't part of
+  // the signed-off wording). Saved in the same transaction: if saving fails, no post is sent back.
+  const saveReopening = async () => {
+    let saved: VideoCover | undefined;
+    const reopened = await reopenPostsUsingDetailed(videoId, req.user!.id, "cover", async (c) => {
+      saved = await saveVideoCover(videoId, body, c);
+    });
+    return { cover: saved!, back: reopened };
+  };
+  const { cover, back } = changes ? await saveReopening() : { cover: await setVideoCover(videoId, body), back: [] as Reopened[] };
   if (cover.coverId != null && cover.byBot) {
     const video = await getMedia(videoId);
     const at = cover.timeMs != null ? ` at ${(cover.timeMs / 1000).toFixed(1)}s` : "";

@@ -305,7 +305,7 @@ export async function privateReply(id: number, userId: number | null): Promise<{
 
 /** A comment deleted on the platform can't be answered, hidden or put back in the inbox. */
 function assertNotRemoved(c: Row) {
-  if (c.removed_at) throw new HttpError(409, "This comment was deleted by the person who wrote it, so it can't be answered or reopened.");
+  if (c.removed_at) throw new HttpError(409, "This comment was deleted, so it can't be answered or reopened.");
 }
 
 async function privateReplyNow(id: number, userId: number | null): Promise<{ dryRun: boolean; text: string }> {

@@ -115,6 +115,8 @@ function SessionExpiredDialog() {
       // Answered with its own buttons only: no X, and Escape or a click outside does nothing.
       dismissible={false}
       onTop
+      // The page behind is covered completely, not dimmed (App also hides it).
+      opaque
       actions={
         confirmOut ? (
           <>
@@ -197,7 +199,10 @@ export function App() {
 
   return (
     <>
-    <div ref={behind} style={{ display: "contents" }}>
+    {/* While "sign in again" is up the page stays mounted (nothing typed is lost) but isn't shown: on a shared computer
+        the next person mustn't read the previous one's customers behind the dialog. Set during render, not in an
+        effect, so it's back before the dialog hands focus back to the page. */}
+    <div ref={behind} style={{ display: "contents", visibility: sessionExpired ? "hidden" : undefined }} aria-hidden={sessionExpired || undefined}>
     <Routes>
       <Route element={<Layout />}>
         <Route index element={<HomePage />} />

@@ -169,8 +169,9 @@ export async function publishOne(post: Row) {
   const attempt = (post.attempts as number) + 1;
   const fromBots = String(post.source_topic ?? "").startsWith("Bots:");
   // Checked again right before it goes out: the compliance rules may have changed since it was approved (a medicine
-  // newly restricted), or its subtitles came in late. Not sent then: it waits, failed, for a sign-off or a fix.
-  const comp = await complianceOf(post);
+  // newly restricted), or its subtitles came in late. Not sent then: it waits, failed, for a sign-off or a fix. Only the
+  // platforms still to be sent count: a problem only on a platform it's already on doesn't hold back the rest.
+  const comp = await complianceOf(post, { unsentOnly: true });
   if (!comp.cleared) {
     // Only the problems no sign-off covers (a new one since the sign-off, say).
     const why = comp.pending && !comp.open ? comp.pendingText! : comp.issues.filter((i) => i.level === "block" && !i.signedOff).map((i) => i.text).slice(0, 2).join(" ");

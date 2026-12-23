@@ -104,7 +104,8 @@ export function ScheduleCheckNote({
 }
 
 /** "Add to queue": the next open time from Settings → Scheduling. */
-export function QueueButton({ postId, disabled, onDone, onBusy }: { postId: number; disabled?: boolean; onDone: () => void; onBusy?: (busy: boolean) => void }) {
+/** onDone gets the server's answer (with the post's new version), so the page can tell its own change from a colleague's. */
+export function QueueButton({ postId, disabled, onDone, onBusy }: { postId: number; disabled?: boolean; onDone: (r: unknown) => void; onBusy?: (busy: boolean) => void }) {
   const toast = useToast();
   const next = useLoad(() => api<{ at: string | null }>("/schedule/queue/next", { query: { postId } }), [postId]);
   const [busy, setBusy] = useState(false);
@@ -122,7 +123,7 @@ export function QueueButton({ postId, disabled, onDone, onBusy }: { postId: numb
           try {
             const r = await api<{ at: string }>(`/posts/${postId}/queue`, { body: {} });
             toast.ok("Added to the queue", `It goes out ${fmtBiz(r.at)} (${BUSINESS_TZ_LABEL}).`);
-            onDone();
+            onDone(r);
           } catch (e) {
             toast.err("Couldn't queue it", (e as Error).message);
           } finally {
@@ -158,8 +159,11 @@ interface ToolsPost {
   targets?: (Target & { scheduled_at?: string | null })[] | null;
 }
 
-/** Per-platform times and an end date, on the post page. */
-export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged: () => void }) {
+/**
+ * Per-platform times and an end date, on the post page. onChanged gets the server's answer (with the post's new
+ * version, when the change made one), so the page can tell its own change from a colleague's.
+ */
+export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged: (r: unknown) => void }) {
   const { can } = useAuth();
   const toast = useToast();
   const open = ["draft", "changes_requested", "in_review", "approved", "scheduled", "failed"].includes(post.status);
@@ -181,9 +185,9 @@ export function ScheduleTools({ post, onChanged }: { post: ToolsPost; onChanged:
   async function run(label: string, fn: () => Promise<unknown>, ok: string) {
     setBusy(label);
     try {
-      await fn();
+      const r = await fn();
       toast.ok(ok);
-      onChanged();
+      onChanged(r);
     } catch (e) {
       toast.err("That didn't work", (e as Error).message);
     } finally {
@@ -349,7 +353,7 @@ function BlackoutCheck({ times, allow, onAllow }: { times: string[]; allow: bool
 }
 
 /** Evergreen: a fresh copy comes back as a draft every N days after it goes out, to check and approve again. */
-function EvergreenSwitch({ post, onChanged }: { post: ToolsPost; onChanged: () => void }) {
+function EvergreenSwitch({ post, onChanged }: { post: ToolsPost; onChanged: (r: unknown) => void }) {
   const { can } = useAuth();
   const toast = useToast();
   const [busy, setBusy] = useState(false);
@@ -357,9 +361,9 @@ function EvergreenSwitch({ post, onChanged }: { post: ToolsPost; onChanged: () =
   const save = async (evergreen: boolean, days?: number) => {
     setBusy(true);
     try {
-      await api(`/posts/${post.id}/evergreen`, { method: "PATCH", body: { evergreen, evergreen_days: days } });
+      const r = await api(`/posts/${post.id}/evergreen`, { method: "PATCH", body: { evergreen, evergreen_days: days } });
       toast.ok(evergreen ? `Evergreen: a fresh copy comes back as a draft every ${days ?? post.evergreen_days} days` : "Not evergreen any more");
-      onChanged();
+      onChanged(r);
     } catch (e) {
       toast.err("That didn't work", (e as Error).message);
     } finally {

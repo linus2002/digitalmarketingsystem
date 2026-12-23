@@ -18,7 +18,6 @@ import {
   checkBatch,
   clearStaleRuns,
   closePendingRevisions,
-  contactsAlsoIn,
   DEFAULT_SCHEDULE,
   getRules,
   getStyle,
@@ -319,10 +318,10 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
       time_locked: z.boolean().optional(),
       // Undo and similar: only change the post if its caption is still this one (else someone changed it meanwhile).
       expect_caption: z.string().max(5000).nullable().optional(),
-      // Undo of a Rewrite: the caption goes back to whoever wrote it before (a person, or the Caption Bot), with the
-      // links and emails a person had typed into it (null: from before that was recorded).
-      by_person: z.boolean().optional(),
-      person_contacts: z.array(z.string().max(500)).max(100).nullable().optional(),
+      // Undo of a Rewrite (with expect_caption = the rewritten caption, and caption = the one it replaced): who wrote
+      // it before (a person or the Caption Bot), the links a person had typed into it and who last changed its wording
+      // come back from what the server saved at the Rewrite, never from the request.
+      undo_rewrite: z.boolean().optional(),
     }),
     req.body,
   );
@@ -332,10 +331,16 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
     b.media_type = await uploadedKind(b.media_id);
     b.media_url = null;
   }
-  const { expect_caption: expect, by_person: byPerson, person_contacts: personSent, ...rest } = b;
+  const { expect_caption: expect, undo_rewrite: undo, ...rest } = b;
   const norm = (t: unknown) => String(t ?? "").trim();
   const changedMsg = "Someone changed this caption since, so nothing was changed. Check the post and edit it by hand if you still need to.";
   if (expect !== undefined && norm(expect) !== norm(item.caption)) throw conflict(changedMsg);
+  if (undo) {
+    // Only straight after a Rewrite, and only back to the caption it replaced.
+    if (expect === undefined || b.caption === undefined) throw badRequest("Undo needs the caption to put back and the caption it replaces.");
+    if (!item.prev_saved_at || norm(b.caption) !== norm(item.prev_caption))
+      throw conflict("This caption can't be put back any more: it was changed since the Rewrite. Edit it by hand if you still need to.");
+  }
   const set: string[] = [];
   const params: unknown[] = [id];
   for (const [k, v] of Object.entries(rest)) {
@@ -348,7 +353,9 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   // A change to the wording makes this person one of its authors (the two-person rule, once it's a post). Only a real
   // change counts: sending the same title or caption back (with a new time, say) doesn't.
   const same = (k: string, v: unknown) => JSON.stringify(v ?? null) === JSON.stringify(item[k] ?? (k === "keywords" || k === "hashtags" ? [] : k === "title" ? "" : null));
-  if (["title", "caption", "hashtags", "keywords"].some((k) => (b as Record<string, unknown>)[k] !== undefined && !same(k, (b as Record<string, unknown>)[k]))) {
+  // Undo puts back whoever had last changed the wording before the Rewrite, so the real writer stays in the rule.
+  if (undo) set.push("last_edited_by=prev_last_edited_by");
+  else if (["title", "caption", "hashtags", "keywords"].some((k) => (b as Record<string, unknown>)[k] !== undefined && !same(k, (b as Record<string, unknown>)[k]))) {
     params.push(req.user!.id);
     set.push(`last_edited_by=$${params.length}`);
   }
@@ -356,12 +363,22 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
   // caption are closed (below), so the Editor step checks this one afresh.
   const captionChanged = b.caption !== undefined && (b.caption ?? "").trim() !== String(item.caption ?? "").trim();
   // A caption a person typed: the batch check warns about the links and emails they added instead of blocking them
-  // (they're on purpose). Ones the AI wrote and the person left in still block. Undo puts back what was stored before.
-  if (captionChanged && b.caption?.trim()) {
-    const theirs =
-      personSent === null ? null : personSent !== undefined ? contactsAlsoIn(b.caption, personSent) : byPerson === false ? [] : personContactsAfterEdit(b.caption, item);
-    params.push(JSON.stringify(theirs));
-    set.push("caption_error=NULL", `caption_by_person=${byPerson === false ? "false" : "true"}`, `person_contacts=$${params.length}::jsonb`);
+  // (they're on purpose). Ones the AI wrote and the person left in still block. Which ones a person typed is worked
+  // out here from the change, never taken from the request. Undo puts back what the server saved at the Rewrite.
+  if (undo) {
+    set.push(
+      "caption_error=NULL",
+      "caption_by_person=COALESCE(prev_by_person, false)",
+      "person_contacts=prev_person_contacts",
+      "prev_saved_at=NULL",
+    );
+  } else if (captionChanged) {
+    // Any other change to the caption ends the chance to undo the Rewrite.
+    set.push("prev_saved_at=NULL");
+    if (b.caption?.trim()) {
+      params.push(JSON.stringify(personContactsAfterEdit(b.caption, item)));
+      set.push("caption_error=NULL", "caption_by_person=true", `person_contacts=$${params.length}::jsonb`);
+    }
   }
   if (set.length) {
     await tx(async (c) => {
@@ -370,6 +387,7 @@ botsRouter.patch("/items/:id", edit, async (req, res) => {
         params.push(expect ?? "");
         guard = ` AND btrim(COALESCE(caption, ''), E' \\t\\r\\n') = btrim($${params.length}, E' \\t\\r\\n')`;
       }
+      if (undo) guard += " AND prev_saved_at IS NOT NULL";
       // The last check no longer applies to the edited post: clear its findings and the batch's "checked" mark.
       const row = await one(
         `UPDATE bot_items SET ${set.join(", ")}, issues='[]'::jsonb, updated_at=now() WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL${guard} RETURNING id`,
@@ -411,6 +429,10 @@ botsRouter.post("/items/:id/caption", edit, aiRateLimit(20, 15), oneAtATime("bot
   const item = await loadItem(id);
   await assertNotRunning(item.batch_id);
   if (item.post_id || item.handed_off_at) throw conflict("This post was already handed off.");
+  // The caption the edit window shows: a colleague may have saved a newer one since it was opened.
+  const { expect_caption: expect } = parse(z.object({ expect_caption: z.string().max(5000).nullable().optional() }), req.body ?? {});
+  const REWRITE_STALE = "Someone saved a different caption since you opened this post, so nothing was rewritten. The window now shows their caption: check it, then rewrite again if you still want to.";
+  if (expect !== undefined && String(expect ?? "").trim() !== String(item.caption ?? "").trim()) throw conflict(REWRITE_STALE);
   await assertAiReady(req.user!.role);
   // Closing the window stops the AI too, so the one-at-a-time slot isn't freed while it keeps writing.
   const signal = abortOnDisconnect(res);
@@ -421,7 +443,9 @@ botsRouter.post("/items/:id/caption", edit, aiRateLimit(20, 15), oneAtATime("bot
   await assertNotRunning(item.batch_id);
   const saved = await tx(async (db) => {
     const row = await one(
+      // What it replaces is kept for Undo (the right-hand sides are the row's values before this update).
       `UPDATE bot_items SET caption=$2, keywords=$3, hashtags=$4, title=CASE WHEN title='' THEN $5 ELSE title END, caption_error=NULL, caption_by_person=false, person_contacts='[]'::jsonb,
+              prev_caption=caption, prev_by_person=caption_by_person, prev_person_contacts=person_contacts, prev_last_edited_by=last_edited_by, prev_saved_at=now(),
               issues='[]'::jsonb, last_edited_by=$6, updated_at=now()
        WHERE id=$1 AND post_id IS NULL AND handed_off_at IS NULL AND caption IS NOT DISTINCT FROM $7 RETURNING id`,
       [id, c.caption, c.keywords, c.hashtags, c.title, req.user!.id, item.caption ?? null],

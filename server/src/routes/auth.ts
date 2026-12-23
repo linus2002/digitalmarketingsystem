@@ -147,6 +147,13 @@ authRouter.post("/logout", async (req, res) => {
   // Signing out ends this session (this token, wherever it was copied), not the person's sessions on other devices.
   // A password change or an administrator turning the account off still ends them all (token_version).
   const payload = readSessionToken(req);
+  // A tab signing out the person it was opened for must not end the session of someone who has since signed in
+  // on this computer in another tab (the cookie is shared). The client counts this answer as "signed out".
+  const expect = req.get("X-Expect-User");
+  if (payload?.sub && expect && /^\d+$/.test(expect) && expect !== String(payload.sub)) {
+    res.status(409).json({ error: "Someone else signed in on this computer in another tab. Their session was left alone.", code: "user-changed" });
+    return;
+  }
   if (payload?.sub) {
     const id = Number(payload.sub);
     if (typeof payload.jti === "string" && payload.jti) {

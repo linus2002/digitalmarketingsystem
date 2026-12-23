@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import heroArt from "../../images/bgpost.png";
 import { Link, useNavigate, useParams, useLocation } from "react-router-dom";
-import { api, useLoad } from "../lib/api";
+import { api, ApiError, useLoad } from "../lib/api";
 import { canOpen, teamFor } from "../lib/routes";
 import { useAuth } from "../lib/auth";
 import { fmtDate } from "../lib/format";
@@ -60,6 +60,8 @@ interface List {
   failed?: { at: string; error: string } | null;
 }
 
+/** Today in Manila by this computer's clock (only a hint to reload: the server says which day it is). */
+const phTodayHere = () => new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
 const n = (v: number) => new Intl.NumberFormat("en").format(v);
 const dayLabel = (d: string) => new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", weekday: "long", day: "numeric", month: "long" }).format(new Date(`${d}T00:00:00Z`));
 const vsUsual = (cur: number, usual: number) => {
@@ -95,6 +97,24 @@ export function BriefPage() {
   const writing = list.data?.writing ?? [];
   const todayDone = list.data?.briefs.some((b) => b.day === list.data?.today);
   const reloadList = list.reload;
+  const listToday = list.data?.today;
+  // A page left open overnight: check again when the tab comes back and when the day changes in Manila, so yesterday's
+  // brief stops offering its ideas (the server refuses them too).
+  useEffect(() => {
+    const onBack = () => {
+      if (document.visibilityState === "visible") void reloadList();
+    };
+    const t = window.setInterval(() => {
+      if (listToday && phTodayHere() !== listToday) void reloadList();
+    }, 60_000);
+    document.addEventListener("visibilitychange", onBack);
+    window.addEventListener("focus", onBack);
+    return () => {
+      window.clearInterval(t);
+      document.removeEventListener("visibilitychange", onBack);
+      window.removeEventListener("focus", onBack);
+    };
+  }, [listToday, reloadList]);
   // While today's brief is being written, check back; open it when it's there.
   useEffect(() => {
     if (!waiting && !writing.length) return;
@@ -223,7 +243,11 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
       else toast.ok(`${r.count} idea${r.count === 1 ? "" : "s"} added to the bots' batch`, r.note ?? undefined);
       onChange();
     } catch (e) {
-      toast.err("Couldn't send them to the bots", (e as Error).message);
+      // 409: from an earlier day (the page was left open overnight) or already decided: say why and show what's current.
+      if (e instanceof ApiError && e.status === 409) {
+        toast.err("Couldn't send them to the bots", e.message || "This brief is from an earlier day. Send ideas from today's brief.");
+        onChange();
+      } else toast.err("Couldn't send them to the bots", (e as Error).message);
     } finally {
       setBusy(null);
     }
@@ -332,8 +356,13 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
                 </div>
                 <div className="br-acts">
                   {decided(a)}
-                  {a.status === "approved" && (
-                    <Link className="btn btn-quiet btn-sm" to={(a.batchId ?? b.batch_id) ? `/bots?batch=${a.batchId ?? b.batch_id}` : "/bots"}>
+                  {/* Only for people who can open the AI bots page; others see just "With the bots". */}
+                  {a.status === "approved" && canOpen("/bots", can) && (
+                    <Link
+                      className="btn btn-quiet btn-sm"
+                      to={(a.batchId ?? b.batch_id) ? `/bots?batch=${a.batchId ?? b.batch_id}` : "/bots"}
+                      aria-label={`Open AI bots: ${a.title}`}
+                    >
                       Open AI bots
                     </Link>
                   )}
@@ -342,13 +371,13 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
                       <Button size="sm" variant="soft" icon="bot" loading={busy === a.id} disabled={!!busy} onClick={() => void approve([a.id])} aria-label={`Send to the bots: ${a.title}`}>
                         Send to the bots
                       </Button>
-                      <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")}>
+                      <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")} aria-label={`Not now: ${a.title}`}>
                         Not now
                       </Button>
                     </>
                   )}
                   {a.status === "skipped" && canApprove && (
-                    <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")}>
+                    <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")} aria-label={`Undo: ${a.title}`}>
                       Undo
                     </Button>
                   )}
@@ -386,15 +415,15 @@ function BriefView({ b, isToday, canApprove: canApproveAny, canDecide, onChange 
                   {/* Done / Not now only for tasks this person can act on (another team's task stays theirs). */}
                   {!canDecide || (a.link && !canOpen(a.link, can)) ? null : a.status === "pending" ? (
                     <>
-                      <Button size="sm" variant="quiet" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void decide(a, "done")}>
+                      <Button size="sm" variant="quiet" icon="check" loading={busy === a.id} disabled={!!busy} onClick={() => void decide(a, "done")} aria-label={`Done: ${a.title}`}>
                         Done
                       </Button>
-                      <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")}>
+                      <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "skipped")} aria-label={`Not now: ${a.title}`}>
                         Not now
                       </Button>
                     </>
                   ) : (
-                    <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")}>
+                    <Button size="sm" variant="quiet" disabled={!!busy} onClick={() => void decide(a, "pending")} aria-label={`Undo: ${a.title}`}>
                       Undo
                     </Button>
                   )}

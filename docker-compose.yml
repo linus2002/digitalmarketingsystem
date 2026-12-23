@@ -1,45 +1,75 @@
 # Coolify "Docker Compose" option: the app and its own PostgreSQL in one resource.
 # Coolify fills the SERVICE_* values itself (the domain and generated database credentials). Set the rest in
 # Coolify's Environment Variables tab; see DEPLOY.md. With the "Dockerfile" option this file isn't used.
+#
+# ${X:?...} = required: the deploy stops with that message when it isn't set.
+# ${X:-}    = optional: empty means "use the app's default" (server/src/config/env.ts treats empty as unset).
+# Don't add NODE_ENV, HOST, PORT, COOKIE_SECURE, LOG_DIR, FFMPEG_PATH or WHISPER_*: the image sets them.
 services:
   app:
     build: .
     restart: unless-stopped
-    # Lets a post that's being sent finish before the container is stopped on a redeploy.
+    # Lets a post that's being sent finish before the container is stopped on a redeploy. Must stay longer than
+    # SHUTDOWN_WAIT_SECONDS (default 240) plus 45 seconds (scripts/supervise.mjs).
     stop_grace_period: 5m
     depends_on:
       db:
         condition: service_healthy
     environment:
+      # Tells Coolify's proxy to send the app's domain to port 4000.
       - SERVICE_FQDN_APP_4000
+      # Coolify's generated database password is letters and digits only, so it's safe inside the URL as it is.
       - DATABASE_URL=postgres://${SERVICE_USER_POSTGRES}:${SERVICE_PASSWORD_POSTGRES}@db:5432/getmeds
+      # The app's domain. Newer Coolify versions give a bare host name here, older ones a full URL: the app adds
+      # https:// when it's missing and drops a trailing slash.
       - CLIENT_ORIGIN=${SERVICE_FQDN_APP}
       - PUBLIC_BASE_URL=${SERVICE_FQDN_APP}
-      - JWT_SECRET=${JWT_SECRET}
-      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
-      - DATA_HMAC_KEY=${DATA_HMAC_KEY:-}
-      - PUBLIC_FORM_ORIGINS=${PUBLIC_FORM_ORIGINS}
-      - PRIVACY_POLICY_URL=${PRIVACY_POLICY_URL}
-      - BUSINESS_NAME=${BUSINESS_NAME:-GetMeds}
+      # Required
+      - JWT_SECRET=${JWT_SECRET:?Set JWT_SECRET from npm run gen:keys}
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY:?Set DATA_ENCRYPTION_KEY from npm run gen:keys}
+      - PUBLIC_FORM_ORIGINS=${PUBLIC_FORM_ORIGINS:?Set PUBLIC_FORM_ORIGINS to your website address}
+      - PRIVACY_POLICY_URL=${PRIVACY_POLICY_URL:?Set PRIVACY_POLICY_URL to your https privacy policy}
+      # First start on an empty database only (the container refuses to start without them then)
       - ADMIN_EMAIL=${ADMIN_EMAIL:-}
       - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
-      - ADMIN_NAME=${ADMIN_NAME:-Administrator}
-      - AI_PROVIDER=${AI_PROVIDER:-anthropic}
+      - ADMIN_NAME=${ADMIN_NAME:-}
+      # Optional
+      - DATA_ENCRYPTION_KEY_OLD=${DATA_ENCRYPTION_KEY_OLD:-}
+      - DATA_HMAC_KEY=${DATA_HMAC_KEY:-}
+      - SESSION_HOURS=${SESSION_HOURS:-}
+      - TRUST_PROXY=${TRUST_PROXY:-true}
+      - BUSINESS_NAME=${BUSINESS_NAME:-}
+      - SHUTDOWN_WAIT_SECONDS=${SHUTDOWN_WAIT_SECONDS:-}
+      - AI_PROVIDER=${AI_PROVIDER:-}
       - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
       - CLAUDE_MODEL=${CLAUDE_MODEL:-}
+      - AI_TIMEOUT_MS=${AI_TIMEOUT_MS:-}
       - AI_FOR_INQUIRIES=${AI_FOR_INQUIRIES:-}
+      - AI_MAX_CONCURRENT=${AI_MAX_CONCURRENT:-}
       - OLLAMA_URL=${OLLAMA_URL:-}
       - OLLAMA_MODEL=${OLLAMA_MODEL:-}
+      - OLLAMA_TIMEOUT_MS=${OLLAMA_TIMEOUT_MS:-}
       - OLLAMA_API_KEY=${OLLAMA_API_KEY:-}
+      - META_GRAPH_VERSION=${META_GRAPH_VERSION:-}
       - META_APP_SECRET=${META_APP_SECRET:-}
       - META_VERIFY_TOKEN=${META_VERIFY_TOKEN:-}
       - META_PAGE_ID=${META_PAGE_ID:-}
       - META_PAGE_ACCESS_TOKEN=${META_PAGE_ACCESS_TOKEN:-}
+      - META_ENABLE_HUMAN_AGENT_TAG=${META_ENABLE_HUMAN_AGENT_TAG:-}
+      - META_POST_METRICS=${META_POST_METRICS:-}
+      - META_PAGE_METRICS=${META_PAGE_METRICS:-}
       - PUBLISH_DRY_RUN=${PUBLISH_DRY_RUN:-true}
       - MESSENGER_DRY_RUN=${MESSENGER_DRY_RUN:-true}
-      - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-true}
+      - TIKTOK_CONVERT_VIDEO=${TIKTOK_CONVERT_VIDEO:-}
+      - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-}
+      - SCHEDULER_INTERVAL_SECONDS=${SCHEDULER_INTERVAL_SECONDS:-}
+      - ANALYTICS_SYNC_HOURS=${ANALYTICS_SYNC_HOURS:-}
+      - TRENDS_AUTO_REFRESH_MINUTES=${TRENDS_AUTO_REFRESH_MINUTES:-}
+      - WEEKLY_DIGEST=${WEEKLY_DIGEST:-}
+      - MORNING_BRIEF=${MORNING_BRIEF:-}
       - NEWSAPI_KEY=${NEWSAPI_KEY:-}
       - NCBI_API_KEY=${NCBI_API_KEY:-}
+      - LOG_DEBUG=${LOG_DEBUG:-}
     volumes:
       - uploads:/app/server/uploads
       - logs:/app/logs

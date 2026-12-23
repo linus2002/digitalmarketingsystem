@@ -136,7 +136,19 @@ function covers(s: { blocks?: string[]; issues?: string[] }, i: ComplianceIssue,
  * subtitles that are still being written (nobody has seen them yet). A sign-off covers only the problems it was given
  * for: a new one (a platform added, an Instagram Story, TikTok drafts, a new brand rule) needs its own.
  */
-export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<typeof getBrand>>; platforms?: string[]; tiktokInbox?: boolean } = {}) {
+export async function complianceOf(
+  post: Row,
+  pre: {
+    brand?: Awaited<ReturnType<typeof getBrand>>;
+    platforms?: string[];
+    tiktokInbox?: boolean;
+    /**
+     * Only the platforms still to be sent (not the ones it's already published on): for deciding whether it may go out
+     * (publishing, retry, scheduling). A problem only on a platform it's already on can't be fixed there and doesn't stop the rest.
+     */
+    unsentOnly?: boolean;
+  } = {},
+) {
   const brand = pre.brand ?? (await getBrand());
   // The plain words (checkCompliance also takes off **bold** markers and folds styled letters back), so bold text is
   // checked like any other.
@@ -146,9 +158,12 @@ export async function complianceOf(post: Row, pre: { brand?: Awaited<ReturnType<
   const subs = await subtitlesOf(post);
   // Each platform publishes only its own text (its own caption, or the main text), so each is checked on its own: a
   // disclaimer in one caption doesn't cover another.
-  let platforms: string[] =
-    pre.platforms ??
-    (post.id ? (await q<{ platform: string }>("SELECT platform FROM post_targets WHERE post_id=$1 ORDER BY platform", [post.id])).map((r) => r.platform) : []);
+  const targets: { platform: string; status: string }[] | null =
+    pre.platforms || !post.id ? null : await q<{ platform: string; status: string }>("SELECT platform, status FROM post_targets WHERE post_id=$1 ORDER BY platform", [post.id]);
+  let platforms: string[] = pre.platforms ?? (targets ?? []).filter((t) => !pre.unsentOnly || t.status !== "published").map((t) => t.platform);
+  // Already published everywhere it goes: nothing left for the check to stop.
+  if (pre.unsentOnly && targets?.length && !platforms.length)
+    return { issues: [] as (ComplianceIssue & { signedOff?: boolean })[], blocking: 0, open: 0, covers: [] as string[], signoff: null, pending: false, pendingText: null as string | null, cleared: true };
   // A saved post with no platforms goes where ensureTargets sends it when published, so it's checked (and signed off) for that.
   if (!platforms.length && post.id) platforms = [...DEFAULT_TARGETS];
   // published text (and whether its title is seen with it) -> the platforms that publish it

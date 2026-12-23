@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ButtonHTMLAttributes, type KeyboardEvent as ReactKeyboardEvent, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from "react";
 import { createPortal } from "react-dom";
 import { Link } from "react-router-dom";
 import { Icon, type IconName } from "./Icons";
@@ -69,30 +69,47 @@ export interface MenuItem {
  */
 export function RowMenu({ label, items, busy }: { label: string; items: MenuItem[]; busy?: boolean }) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; left: number; up: boolean } | null>(null);
+  /** Where the list goes; null until it's been measured (it's drawn hidden until then, so it never flashes elsewhere). */
+  const [pos, setPos] = useState<{ top: number; left: number } | null>(null);
   const btn = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const menuId = useId();
 
-  const place = () => {
-    const r = btn.current?.getBoundingClientRect();
-    if (!r) return;
-    const width = 260;
-    const left = Math.max(8, Math.min(r.right - width, window.innerWidth - width - 8));
-    // Opens upwards when there isn't room under the button.
-    const up = window.innerHeight - r.bottom < 260 && r.top > window.innerHeight - r.bottom;
-    setPos({ top: up ? r.top - 6 : r.bottom + 6, left, up });
-  };
   const close = (focusBack = true) => {
     setOpen(false);
+    setPos(null);
     if (focusBack) btn.current?.focus();
   };
 
+  // Placed from the list's real size, before it's painted: under the button, or above it when there's more room
+  // there, and always kept on screen (a long list scrolls inside itself; its height is capped in app.css).
+  useLayoutEffect(() => {
+    if (!open) return;
+    const r = btn.current?.getBoundingClientRect();
+    const el = list.current;
+    if (!r || !el) return;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    const width = el.offsetWidth || 260;
+    const h = el.offsetHeight;
+    const left = Math.max(8, Math.min(r.right - width, vw - width - 8));
+    const below = vh - r.bottom - 6 - 8;
+    const above = r.top - 6 - 8;
+    const up = h > below && above > below;
+    const top = Math.max(8, Math.min(up ? r.top - 6 - h : r.bottom + 6, vh - h - 8));
+    setPos({ top, left });
+  }, [open]);
+
+  // Focus goes to the first usable item once the list is placed (and visible).
+  const placed = open && pos !== null;
+  useEffect(() => {
+    if (!placed) return;
+    const first = list.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? list.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    first?.focus();
+  }, [placed]);
+
   useEffect(() => {
     if (!open) return;
-    place();
-    const first = () => list.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ?? list.current?.querySelector<HTMLElement>('[role="menuitem"]');
-    requestAnimationFrame(() => first()?.focus());
     const onDown = (e: MouseEvent) => {
       const t = e.target as Node;
       if (!list.current?.contains(t) && !btn.current?.contains(t)) close(false);
@@ -133,7 +150,9 @@ export function RowMenu({ label, items, busy }: { label: string; items: MenuItem
       e.preventDefault();
       go(els.length - 1);
     } else if (e.key === "Tab") {
-      close(false);
+      // The list sits at the end of the page, so the browser's Tab would leave the page: back to the ⋯ button instead.
+      e.preventDefault();
+      close(true);
     }
   };
 
@@ -148,10 +167,17 @@ export function RowMenu({ label, items, busy }: { label: string; items: MenuItem
         aria-haspopup="menu"
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
-        disabled={busy}
-        onClick={() => setOpen((v) => !v)}
+        // Busy (e.g. after "Mark done"): not the native disabled, which would drop keyboard focus to the page and stop a
+        // dialog giving focus back here. It stays focusable and just doesn't open meanwhile.
+        aria-disabled={busy || undefined}
+        aria-busy={busy || undefined}
+        onClick={() => {
+          if (busy) return;
+          if (open) close(false);
+          else setOpen(true);
+        }}
         onKeyDown={(e) => {
-          if (e.key === "ArrowDown" && !open) {
+          if (e.key === "ArrowDown" && !open && !busy) {
             e.preventDefault();
             setOpen(true);
           }
@@ -160,7 +186,6 @@ export function RowMenu({ label, items, busy }: { label: string; items: MenuItem
         {busy ? <span className="spin" aria-hidden /> : <Icon name="more" />}
       </button>
       {open &&
-        pos &&
         createPortal(
           <div
             ref={list}
@@ -168,7 +193,7 @@ export function RowMenu({ label, items, busy }: { label: string; items: MenuItem
             role="menu"
             aria-label={label}
             className="row-menu"
-            style={{ top: pos.top, left: pos.left, transform: pos.up ? "translateY(-100%)" : undefined }}
+            style={pos ? { top: pos.top, left: pos.left } : { top: 0, left: 0, visibility: "hidden" }}
             onKeyDown={onKey}
           >
             {items.map((it) => (
@@ -802,6 +827,7 @@ export function Modal({
   guardInput = true,
   dismissible = true,
   onTop = false,
+  opaque = false,
 }: {
   title: ReactNode;
   onClose: () => void;
@@ -814,6 +840,8 @@ export function Modal({
   dismissible?: boolean;
   /** Above everything else, the full-screen overlays included (e.g. "sign in again"). */
   onTop?: boolean;
+  /** Covers the page completely instead of dimming it (nothing behind can be read, e.g. after the session ended). */
+  opaque?: boolean;
 }) {
   const id = useId();
   const ref = useRef<HTMLDivElement>(null);
@@ -879,7 +907,7 @@ export function Modal({
   }, [id]);
 
   return (
-    <div className={`backdrop${onTop ? " on-top" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && closeRef.current()}>
+    <div className={`backdrop${onTop ? " on-top" : ""}${opaque ? " opaque" : ""}`} onMouseDown={(e) => e.target === e.currentTarget && closeRef.current()}>
       <div
         ref={ref}
         tabIndex={-1}

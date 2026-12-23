@@ -428,15 +428,15 @@ export function PostEditorPage() {
 
   const post = detail.data?.post;
   const [loadedKey, setLoadedKey] = useState<string | null>(null);
-  /** Set by our own successful actions, so the version they produce isn't reported as someone else's change. */
-  // When our own action last changed the post (0: none). Only a version arriving soon after counts as ours, so a reload
-  // that brought nothing new can't leave a stale "ours" waiting to swallow a colleague's change later.
-  const ownChange = useRef(0);
   const dirtyRef = useRef(dirty);
   dirtyRef.current = dirty;
   /** The version the form was loaded from: sent with each save, so a colleague's newer save is never overwritten. */
   const baseAt = useRef<string | null>(null);
-  /** The exact version our own video change gave this post (it went back to draft): taken in as ours when it arrives. */
+  /**
+   * The exact version our own change gave this post (a save, an action, a video change that sent it back to draft): taken
+   * in as ours when it arrives, so it isn't reported as someone else's change. Only that version: an action that changed
+   * nothing (a sign-off, a platform's time on an unscheduled post) sets nothing, so a colleague's save is still reported.
+   */
   const expectAt = useRef<string | null>(null);
   /** Subtitle lines being corrected and not saved yet (they have their own Save button). */
   const [subsDirty, setSubsDirty] = useState(false);
@@ -453,17 +453,12 @@ export function PostEditorPage() {
   useEffect(() => {
     if (!post || !postKey || postKey === loadedKey) return;
     if (!dirty) {
-      ownChange.current = 0;
       setLoadedKey(postKey);
       baseAt.current = post.updated_at;
       setForm(formFrom(post));
       setSchedAt(futureBizInput(post.scheduled_at));
     } else if (expectAt.current && sameTime(post.updated_at, expectAt.current)) {
       expectAt.current = null;
-      setLoadedKey(postKey);
-      baseAt.current = post.updated_at;
-    } else if (Date.now() - ownChange.current < 15_000) {
-      ownChange.current = 0;
       setLoadedKey(postKey);
       baseAt.current = post.updated_at;
     }
@@ -592,6 +587,15 @@ export function PostEditorPage() {
     ...(!isNew && baseAt.current ? { updated_at: baseAt.current } : {}),
   });
 
+  /**
+   * Our own request's answer: the post version it made (when it made a new one) is ours. Taken in when it arrives, even
+   * under unsaved edits; anything else that arrives is still reported as someone else's change.
+   */
+  function ownVersion(r: unknown) {
+    const at = (r as { post?: { updated_at?: unknown } } | null | undefined)?.post?.updated_at;
+    if (typeof at === "string" && !(baseAt.current && sameTime(at, baseAt.current))) expectAt.current = at;
+  }
+
   /** The version shown on the page: a sign-off or approval is for that wording, and refused if the post changed since. */
   const shownAt = () => baseAt.current ?? post?.updated_at ?? "";
 
@@ -603,8 +607,8 @@ export function PostEditorPage() {
     setBusy(label);
     const sent = formRef.current;
     try {
-      await fn();
-      ownChange.current = Date.now();
+      // The version our action made (if any) is ours: fn returns the server's answer ({ post }) for that.
+      ownVersion(await fn());
       // Anything typed while the save was on its way stays (and stays unsaved), instead of being replaced by the saved copy.
       if (opts.saved && formRef.current === sent) setDirty(false);
       if (okMsg) toast.ok(okMsg);
@@ -638,7 +642,8 @@ export function PostEditorPage() {
 
   /** Someone else saved first: their version is shown above the form, and what this person typed is kept to copy. */
   function keepStale() {
-    setStale({ ...formRef.current, captions: { ...formRef.current.captions }, extra: [...formRef.current.extra] });
+    const f = formRef.current;
+    setStale({ ...f, captions: { ...f.captions }, extra: [...f.extra] });
     void detail.reload();
   }
 
@@ -682,6 +687,7 @@ export function PostEditorPage() {
         const r = await api<{ resetApproval: boolean }>(`/posts/${id}`, { method: "PATCH", body: payload() });
         if (r.resetApproval) toast.ok("Saved. It needs approval again", "Because the content changed after review.");
         else toast.ok("Saved");
+        return r;
       },
       undefined,
       { saved: true },
@@ -691,18 +697,18 @@ export function PostEditorPage() {
   async function saveThen(action: string, body?: unknown, okMsg?: string) {
     const hadEdits = dirty;
     const sent = formRef.current;
-    let saved = false;
+    let saved: unknown = null;
     const ok = await run(
       action,
       async () => {
         if (hadEdits) {
-          await api(`/posts/${id}`, { method: "PATCH", body: payload() });
-          saved = true;
+          saved = await api(`/posts/${id}`, { method: "PATCH", body: payload() });
+          ownVersion(saved);
           // Only what was sent counts as saved: anything typed meanwhile stays (and stays unsaved).
           if (formRef.current === sent) setDirty(false);
         }
         try {
-          await api(`/posts/${id}/${action}`, { body: body ?? {} });
+          return await api(`/posts/${id}/${action}`, { body: body ?? {} });
         } catch (e) {
           // The edits were saved; say so rather than "That didn't work" for everything.
           if (hadEdits) throw new Error(`Your changes were saved, but: ${(e as Error).message}`);
@@ -712,10 +718,7 @@ export function PostEditorPage() {
       okMsg,
     );
     // Saved, but the next step was refused: show the saved version (it's ours, not "someone else's change").
-    if (!ok && saved) {
-      ownChange.current = Date.now();
-      await detail.reload();
-    }
+    if (!ok && saved) await detail.reload();
     return ok;
   }
 
@@ -796,12 +799,19 @@ export function PostEditorPage() {
       : form.image_url.trim()
         ? { kind: "image" as const }
         : null;
+  // Each platform publishes its own caption when it has one (as the server checks it), else the main text.
+  const ruleLink = fullLink(form.link_url) || null;
   const platformProblems = Object.fromEntries(
-    PLATFORM_KEYS.map((pk) => [pk, platformProblem(pk, { text: toFacebookText(preview), link: form.link_url.trim() || null, media: ruleMedia })]),
+    PLATFORM_KEYS.map((pk) => [pk, platformProblem(pk, { text: toFacebookText(form.captions[pk]?.trim() || preview), link: ruleLink, media: ruleMedia })]),
   ) as Record<PlatformKey, string | null>;
   const publishedOn = (post?.targets ?? []).filter((t) => t.status === "published").map((t) => t.platform);
-  /** Where Publish now sends it: the post's platforms it isn't on yet. */
-  const toSend = (post ? platformsOf(post) : form.platforms).filter((p) => !publishedOn.includes(p));
+  /**
+   * Platforms where it may already be live (no answer, or interrupted mid-send): nothing is sent there until someone
+   * checks the platform and marks what they found (the server skips them too).
+   */
+  const unsureOn = (post?.targets ?? []).filter((t) => t.status === "failed" && t.uncertain).map((t) => t.platform);
+  /** Where Publish now sends it: the post's platforms it isn't on yet, except ones waiting for that check. */
+  const toSend = (post ? platformsOf(post) : form.platforms).filter((p) => !publishedOn.includes(p) && !unsureOn.includes(p));
   const videoUrl = form.video_url.trim();
   const imageUrl = form.image_url.trim();
   const schedIso = fromBizInput(schedAt);
@@ -989,6 +999,7 @@ export function PostEditorPage() {
                             // Approved all the same: a note, not an error.
                             else if (r.queueNote) toast.info("Approved", r.queueNote);
                             else toast.ok("Approved", "Schedule it when you're ready.");
+                            return r;
                           }, undefined, { seen: true })
                         }
                       >
@@ -1025,8 +1036,8 @@ export function PostEditorPage() {
                       Schedule
                     </Button>
                     <QueueButton postId={post.id} disabled={complianceBlocked || dirty} onBusy={(b) => setBusy(b ? "queue" : null)}
-                      onDone={() => {
-                        ownChange.current = Date.now();
+                      onDone={(r) => {
+                        ownVersion(r);
                         void detail.reload();
                       }}
                     />
@@ -1091,8 +1102,7 @@ export function PostEditorPage() {
                             // "Retrying now" only when it really is: on a no-post date it first asks (see retryBlackout).
                             setBusy("retry");
                             try {
-                              await api(`/posts/${id}/retry`, { body: {} });
-                              ownChange.current = Date.now();
+                              ownVersion(await api(`/posts/${id}/retry`, { body: {} }));
                               toast.ok("Retrying now");
                               await detail.reload();
                             } catch (e) {
@@ -1139,6 +1149,7 @@ export function PostEditorPage() {
                               else if (r.next === "approved") toast.ok(`${name} will get it again`, "It goes out when the post is scheduled again.");
                               else if (r.next === "retry") toast.ok(`${name} is ready to send again`, "Press Try again to send it.");
                               else toast.ok("Noted", `The post isn't on ${name}.`);
+                              return r;
                             })
                         : undefined
                     }
@@ -1244,7 +1255,9 @@ export function PostEditorPage() {
                 type="button"
                 className="btn btn-quiet btn-sm"
                 onClick={() => {
-                  setStale((cur) => cur ?? { ...form, captions: { ...form.captions }, extra: [...form.extra] });
+                  // What's in the form now (also anything typed after a refused save), not an older copy.
+                  const f = formRef.current;
+                  setStale({ ...f, captions: { ...f.captions }, extra: [...f.extra] });
                   discardAndReload();
                 }}
               >
@@ -1579,9 +1592,9 @@ export function PostEditorPage() {
           {post && (
             <ScheduleTools
               post={post}
-              onChanged={() => {
-                // Our own change: its new version isn't "someone else changed this post".
-                ownChange.current = Date.now();
+              onChanged={(r) => {
+                // Our own change: the version it made (if any) isn't "someone else changed this post".
+                ownVersion(r);
                 void detail.reload();
               }}
             />
@@ -1689,7 +1702,7 @@ export function PostEditorPage() {
                     </span>
                     <div>
                       <b>{DECISION[r.decision] ?? r.decision}</b>
-                      <div className="meta">
+                      <div className="meta" style={{ whiteSpace: "pre-line" }}>
                         {r.user_name}
                         {r.comment ? ` · ${r.decision === "scheduled" && !isNaN(Date.parse(r.comment)) ? `for ${fmtBiz(r.comment)} (${BUSINESS_TZ_LABEL})` : r.comment}` : ""}
                       </div>
@@ -1811,9 +1824,10 @@ export function PostEditorPage() {
             const live = publishedOn.length ? `It's still live on ${platformNames(publishedOn)}: remove it there if it shouldn't stay up.` : undefined;
             if (
               await run("cancel", async () => {
-                await api(`/posts/${id}/cancel`, { body: {} });
+                const r = await api(`/posts/${id}/cancel`, { body: {} });
                 if (live) toast.warn("Cancelled: nothing more will go out", live);
                 else toast.ok("Cancelled", "This post won't be published.");
+                return r;
               })
             )
               setConfirm(null);
@@ -1890,6 +1904,11 @@ export function PostEditorPage() {
               It goes out on {platformNames(toSend)}
               {toSend.includes("facebook") && pageName !== "Your Page" ? ` (Facebook Page: ${pageName})` : ""} within the next minute, exactly as approved.
               {publishedOn.length > 0 && ` It's already on ${platformNames(publishedOn)}, so it isn't sent there again.`}
+            </p>
+          )}
+          {unsureOn.length > 0 && (
+            <p className="muted">
+              {platformNames(unsureOn)} {unsureOn.length > 1 ? "wait" : "waits"} until someone checks whether it went out there (see “Where it is”).
             </p>
           )}
         </Modal>

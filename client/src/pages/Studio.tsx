@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Generating } from "../components/Generating";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
-import { api, ApiError, useLoad } from "../lib/api";
+import { api, ApiError, expectUserHeaders, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { bizToday } from "../lib/format";
 import { useToast } from "../components/Toast";
@@ -50,7 +50,7 @@ const LENGTHS = [
 async function postCancellable<T>(path: string, body: unknown, signal: AbortSignal): Promise<T> {
   let res: Response;
   try {
-    res = await fetch(`/api${path}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body), signal });
+    res = await fetch(`/api${path}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", ...expectUserHeaders() }, body: JSON.stringify(body), signal });
   } catch (e) {
     if ((e as Error).name === "AbortError") throw e;
     throw new ApiError(0, "Can't reach the server. Check that it's running.");
@@ -59,7 +59,8 @@ async function postCancellable<T>(path: string, body: unknown, signal: AbortSign
   if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
   if (!res.ok) {
     if (res.status === 401) window.dispatchEvent(new Event("session-expired"));
-    throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`, data?.details);
+    if (res.status === 409 && data?.code === "user-changed") window.dispatchEvent(new Event("user-changed"));
+    throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`, data?.details, data?.code);
   }
   return data as T;
 }

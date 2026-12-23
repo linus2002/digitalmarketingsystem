@@ -111,7 +111,10 @@
 :root[data-theme="dark"] .lp-mock-bar i { background: var(--outline); }
 :root[data-theme="dark"] .jm-ava { background: linear-gradient(160deg, #26385c, #1a2640); box-shadow: 0 0 0 2px var(--canvas), 0 1px 4px rgba(0,0,0,.4); }
 :root[data-theme="dark"] .modal,
-:root[data-theme="dark"] .tb-pop { box-shadow: 0 18px 50px rgba(0,0,0,.5); }
+:root[data-theme="dark"] .tb-pop,
+:root[data-theme="dark"] .row-menu { box-shadow: 0 18px 50px rgba(0,0,0,.5); }
+/* The ⋯ menu sits on the same dark as the page: a lighter edge so it stands out. */
+:root[data-theme="dark"] .row-menu { border-color: var(--outline); }
 
 /* Glow cards (overview KPIs): in light mode the colour fades to white. In dark mode it fades into the card's own dark
    background instead, with softer colour and fainter light streaks, so the light text stays readable. */
