@@ -1,0 +1,65 @@
+# Coolify "Docker Compose" option: the app and its own PostgreSQL in one resource.
+# Coolify fills the SERVICE_* values itself (the domain and generated database credentials). Set the rest in
+# Coolify's Environment Variables tab; see DEPLOY.md. With the "Dockerfile" option this file isn't used.
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    # Lets a post that's being sent finish before the container is stopped on a redeploy.
+    stop_grace_period: 5m
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      - SERVICE_FQDN_APP_4000
+      - DATABASE_URL=postgres://${SERVICE_USER_POSTGRES}:${SERVICE_PASSWORD_POSTGRES}@db:5432/getmeds
+      - CLIENT_ORIGIN=${SERVICE_FQDN_APP}
+      - PUBLIC_BASE_URL=${SERVICE_FQDN_APP}
+      - JWT_SECRET=${JWT_SECRET}
+      - DATA_ENCRYPTION_KEY=${DATA_ENCRYPTION_KEY}
+      - DATA_HMAC_KEY=${DATA_HMAC_KEY:-}
+      - PUBLIC_FORM_ORIGINS=${PUBLIC_FORM_ORIGINS}
+      - PRIVACY_POLICY_URL=${PRIVACY_POLICY_URL}
+      - BUSINESS_NAME=${BUSINESS_NAME:-GetMeds}
+      - ADMIN_EMAIL=${ADMIN_EMAIL:-}
+      - ADMIN_PASSWORD=${ADMIN_PASSWORD:-}
+      - ADMIN_NAME=${ADMIN_NAME:-Administrator}
+      - AI_PROVIDER=${AI_PROVIDER:-anthropic}
+      - ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY:-}
+      - CLAUDE_MODEL=${CLAUDE_MODEL:-}
+      - AI_FOR_INQUIRIES=${AI_FOR_INQUIRIES:-}
+      - OLLAMA_URL=${OLLAMA_URL:-}
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-}
+      - OLLAMA_API_KEY=${OLLAMA_API_KEY:-}
+      - META_APP_SECRET=${META_APP_SECRET:-}
+      - META_VERIFY_TOKEN=${META_VERIFY_TOKEN:-}
+      - META_PAGE_ID=${META_PAGE_ID:-}
+      - META_PAGE_ACCESS_TOKEN=${META_PAGE_ACCESS_TOKEN:-}
+      - PUBLISH_DRY_RUN=${PUBLISH_DRY_RUN:-true}
+      - MESSENGER_DRY_RUN=${MESSENGER_DRY_RUN:-true}
+      - SCHEDULER_ENABLED=${SCHEDULER_ENABLED:-true}
+      - NEWSAPI_KEY=${NEWSAPI_KEY:-}
+      - NCBI_API_KEY=${NCBI_API_KEY:-}
+    volumes:
+      - uploads:/app/server/uploads
+      - logs:/app/logs
+
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      - POSTGRES_USER=${SERVICE_USER_POSTGRES}
+      - POSTGRES_PASSWORD=${SERVICE_PASSWORD_POSTGRES}
+      - POSTGRES_DB=getmeds
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d getmeds"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  uploads:
+  logs:
+  pgdata:

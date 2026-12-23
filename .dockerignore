@@ -1,0 +1,15 @@
+# Never send secrets, local data or build output into the image build.
+.env
+.env.*
+!.env.example
+.git
+.claude
+**/node_modules
+**/dist
+.localdb
+logs
+server/uploads
+server/models
+design
+*.log
+.DS_Store
