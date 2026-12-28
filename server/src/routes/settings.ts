@@ -19,6 +19,10 @@ import { graph } from "../services/meta.js";
 import { previewRetention, runRetention } from "../services/retention.js";
 import { aiStatus } from "../services/ai.js";
 import { getTracking, trackingBase, trackingProblem } from "../services/links.js";
+import { DIGEST_EMAIL_KEY, emailDigestTo, getDigestEmailSettings, reportPeople } from "../services/digestEmail.js";
+import { mailStatus } from "../services/mail.js";
+import { one } from "../lib/db.js";
+import rateLimit from "express-rate-limit";
 
 export const settingsRouter = Router();
 
@@ -185,4 +189,55 @@ settingsRouter.get("/system", requirePerm("settings.manage"), async (_req, res) 
     node: process.version,
     env: env.NODE_ENV,
   });
+});
+
+// ---------------------------------------------------------------- weekly digest by email
+
+/** The Monday email: on or off, who gets it, whether the server can send email, and how the last one went. */
+settingsRouter.get("/digest-email", requirePerm("settings.manage"), async (_req, res) => {
+  const last = await one(
+    `SELECT id, week_start, week_end, emailed_at, email_sent_to, email_error, email_attempts
+     FROM digests WHERE emailed_at IS NOT NULL OR email_error IS NOT NULL ORDER BY week_start DESC LIMIT 1`,
+  );
+  const latest = await one<{ id: number; week_start: string; week_end: string }>("SELECT id, week_start, week_end FROM digests ORDER BY week_start DESC LIMIT 1");
+  res.json({ settings: await getDigestEmailSettings(), mail: mailStatus(), people: await reportPeople(), last, latest });
+});
+
+settingsRouter.put("/digest-email", requirePerm("settings.manage"), async (req, res) => {
+  const b = parse(z.object({ enabled: z.boolean(), recipients: z.array(z.number().int().positive()).max(100) }), req.body);
+  const people = new Set((await reportPeople()).map((p) => p.id));
+  const recipients = [...new Set(b.recipients)];
+  const unknown = recipients.filter((id) => !people.has(id));
+  if (unknown.length) throw badRequest("Some of the people chosen can't receive it: they've been switched off or can no longer see reports. Reload the page and choose again.");
+  if (b.enabled && !recipients.length) throw badRequest("Choose at least one person to email the digest to, or switch the email off.");
+  const value = { enabled: b.enabled, recipients };
+  await setSetting(DIGEST_EMAIL_KEY, value, req.user!.id);
+  await audit(req, "settings.digest_email_updated", "settings", DIGEST_EMAIL_KEY, { enabled: b.enabled, recipients: recipients.length });
+  res.json({ settings: value });
+});
+
+// A test sends real email: a few a minute is plenty.
+const testMailLimit = rateLimit({
+  windowMs: 10 * 60_000,
+  limit: 5,
+  standardHeaders: true,
+  legacyHeaders: false,
+  keyGenerator: (req) => `user:${req.user?.id ?? "anon"}`,
+  message: { error: "That's a lot of test emails. Wait a few minutes and try again." },
+});
+
+/** Sends the latest digest to the person asking only (it doesn't count as this week's email). */
+settingsRouter.post("/digest-email/test", requirePerm("settings.manage"), testMailLimit, async (req, res) => {
+  const status = mailStatus();
+  if (!status.configured) throw badRequest(status.problem!);
+  const latest = await one<{ id: number }>("SELECT id FROM digests ORDER BY week_start DESC LIMIT 1");
+  if (!latest) throw badRequest("There's no digest to send yet. Write one under Reports → Weekly digest first.");
+  let result;
+  try {
+    result = await emailDigestTo(latest.id, [req.user!.id]);
+  } catch (err) {
+    throw badRequest((err as Error).message);
+  }
+  await audit(req, "settings.digest_email_test", "digest", String(latest.id));
+  res.json({ sentTo: result.sent, dryRun: status.dryRun });
 });

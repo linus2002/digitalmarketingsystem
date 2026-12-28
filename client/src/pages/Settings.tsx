@@ -8,9 +8,10 @@ import { Alert, Button, ConfirmModal, Empty, IconButton, LoadError, PageHead, Se
 import { LeaveGuard } from "../components/LeaveGuard";
 import { SocialAccountsTab } from "../components/SocialAccounts";
 import { SchedulingTab } from "../components/SchedulingSettings";
+import { DigestEmailTab } from "../components/DigestEmailSettings";
 import "../styles/content.css";
 
-type Tab = "brand" | "compliance" | "scheduling" | "facebook" | "social" | "sources" | "privacy" | "system";
+type Tab = "brand" | "compliance" | "scheduling" | "facebook" | "social" | "sources" | "email" | "privacy" | "system";
 
 // settings.brand (marketing managers) covers the brand guidelines and trend sources; settings.manage (administrators) covers everything.
 const TABS: { value: Tab; label: string; perm: "settings.brand" | "settings.manage" | "posts.compliance_signoff" }[] = [
@@ -21,6 +22,7 @@ const TABS: { value: Tab; label: string; perm: "settings.brand" | "settings.mana
   { value: "facebook", label: "Facebook connection", perm: "settings.manage" },
   { value: "social", label: "Social accounts", perm: "settings.manage" },
   { value: "sources", label: "Trend sources", perm: "settings.brand" },
+  { value: "email", label: "Email reports", perm: "settings.manage" },
   { value: "privacy", label: "Privacy and retention", perm: "settings.manage" },
   { value: "system", label: "System", perm: "settings.manage" },
 ];
@@ -62,7 +64,7 @@ export function SettingsPage() {
 
   // Says what's here for this person (item: managers' subtitle left out Scheduling).
   const sub = isAdmin
-    ? "Brand rules for the AI, compliance rules, scheduling, Facebook and the other social accounts, trend sources and privacy."
+    ? "Brand rules for the AI, compliance rules, scheduling, Facebook and the other social accounts, trend sources, the Monday email report and privacy."
     : allowed.map((t) => t.label.toLowerCase()).join(", ").replace(/^./, (c) => c.toUpperCase()) + ".";
   return (
     <>
@@ -78,6 +80,7 @@ export function SettingsPage() {
         {tab === "facebook" && <FacebookTab onDirty={setDirty} />}
         {tab === "social" && <SocialAccountsTab onDirty={setDirty} />}
         {tab === "sources" && <SourcesTab onDirty={setDirty} />}
+        {tab === "email" && <DigestEmailTab onDirty={setDirty} />}
         {tab === "privacy" && <PrivacyTab onDirty={setDirty} />}
         {tab === "system" && <SystemTab />}
       </div>

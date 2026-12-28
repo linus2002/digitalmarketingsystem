@@ -127,6 +127,20 @@ const schema = z.object({
   // Morning brief: written every day from 7:00 AM Philippine time (what's working, what's waiting, what to do next).
   MORNING_BRIEF: bool(true),
 
+  // Email (the weekly digest as a PDF to managers, every Monday). Off until SMTP_HOST and MAIL_FROM are set; who gets
+  // it, and whether it's sent at all, is chosen under Settings → Email reports. SMTP_SECURE: true for port 465 (TLS
+  // from the start); leave it off for 587 (STARTTLS). EMAIL_DRY_RUN: emails are built and logged but not sent.
+  SMTP_HOST: z.string().default(""),
+  SMTP_PORT: z.coerce.number().int().min(1).max(65535).default(587),
+  SMTP_SECURE: z
+    .string()
+    .optional()
+    .transform((v) => (v === undefined || v.trim() === "" ? undefined : ["1", "true", "yes", "on"].includes(v.trim().toLowerCase()))),
+  SMTP_USER: z.string().default(""),
+  SMTP_PASS: z.string().default(""),
+  MAIL_FROM: z.string().default(""),
+  EMAIL_DRY_RUN: bool(false),
+
   NEWSAPI_KEY: z.string().default(""),
   NCBI_API_KEY: z.string().default(""),
 

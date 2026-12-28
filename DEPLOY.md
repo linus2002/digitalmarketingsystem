@@ -63,9 +63,23 @@ baked into the image build.
 Other optional settings from `.env.example` can be added the same way: `DATA_HMAC_KEY`, `SESSION_HOURS`,
 `BUSINESS_NAME`, `ADMIN_NAME`, `CLAUDE_MODEL`, `AI_TIMEOUT_MS`, `AI_FOR_INQUIRIES`, `AI_MAX_CONCURRENT`, `OLLAMA_*`,
 `META_*`, `TIKTOK_CONVERT_VIDEO`, `SCHEDULER_ENABLED`, `SCHEDULER_INTERVAL_SECONDS`, `ANALYTICS_SYNC_HOURS`,
-`TRENDS_AUTO_REFRESH_MINUTES`, `WEEKLY_DIGEST`, `MORNING_BRIEF`, `NEWSAPI_KEY`, `NCBI_API_KEY`, `LOG_DEBUG`.
+`TRENDS_AUTO_REFRESH_MINUTES`, `WEEKLY_DIGEST`, `MORNING_BRIEF`, `NEWSAPI_KEY`, `NCBI_API_KEY`, `LOG_DEBUG`,
+and the email settings below.
 An empty value means "use the default". (Option A passes exactly these through `docker-compose.yml`; a variable
 that isn't listed there doesn't reach the app.)
+
+**Email (optional).** The weekly digest can be emailed as a PDF to managers every Monday. Email stays off until
+`SMTP_HOST` and `MAIL_FROM` are set; then an administrator switches it on and chooses who gets it under
+**Settings → Email reports**, where **Send me a test** checks the setup.
+
+| Variable | Example | What it does |
+|---|---|---|
+| `SMTP_HOST` | `smtp.gmail.com` | Your email provider's SMTP server. Empty = no email. |
+| `SMTP_PORT` | `587` | 587 (STARTTLS, the default) or 465. |
+| `SMTP_SECURE` | `true` | Only for port 465. |
+| `SMTP_USER`, `SMTP_PASS` | | The sending account. For Gmail or Google Workspace, an app password, not the normal one. Keep `SMTP_PASS` a secret in Coolify. |
+| `MAIL_FROM` | `GetMeds Marketing <marketing@yourdomain.ph>` | The sender people see. Use an address the SMTP account may send as, or the email may land in spam. |
+| `EMAIL_DRY_RUN` | `true` | Builds the emails but doesn't send them (for trying it out). |
 
 **Don't set these in Coolify**: the image sets them, and the app relies on the image's values.
 

@@ -162,7 +162,7 @@ export async function digestPdf(d: DigestData, business: string) {
   const bw = (W - M * 2 - gap * 3) / 4;
   kpis.forEach(([label, value, c], i) => {
     const tone = c ? changeTone(c) : "";
-    const delta = !c ? "not measured yet" : c === "No change" ? "No change on the week before" : `${c} vs week before`;
+    const delta = !c ? "not measured yet" : c === "No change" ? "No change" : `${c} vs week before`;
     const x = M + i * (bw + gap);
     pdf.setFillColor(237, 243, 254);
     pdf.roundedRect(x, y, bw, 62, 8, 8, "F");
