@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { api, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
-import { ago } from "../lib/format";
+import { ago, fmtBiz } from "../lib/format";
 import { useToast } from "../components/Toast";
 import { Alert, Button, ConfirmModal, Empty, IconButton, LoadError, PageHead, SelectField, Skeleton, Switch, tabPanel, Tabs, Tag, TextArea, TextField } from "../components/ui";
 import { LeaveGuard } from "../components/LeaveGuard";
@@ -374,6 +374,8 @@ interface MetaInfo {
   messengerDryRun: boolean;
   tokenSource?: "settings" | "env" | "none";
   lastSync: { at: string; ok: boolean; error?: string } | null;
+  /** When the saved token stops working (null: never). Only for a token saved here. */
+  tokenInfo: { expiresAt: string | null; checkedAt: string } | null;
 }
 
 function FacebookTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
@@ -393,8 +395,9 @@ function FacebookTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
   async function save() {
     setBusy(true);
     try {
-      const r = await api<{ pageName: string }>("/settings/meta", { method: "PUT", body: { pageId, token: token || undefined } });
-      toast.ok(`Connected to ${r.pageName}`);
+      const r = await api<{ pageName: string; expiresAt?: string | null; swapped?: boolean }>("/settings/meta", { method: "PUT", body: { pageId, token: token || undefined } });
+      if (!token || r.expiresAt === null) toast.ok(`Connected to ${r.pageName}`, token ? "The token doesn't expire." : undefined);
+      else toast.warn(`Connected to ${r.pageName}, but the token expires ${fmtBiz(r.expiresAt ?? null)}`, "Facebook wouldn't swap it for one that lasts. Paste the User token from the Graph API Explorer instead.");
       setToken("");
       await reload();
     } catch (e) {
@@ -418,7 +421,7 @@ function FacebookTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
           value={token}
           onChange={(e) => setToken(e.target.value)}
           placeholder={data.hasToken ? "Saved. Paste a new one to replace it." : "Paste a long-lived Page access token"}
-          hint="Stored encrypted. Needs pages_manage_posts, pages_read_engagement, read_insights and pages_messaging."
+          hint="Paste the User token from the Graph API Explorer (or a Page token): it's swapped for a Page token that doesn't expire. Stored encrypted. Needs pages_manage_posts, pages_read_engagement, read_insights and pages_messaging."
           // "new-password" stops the browser filling in the admin's own saved password ("off" is ignored for password boxes).
           autoComplete="new-password"
         />
@@ -445,6 +448,20 @@ function FacebookTab({ onDirty }: { onDirty: (dirty: boolean) => void }) {
           <dd>{data.webhookConfigured ? <Tag tone="good">Configured</Tag> : <Tag tone="bad">Set META_APP_SECRET and META_VERIFY_TOKEN</Tag>}</dd>
           <dt>Human agent tag</dt>
           <dd>{data.humanAgentTag ? "On (7-day replies by people)" : "Off (24-hour window only)"}</dd>
+          {data.tokenInfo && (
+            <>
+              <dt>Token</dt>
+              <dd>
+                {data.tokenInfo.expiresAt === null ? (
+                  <Tag tone="good">Doesn't expire</Tag>
+                ) : new Date(data.tokenInfo.expiresAt).getTime() < Date.now() ? (
+                  <Tag tone="bad">Expired {fmtBiz(data.tokenInfo.expiresAt)}: paste a new one</Tag>
+                ) : (
+                  <Tag tone="warn">Expires {fmtBiz(data.tokenInfo.expiresAt)}</Tag>
+                )}
+              </dd>
+            </>
+          )}
           <dt>Last sync</dt>
           <dd>{data.lastSync ? `${ago(data.lastSync.at)}${data.lastSync.ok ? "" : ` · failed: ${data.lastSync.error}`}` : "Never"}</dd>
         </dl>

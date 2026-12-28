@@ -15,7 +15,7 @@ import {
   setSetting,
 } from "../lib/settings.js";
 import { requirePerm } from "../middleware/auth.js";
-import { graph } from "../services/meta.js";
+import { graph, longLivedPageToken } from "../services/meta.js";
 import { previewRetention, runRetention } from "../services/retention.js";
 import { aiStatus } from "../services/ai.js";
 import { getTracking, trackingBase, trackingProblem } from "../services/links.js";
@@ -160,6 +160,7 @@ settingsRouter.get("/meta", requirePerm("settings.manage"), async (_req, res) =>
     publishDryRun: env.PUBLISH_DRY_RUN,
     messengerDryRun: env.MESSENGER_DRY_RUN,
     lastSync: await getSetting("meta.lastSync", null),
+    tokenInfo: page.tokenSource === "settings" ? await getSetting<{ expiresAt: string | null; checkedAt: string } | null>("meta.tokenInfo", null) : null,
   });
 });
 
@@ -168,18 +169,23 @@ settingsRouter.put("/meta", requirePerm("settings.manage"), async (req, res) => 
   const b = parse(z.object({ pageId: z.string().regex(/^\d{5,25}$/, "A Page ID is a long number"), token: z.string().min(20).max(1000).optional() }), req.body);
   // Without a new token, the one already in use (saved here or from .env) is checked against the new Page ID,
   // and getMetaPage then uses the saved Page ID with that token.
-  const token = b.token ?? (await getMetaPage()).token;
+  let token = b.token ?? (await getMetaPage()).token;
   if (!token) return void res.status(400).json({ error: "Add the Page access token." });
   let name: string | undefined;
+  // A pasted token is swapped for a Page token that doesn't expire (a User token from the Graph API Explorer works too).
+  let expiresAt: string | null = null;
+  let swapped = false;
   try {
+    if (b.token) ({ token, expiresAt, swapped } = await longLivedPageToken(b.token, b.pageId));
     const info = await graph<{ id: string; name: string }>(b.pageId, { token, params: { fields: "id,name" } });
     name = info.name;
   } catch (err) {
     return void res.status(400).json({ error: `Facebook didn't accept these details: ${(err as Error).message}` });
   }
-  await saveMetaPage(b.pageId, b.token ?? null, name, req.user!.id);
+  await saveMetaPage(b.pageId, b.token ? token : null, name, req.user!.id);
+  if (b.token) await setSetting("meta.tokenInfo", { expiresAt, checkedAt: new Date().toISOString() }, req.user!.id);
   await audit(req, "settings.meta_connected", "settings", "meta.page", { pageId: b.pageId });
-  res.json({ ok: true, pageName: name });
+  res.json({ ok: true, pageName: name, expiresAt, swapped });
 });
 
 settingsRouter.get("/system", requirePerm("settings.manage"), async (_req, res) => {

@@ -373,3 +373,68 @@ export function verifyWebhookSignature(raw: Buffer, header: string | undefined):
   const givenBuf = Buffer.from(given, "hex");
   return givenBuf.length === expected.length && crypto.timingSafeEqual(givenBuf, expected);
 }
+
+// ---------------------------------------------------------------- long-lived Page tokens
+
+interface TokenInfo {
+  type?: "USER" | "PAGE" | "APP" | string;
+  is_valid?: boolean;
+  /** Seconds since 1970; 0 = never expires. */
+  expires_at?: number;
+  profile_id?: string;
+  app_id?: string;
+}
+
+/** A plain Graph GET without appsecret_proof (for the OAuth exchange and debug_token, which take app credentials). */
+async function rawGraphGet<T>(path: string, params: Record<string, string>): Promise<T> {
+  const url = new URL(`${GRAPH_HOST}/${env.META_GRAPH_VERSION}/${path}`);
+  for (const [k, v] of Object.entries(params)) url.searchParams.set(k, v);
+  let res: Response;
+  try {
+    res = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+  } catch (err) {
+    throw new MetaError(`Couldn't reach Facebook: ${(err as Error).message}`, undefined, undefined, true);
+  }
+  const json = (await res.json().catch(() => ({}))) as { error?: { message?: string; code?: number } } & T;
+  if (!res.ok || json.error) throw new MetaError(json.error?.message ?? `Facebook answered ${res.status}`, json.error?.code);
+  return json;
+}
+
+/**
+ * Turns whatever token was pasted into a Page token for pageId that doesn't expire, when it can:
+ * - a User token (from the Graph API Explorer, "Get User Access Token") is swapped for a long-lived one, and the Page's
+ *   own token is read with it: that Page token never expires;
+ * - a Page token that expires is swapped the same way.
+ * Without META_APP_SECRET nothing can be swapped, and the token is used as it is.
+ * expiresAt: null when it never expires (or couldn't be checked).
+ */
+export async function longLivedPageToken(token: string, pageId: string): Promise<{ token: string; expiresAt: string | null; swapped: boolean }> {
+  const secret = env.META_APP_SECRET;
+  if (!secret) return { token, expiresAt: null, swapped: false };
+  const app = await graph<{ id: string }>("app", { token });
+  const appToken = `${app.id}|${secret}`;
+  const debug = async (t: string) => (await rawGraphGet<{ data: TokenInfo }>("debug_token", { input_token: t, access_token: appToken })).data;
+  const exchange = async (t: string) =>
+    (await rawGraphGet<{ access_token: string }>("oauth/access_token", { grant_type: "fb_exchange_token", client_id: app.id, client_secret: secret, fb_exchange_token: t })).access_token;
+  const when = (i: TokenInfo) => (i.expires_at ? new Date(i.expires_at * 1000).toISOString() : null);
+
+  const info = await debug(token);
+  if (info.is_valid === false) throw new MetaError("Facebook says this token isn't valid. Generate a new one and paste it straight away.");
+  if (info.type === "USER") {
+    const longUser = await exchange(token);
+    const page = await graph<{ access_token?: string }>(pageId, { token: longUser, params: { fields: "access_token" } }).catch(() => ({ access_token: undefined }));
+    if (!page.access_token)
+      throw new MetaError("This Facebook account can't manage that Page with this app. When generating the token, choose the Page and allow every permission asked for.");
+    const pageInfo = await debug(page.access_token);
+    return { token: page.access_token, expiresAt: when(pageInfo), swapped: true };
+  }
+  if (info.type === "PAGE") {
+    if (info.profile_id && info.profile_id !== pageId) throw new MetaError("This token is for a different Facebook Page than the Page ID above.");
+    if (!info.expires_at) return { token, expiresAt: null, swapped: false };
+    const longer = await exchange(token).catch(() => null);
+    const after = longer ? await debug(longer) : null;
+    if (longer && after && !after.expires_at) return { token: longer, expiresAt: null, swapped: true };
+    return { token: longer ?? token, expiresAt: when(after ?? info), swapped: !!longer };
+  }
+  return { token, expiresAt: when(info), swapped: false };
+}
