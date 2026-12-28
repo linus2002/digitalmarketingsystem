@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent } f
 import { MediaUpload, mediaSrc, type UploadedMedia } from "../components/MediaUpload";
 import { RevisionModal, StandardsPanel } from "../components/EditorBot";
 import { Link, useSearchParams } from "react-router-dom";
-import { api, ApiError, useLoad } from "../lib/api";
+import { api, ApiError, expectUserHeaders, useLoad } from "../lib/api";
 import { useAuth } from "../lib/auth";
 import { useToast } from "../components/Toast";
 import { ago, bizToday, BUSINESS_TZ_LABEL, fmtBiz, fmtDate, fromBizInput, POST_STATUS, toBizInput } from "../lib/format";
@@ -304,6 +304,7 @@ export function BotsPage() {
   };
   const showOffice = officePref ?? false;
   const [newOpen, setNewOpen] = useState(false);
+  const [suggestOpen, setSuggestOpen] = useState(false);
   const editable = can("posts.edit");
   const canBrand = can("settings.brand");
   const admin = user?.role === "admin";
@@ -531,7 +532,7 @@ export function BotsPage() {
 
       <div className="grid g-side mt24">
         <div className="stackv" style={{ gap: 20 }}>
-          <BatchPicker o={o} batchId={batchId} current={data} onChoose={pickBatch} onNew={() => setNewOpen(true)} editable={editable} />
+          <BatchPicker o={o} batchId={batchId} current={data} onChoose={pickBatch} onNew={() => setNewOpen(true)} onSuggest={() => setSuggestOpen(true)} editable={editable} />
           {batch.error && !data && <LoadError error={batch.error} retry={batch.reload} />}
           {batchId && !data && !batch.error && (
             <div className="board">
@@ -544,13 +545,18 @@ export function BotsPage() {
                 title="No batches yet"
                 action={
                   editable && (
-                    <Button variant="primary" icon="plus" onClick={() => setNewOpen(true)}>
-                      Start a batch
-                    </Button>
+                    <div className="row" style={{ gap: 8, justifyContent: "center" }}>
+                      <Button variant="primary" icon="spark" onClick={() => setSuggestOpen(true)}>
+                        Suggest posts
+                      </Button>
+                      <Button icon="plus" onClick={() => setNewOpen(true)}>
+                        Start a batch
+                      </Button>
+                    </div>
                   )
                 }
               >
-                A batch is a set of posts the bots work on together. Add your notes, video transcripts or image links, then let the bots do the rest.
+                A batch is a set of posts the bots work on together. Let the AI suggest ideas to pick from, or start a batch with your own notes, video transcripts or image links.
               </Empty>
             </div>
           )}
@@ -600,6 +606,20 @@ export function BotsPage() {
         )}
       </section>
 
+      {suggestOpen && (
+        <SuggestModal
+          aiProblem={aiReason(o, admin)}
+          onClose={() => setSuggestOpen(false)}
+          onCreated={(r) => {
+            setSuggestOpen(false);
+            clearDirty();
+            choose(r.batchId);
+            void ov.reload();
+            if (r.started) toast.ok(`The bots are writing ${r.count} post${r.count === 1 ? "" : "s"}`, "They'll write, schedule and check them. Hand them off when they're done.");
+            else toast.ok("Batch made", r.note ?? "Press Run when you're ready.");
+          }}
+        />
+      )}
       {newOpen && (
         <NewBatchModal
           onClose={() => setNewOpen(false)}
@@ -662,6 +682,7 @@ function BatchPicker({
   current,
   onChoose,
   onNew,
+  onSuggest,
   editable,
 }: {
   o: Overview;
@@ -669,6 +690,7 @@ function BatchPicker({
   current: BatchData | null;
   onChoose: (id: number) => void;
   onNew: () => void;
+  onSuggest: () => void;
   editable: boolean;
 }) {
   const toast = useToast();
@@ -703,14 +725,203 @@ function BatchPicker({
             </Button>
           )}
           {editable && (
-            <Button icon="plus" onClick={onNew}>
-              New batch
-            </Button>
+            <>
+              <Button variant="primary" icon="spark" onClick={onSuggest}>
+                Suggest posts
+              </Button>
+              <Button icon="plus" onClick={onNew}>
+                New batch
+              </Button>
+            </>
           )}
         </div>
       </div>
       {all && <TextField label="Find a batch" optional value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Type part of the name" hint={`${all.length} batch${all.length === 1 ? "" : "es"} in all.`} />}
     </div>
+  );
+}
+
+// ---------------------------------------------------------------- suggested posts
+
+interface PostIdea {
+  title: string;
+  why: string;
+  brief: string;
+}
+
+/** POST that stops when the window is closed or Cancel is pressed (the server stops the AI too). Mirrors api(). */
+async function postCancellable<T>(path: string, body: unknown, signal: AbortSignal): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`/api${path}`, { method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json", ...expectUserHeaders() }, body: JSON.stringify(body), signal });
+  } catch (e) {
+    if ((e as Error).name === "AbortError") throw e;
+    throw new ApiError(0, "Can't reach the server. Check that it's running.");
+  }
+  const data = res.headers.get("content-type")?.includes("application/json") ? await res.json().catch(() => null) : null;
+  if (signal.aborted) throw new DOMException("Cancelled", "AbortError");
+  if (!res.ok) {
+    if (res.status === 401) window.dispatchEvent(new Event("session-expired"));
+    if (res.status === 409 && data?.code === "user-changed") window.dispatchEvent(new Event("user-changed"));
+    throw new ApiError(res.status, data?.error ?? `Request failed (${res.status})`, data?.details, data?.code);
+  }
+  return data as T;
+}
+
+/**
+ * "Suggest posts": the AI proposes a set of post ideas (from trending health topics, upcoming observances and the
+ * brand rules, skipping what was posted lately). The ones picked become a new batch, and the bots start writing them.
+ */
+function SuggestModal({ aiProblem, onClose, onCreated }: { aiProblem: string | null; onClose: () => void; onCreated: (r: { batchId: number; count: number; started: boolean; note: string | null }) => void }) {
+  const [focus, setFocus] = useState("");
+  const [count, setCount] = useState(10);
+  const [ideas, setIdeas] = useState<PostIdea[] | null>(null);
+  const [picked, setPicked] = useState<Set<number>>(new Set());
+  const [name, setName] = useState(`Suggested posts · ${fmtDate(new Date().toISOString())}`);
+  const [thinking, setThinking] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const ctrl = useRef<AbortController | null>(null);
+  // Closing the window stops the AI.
+  useEffect(() => () => ctrl.current?.abort(), []);
+
+  async function suggest() {
+    ctrl.current?.abort();
+    const c = new AbortController();
+    ctrl.current = c;
+    setThinking(true);
+    setErr(null);
+    try {
+      const r = await postCancellable<{ ideas: PostIdea[] }>("/bots/ideas", { count, focus: focus.trim() || undefined }, c.signal);
+      setIdeas(r.ideas);
+      setPicked(new Set(r.ideas.map((_, i) => i)));
+    } catch (e) {
+      if ((e as Error).name !== "AbortError") setErr((e as Error).message);
+    } finally {
+      if (ctrl.current === c) setThinking(false);
+    }
+  }
+  function stop() {
+    ctrl.current?.abort();
+    setThinking(false);
+  }
+  async function use() {
+    if (!ideas) return;
+    setSaving(true);
+    setErr(null);
+    try {
+      const chosen = ideas.filter((_, i) => picked.has(i)).map((x) => ({ title: x.title, brief: x.brief }));
+      const r = await api<{ batchId: number; count: number; started: boolean; note: string | null }>("/bots/ideas/use", { body: { ideas: chosen, name: name.trim() || undefined, run: true } });
+      onCreated(r);
+    } catch (e) {
+      setErr((e as Error).message);
+      setSaving(false);
+    }
+  }
+  const toggle = (i: number, on: boolean) =>
+    setPicked((p) => {
+      const n = new Set(p);
+      if (on) n.add(i);
+      else n.delete(i);
+      return n;
+    });
+  const n = picked.size;
+
+  return (
+    <Modal
+      title="Suggest posts"
+      wide
+      onClose={onClose}
+      actions={
+        <>
+          <Button variant="quiet" onClick={onClose}>
+            Cancel
+          </Button>
+          {ideas ? (
+            <Button variant="primary" icon="bot" loading={saving} disabled={!n || thinking} onClick={use}>
+              {n ? `Write ${n} post${n === 1 ? "" : "s"}` : "Pick at least one"}
+            </Button>
+          ) : (
+            <Button variant="primary" icon="spark" loading={thinking} disabled={!!aiProblem} onClick={suggest}>
+              Suggest ideas
+            </Button>
+          )}
+        </>
+      }
+    >
+      <div className="stackv" style={{ gap: 14 }}>
+        {aiProblem && <Alert tone="warn">{aiProblem}</Alert>}
+        {err && <Alert tone="bad">{err}</Alert>}
+        {!ideas && (
+          <>
+            <p className="sub mt0 mb0">
+              The AI suggests post ideas from what's trending in health, upcoming health observances and your brand rules, and skips what you've posted lately. Pick the ones you like: the bots then write, schedule and
+              check them, and each post still needs approval before it goes out.
+            </p>
+            <TextField
+              label="Anything to focus on?"
+              optional
+              value={focus}
+              maxLength={300}
+              onChange={(e) => setFocus(e.target.value)}
+              placeholder="For example: dengue season, senior citizens, back to school"
+            />
+            <SelectField
+              label="How many ideas"
+              value={count}
+              onChange={(e) => setCount(Number(e.target.value))}
+              options={[5, 10, 15].map((v) => ({ value: v, label: `${v} ideas` }))}
+            />
+          </>
+        )}
+        {thinking && (
+          <div className="row" role="status" style={{ gap: 10 }}>
+            <span className="sub">The AI is thinking up ideas. This can take a minute or two.</span>
+            <Button size="sm" variant="quiet" onClick={stop}>
+              Stop
+            </Button>
+          </div>
+        )}
+        {ideas && !thinking && (
+          <>
+            <div className="spread">
+              <span className="sub">
+                {n} of {ideas.length} picked
+              </span>
+              <div className="row" style={{ gap: 6 }}>
+                <Button size="sm" variant="quiet" onClick={() => setPicked(n === ideas.length ? new Set() : new Set(ideas.map((_, i) => i)))}>
+                  {n === ideas.length ? "Pick none" : "Pick all"}
+                </Button>
+                <Button size="sm" variant="quiet" icon="refresh" disabled={saving} onClick={suggest}>
+                  Suggest again
+                </Button>
+              </div>
+            </div>
+            <ul className="idea-list">
+              {ideas.map((x, i) => (
+                <li key={`${i}-${x.title}`} className={picked.has(i) ? "on" : ""}>
+                  <Check
+                    checked={picked.has(i)}
+                    onChange={(v) => toggle(i, v)}
+                    label={
+                      <span className="idea-text">
+                        <b>{x.title}</b>
+                        {x.why && <span className="sub">{x.why}</span>}
+                      </span>
+                    }
+                  />
+                  <details>
+                    <summary>What the bots will write from</summary>
+                    <p>{x.brief}</p>
+                  </details>
+                </li>
+              ))}
+            </ul>
+            <TextField label="Batch name" value={name} maxLength={120} onChange={(e) => setName(e.target.value)} />
+          </>
+        )}
+      </div>
+    </Modal>
   );
 }
 

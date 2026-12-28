@@ -37,6 +37,7 @@ import {
   writeCaption,
 } from "../services/bots.js";
 import { listenStatus } from "../services/transcribe.js";
+import { IDEAS_MAX, suggestIdeas } from "../services/ideas.js";
 import { isTimeZone } from "../services/bots.js";
 import { teamOverview } from "../services/teamReview.js";
 import { batchPlatforms, PLATFORM_IDS } from "../services/platforms/index.js";
@@ -478,6 +479,71 @@ async function assertAiReady(role: string) {
   if (role === "admin") throw new HttpError(503, `${ai.label} isn't ready: ${ai.problem} ${ai.fix ?? ""}`.trim());
   throw new HttpError(503, "The AI isn't running, so the Caption Bot can't write. Ask your administrator to start the AI.");
 }
+
+// ---------------------------------------------------------------- suggested posts
+
+// "Suggest posts": the AI proposes ideas (nothing is saved); the ones the person picks become a batch the bots write.
+botsRouter.post("/ideas", edit, aiRateLimit(20, 15), oneAtATime("bots-ideas"), async (req, res) => {
+  const b = parse(
+    z.object({
+      count: z.number().int().min(1).max(IDEAS_MAX).default(10),
+      focus: z.string().trim().max(300, "Keep the focus under 300 characters.").optional(),
+    }),
+    req.body ?? {},
+  );
+  await assertAiReady(req.user!.role);
+  const signal = abortOnDisconnect(res);
+  const ideas = await suggestIdeas({ count: b.count, focus: b.focus, signal });
+  if (signal.aborted) throw cancelledError();
+  if (!ideas.length) throw new HttpError(502, "The AI didn't come up with usable ideas this time. Press Suggest again.");
+  res.json({ ideas });
+});
+
+botsRouter.post("/ideas/use", edit, async (req, res) => {
+  const b = parse(
+    z.object({
+      ideas: z
+        .array(z.object({ title: z.string().trim().min(1).max(200), brief: z.string().trim().min(1).max(BRIEF_MAX) }))
+        .min(1, "Pick at least one idea.")
+        .max(IDEAS_MAX, `Pick up to ${IDEAS_MAX} ideas.`),
+      name: z.string().trim().max(120).optional(),
+      /** Start the bots right away (write, edit, schedule, check). */
+      run: z.boolean().default(true),
+    }),
+    req.body,
+  );
+  const day = new Date().toLocaleDateString("en-PH", { timeZone: "Asia/Manila", month: "short", day: "numeric" });
+  const batchId = await tx(async (c) => {
+    const nb = await one<{ id: number }>("INSERT INTO bot_batches (name, schedule, created_by) VALUES ($1,$2,$3) RETURNING id", [
+      b.name || `Suggested posts · ${day}`,
+      JSON.stringify(DEFAULT_SCHEDULE),
+      req.user!.id,
+    ], c);
+    for (const [i, idea] of b.ideas.entries())
+      await q("INSERT INTO bot_items (batch_id, position, title, brief, media_type) VALUES ($1,$2,$3,$4,'none')", [nb!.id, i + 1, idea.title, idea.brief], c);
+    return nb!.id;
+  });
+  await audit(req, "bots.ideas_used", "bot_batch", batchId, { count: b.ideas.length });
+
+  let started = false;
+  let note: string | null = null;
+  if (b.run) {
+    const ai = await aiStatus();
+    if (!ai.ready) note = "The AI isn't running, so the bots haven't started. Press Run in the batch when it is.";
+    else
+      try {
+        await startRun(batchId, req.user!.id, { steps: ["caption", "edit", "schedule", "check"] });
+        started = true;
+      } catch (err) {
+        note = `The bots couldn't start: ${err instanceof Error ? err.message : String(err)}`;
+      }
+  }
+  await activity("posting", `${b.ideas.length === 1 ? "1 suggested post" : `${b.ideas.length} suggested posts`} picked by ${req.user!.name}${started ? "; the bots are writing them now" : ""}.`, {
+    batchId,
+    userId: req.user!.id,
+  });
+  res.status(201).json({ batchId, count: b.ideas.length, started, note });
+});
 
 // Runs that use the AI (writing or revising captions) count toward the same per-person limit as other AI work.
 const runLimit = aiRateLimit(20, 15);
